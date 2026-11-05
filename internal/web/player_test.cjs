@@ -343,3 +343,63 @@ test('pointer release applies its final position before a queued frame', () => {
   listeners.pointerup({ pointerId: 1, clientX: 900 }); frame();
   assert.deepEqual(seeks, [900]);
 });
+
+// Runs the page's real handleSurfaceClick against fakes. It reports what the
+// clicks did, and whether the unmute happened before the click timer fired:
+// browsers can refuse an unmute outside the gesture.
+function surfaceClicks({ hint, muted = hint, paused = false, reveal = false, clicks = 1 }) {
+  const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
+  const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
+  const start = script.match(/function handleSurfaceClick\(/).index;
+  const closed = { classList: { contains: () => false } };
+  const timers = [];
+  const result = { toggles: 0, seeks: 0, muted, unmutedInGesture: false };
+  const context = vm.createContext({
+    Element: class {}, isInteractiveTarget: () => false, qualMenu: closed, volWrap: closed,
+    wrap: { clientWidth: 1000 }, clickTimer: null, tapRevealsControls: reveal,
+    unmuteHint: { hidden: !hint }, video: { paused },
+    setMuted: value => {
+      result.muted = value; result.unmutedInGesture = timers.length === 0;
+      context.unmuteHint.hidden = true; // the page hides it on volumechange
+    },
+    togglePlay: () => { result.toggles++; }, showControls() {}, seek: () => { result.seeks++; },
+    setTimeout: callback => timers.push(callback), clearTimeout: id => { timers[id - 1] = null; },
+  });
+  vm.runInContext(script.slice(start, script.indexOf('\n}\n', start) + 3), context);
+  for (let i = 0; i < clicks; i++) context.handleSurfaceClick({ target: null, clientX: 900 });
+  for (const callback of timers) if (callback) callback();
+  return result;
+}
+
+test('a surface click with the unmute hint up unmutes instead of pausing', () => {
+  const r = surfaceClicks({ hint: true });
+  assert.equal(r.muted, false); assert.equal(r.toggles, 0); assert.equal(r.unmutedInGesture, true);
+});
+
+test('a surface click leaves a mute the viewer chose alone', () => {
+  const r = surfaceClicks({ hint: false, muted: true });
+  assert.equal(r.muted, true); assert.equal(r.toggles, 1);
+});
+
+test('the tap that reveals hidden controls also unmutes while the hint is up', () => {
+  const r = surfaceClicks({ hint: true, reveal: true });
+  assert.equal(r.muted, false); assert.equal(r.toggles, 0);
+});
+
+test('a surface click on a paused video with the hint up resumes it with sound', () => {
+  for (const reveal of [false, true]) {
+    const r = surfaceClicks({ hint: true, paused: true, reveal });
+    assert.equal(r.muted, false); assert.equal(r.toggles, 1);
+  }
+});
+
+test('a double click with the hint up unmutes on the first click and seeks', () => {
+  const r = surfaceClicks({ hint: true, clicks: 2 });
+  assert.equal(r.muted, false); assert.equal(r.seeks, 1); assert.equal(r.toggles, 0);
+  assert.equal(r.unmutedInGesture, true);
+});
+
+test('without the hint a tap that reveals controls still only reveals them', () => {
+  const r = surfaceClicks({ hint: false, muted: false, reveal: true });
+  assert.equal(r.toggles, 0);
+});
