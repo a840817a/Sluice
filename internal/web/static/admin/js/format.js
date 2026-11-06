@@ -143,7 +143,7 @@ const REASON_TEXT = {
   codec_params_differ: '各 Period 的編碼參數不同，無法接成一個檔案（可改選單一 Period）',
   discontinuity_mismatch: '影像與音訊的不連續點不一致',
   disk_insufficient: '磁碟可用空間不足',
-  holes: '所選軌道缺少片段',
+  holes: '所選 Representation 缺少片段',
 };
 
 const FAILURE_TEXT = {
@@ -160,7 +160,7 @@ const FAILURE_TEXT = {
 /** One Reason as text: the readable cause, then the server's detail and where. */
 export function reasonText(r) {
   const base = REASON_TEXT[r.code] || r.code || '';
-  const where = [r.rep_id && `軌道 ${r.rep_id}`, r.period_id && `Period ${r.period_id}`].filter(Boolean).join('、');
+  const where = [r.rep_id && `Representation ${r.rep_id}`, r.period_id && `Period ${r.period_id}`].filter(Boolean).join('、');
   const bits = [where, r.detail].filter(Boolean);
   return bits.length ? `${base}（${bits.join('；')}）` : base;
 }
@@ -242,7 +242,7 @@ export function repOptionLabel(o) {
 
 /** One track the file will hold, as a line: where it comes from and what it is. */
 export function includedText(t) {
-  const kind = t.kind === 'audio' ? '音訊' : t.kind === 'video' ? '影像' : '軌道';
+  const kind = t.kind === 'audio' ? '音訊' : t.kind === 'video' ? '影像' : 'Representation';
   const head = t.embedded ? `${kind}（內嵌於 ${t.rep_id}）` : `${kind}：${t.rep_id}`;
   return [head, t.codec, t.language].filter(Boolean).join(' ');
 }

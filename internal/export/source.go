@@ -8,13 +8,14 @@ import (
 
 // TrackSource turns one selected Representation into the mp4mux.Tracks it
 // contributes to the file, in output order: a plain Representation gives one,
-// a muxed one gives its video and its embedded audio. This is the seam later
-// phases extend: a source that decrypts each segment as it loads it, or one
-// that demuxes MPEG-TS, replaces fmp4Source and changes neither Inspect's
-// reasons nor the writer.
+// a muxed one gives its video and its embedded audio. The implementations are
+// fmp4Source (clear fMP4), decryptSource (fMP4 decrypted in memory with the
+// channel's content keys) and tsSource (MPEG-TS, decrypted if AES-128 and
+// demuxed); Inspect picks one per Representation and the writer does not
+// care which.
 //
-// A source whose stored segment feeds several tracks (muxed fMP4, and MPEG-TS
-// once it is demuxed) implements mp4mux.Source and returns mp4mux.Group of
+// A source whose stored segment feeds several tracks (muxed fMP4 and MPEG-TS)
+// implements mp4mux.Source and returns mp4mux.Group of
 // it: the group loads each segment once for all of its tracks. Inspect picks
 // which tracks the source emits when it builds it (roles for fMP4).
 type TrackSource interface {

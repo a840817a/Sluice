@@ -5,8 +5,8 @@
 // Fragment of samples. Plan reads every segment once, without payload, and
 // builds the sample tables as columns; Layout.WriteTo then streams the file,
 // loading one segment per track at a time. The package knows nothing about
-// channels, paths or encryption: a caller that decrypts, or demuxes
-// MPEG-TS, supplies a Track and the muxer stays unchanged.
+// channels, paths or encryption: the caller supplies the Tracks, and internal/export
+// builds them from clear fMP4, fMP4 decrypted in memory, and demuxed MPEG-TS.
 package mp4mux
 
 import (

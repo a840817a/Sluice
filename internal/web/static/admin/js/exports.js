@@ -5,7 +5,7 @@
 // markup. The lists are reconciled per Export id, like the channel cards.
 
 import * as api from './api.js';
-import { configFor } from './cards.js';
+import { configFor, patchHidden, patchText } from './cards.js';
 import * as fmt from './format.js';
 
 let showMsg = () => {};
@@ -156,7 +156,7 @@ function buildControls(p, sel) {
   const video = $('exportVideo');
   video.replaceChildren();
   const videos = p.options.filter(o => o.kind === 'video');
-  if (!videos.length) addOption(video, '', '沒有可匯出的影像軌', { disabled: true });
+  if (!videos.length) addOption(video, '', '沒有可匯出的影像 Representation', { disabled: true });
   videos.forEach(o => addOption(video, o.rep_id, optionLabel(o), { disabled: !o.selectable }));
   if (sel.video_rep) video.value = sel.video_rep;
 
@@ -166,7 +166,7 @@ function buildControls(p, sel) {
   if (!audios.length) {
     const none = document.createElement('span');
     none.className = 'hint';
-    none.textContent = '沒有音訊軌';
+    none.textContent = '沒有音訊 Representation';
     audio.appendChild(none);
   }
   audios.forEach(o => {
@@ -313,15 +313,6 @@ export async function deleteExport(id) {
 const lists = new WeakMap();
 
 const STATE_TAG = { queued: 'stopped', running: 'ingesting', completed: 'ok', failed: 'live', canceled: 'stopped' };
-
-function patchText(el, value) {
-  const s = value == null ? '' : String(value);
-  if (el && el.textContent !== s) el.textContent = s;
-}
-
-function patchHidden(el, hidden) {
-  if (el && el.hidden !== hidden) el.hidden = hidden;
-}
 
 function newRow(job) {
   const frag = $('exportRowTpl').content.cloneNode(true);

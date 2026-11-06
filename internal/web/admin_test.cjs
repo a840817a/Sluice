@@ -354,6 +354,9 @@ function exportsHarness() {
   });
   vm.runInContext('var fmt = globalThis;', ctx);
   vm.runInContext(source('format'), ctx);
+  const stubConfigFor = ctx.configFor;
+  vm.runInContext(source('cards'), ctx); // the patch helpers exports.js shares
+  ctx.configFor = stubConfigFor;
   vm.runInContext(source('exports'), ctx);
   ctx.configure({ message: (...a) => messages.push(a), changed() {} });
   ctx.initExports();
@@ -428,7 +431,7 @@ test('preflight is single-flight: changes made meanwhile cost one more request, 
   h.calls[2].resolve(answer({ reasons: [{ code: 'codec_params_differ', detail: 'x', rep_id: 'v2' }], eligible: false }));
   await new Promise(r => setImmediate(r));
   assert.equal(h.node('exportReasonBox').hidden, false);
-  assert.match(h.node('exportReasons').children[0].textContent, /編碼參數不同.*軌道 v2；x/);
+  assert.match(h.node('exportReasons').children[0].textContent, /編碼參數不同.*Representation v2；x/);
   assert.equal(h.node('exportSubmit').disabled, true);
 });
 

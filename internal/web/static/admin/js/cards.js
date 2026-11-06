@@ -27,7 +27,7 @@ export function configFor(id) {
 
 // ── patch helpers ───────────────────────────────────────────────────────────
 
-function patchText(el, value) {
+export function patchText(el, value) {
   if (!el) return;
   const s = value == null ? '' : String(value);
   if (el.textContent !== s) el.textContent = s;
@@ -39,7 +39,7 @@ function patchAttr(el, name, value) {
   if (el.getAttribute(name) !== s) el.setAttribute(name, s);
 }
 
-function patchHidden(el, hidden) {
+export function patchHidden(el, hidden) {
   if (!el) return;
   if (el.hidden !== hidden) el.hidden = hidden;
 }

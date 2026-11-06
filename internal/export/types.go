@@ -3,9 +3,11 @@
 //
 // Inspect decides what can be exported and what the file would cost; Runner
 // queues the work, writes the file next to its metadata and recovers after a
-// crash. The sample sources are mp4mux.Tracks built from a TrackSource, which
-// is the seam later phases plug into: decrypting a DASH segment on its way
-// out, or demuxing MPEG-TS, are new sources and change nothing else.
+// crash. The sample sources are mp4mux.Tracks built from a TrackSource, one
+// per kind of stored Representation: clear fMP4 (fmp4Source), fMP4 whose DASH
+// content keys decrypt in memory (decryptSource), and MPEG-TS, demuxed after
+// any AES-128 decryption (tsSource). Each is a new source and changes
+// nothing else.
 //
 // The package never imports internal/channel: the channel adapter hands it a
 // View of what is stored and the function that runs a job under the
