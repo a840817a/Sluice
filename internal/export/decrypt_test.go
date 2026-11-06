@@ -74,7 +74,7 @@ func runExport(t *testing.T, dir string, v View, s Selection) (Job, []byte) {
 	return j, data
 }
 
-// clearTrack reads rep of the clear fixture the way a reader of the origin's
+// clearTrack reads Representation rep of the clear fixture the way a reader of the origin's
 // own fragments would.
 func clearTrack(t *testing.T, rep fixRep) *mp4muxtest.Track {
 	t.Helper()

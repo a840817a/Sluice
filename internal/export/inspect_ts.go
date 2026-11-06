@@ -11,7 +11,7 @@ import (
 )
 
 // The MPEG-TS half of Inspect. A TS segment has no init, and the index's
-// media type is unreliable (every HLS variant is "video", audio-only ones
+// media type is unreliable (every HLS Representation is "video", audio-only ones
 // included), so what a Representation holds is read from its first stored
 // segment: decrypted in memory when it is AES-128 ciphertext, then demuxed
 // without payload.

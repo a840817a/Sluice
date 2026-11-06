@@ -41,8 +41,8 @@ func tamper(seg []byte) []byte {
 	return out
 }
 
-// muxedSource is the pieces of a muxed Representation: the tracks' fixture
-// variants, in trak order, and whether a track's segments are tampered with.
+// muxedSource is the pieces of a muxed Representation: the fixture each trak
+// comes from, in trak order, and whether a track's segments are tampered with.
 type muxedSource struct {
 	variants []string
 	reps     []fixRep

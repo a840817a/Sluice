@@ -190,11 +190,11 @@ func dedupe(s []string) []string {
 type inspection struct {
 	v      View
 	reps   map[string]*repData
-	order  []string // rep IDs, stable
+	order  []string // Representation IDs, stable
 	inits  map[string]*initInfo
-	infoOf map[string]*initInfo // by rep: its first period's init
+	infoOf map[string]*initInfo // by Representation: its first period's init
 	// For MPEG-TS Representations: what the first stored segment says, by
-	// rep, and which of them carry audio the export cannot take.
+	// Representation, and which of them carry audio the export cannot take.
 	sniffs      map[string]*tsSniff
 	brokenAudio map[string]bool
 	keyOK       map[string]bool
@@ -543,7 +543,7 @@ func (in *inspection) problem(rd *repData, info *initInfo, rp *repPeriod) *Reaso
 
 // encryptionProblem is why an encrypted init cannot be exported, or nil when
 // the channel decrypts it on the way out: DASH in key mode decrypt, a scheme
-// Export decrypts, and every KID the track can need has a key.
+// Export decrypts, and every KID the Representation can need has a key.
 func (in *inspection) encryptionProblem(info *initInfo, r func(code, detail string) *Reason) *Reason {
 	if info.protErr != nil || len(info.prot) == 0 {
 		return r(CodeUnsupportedScheme, "its init segment carries protection this gateway does not understand")
@@ -776,7 +776,7 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 	}
 	p.Included = in.included(chosen, take)
 
-	// Per-rep checks, period by period.
+	// Per-Representation checks, period by period.
 	perRep := make([][]*repPeriod, len(chosen))
 	for i, rd := range chosen {
 		reported := map[string]bool{}
@@ -830,7 +830,7 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 	segsOf := make([][]FMP4Seg, len(chosen))
 	tsSegs := make([][]TSSeg, len(chosen))
 	var firstInit = make([][]byte, len(chosen))
-	decrypts := make([]bool, len(chosen)) // some init of the track is encrypted
+	decrypts := make([]bool, len(chosen)) // some init of the Representation is encrypted
 	segInitReported := map[string]bool{}
 	for pi, pid := range expPeriods {
 		counts := make([]int, len(chosen))
@@ -936,10 +936,11 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 	if len(p.Reasons) > 0 {
 		return
 	}
+	clock := &tsClock{} // one reference for the timestamps of every TS Representation
 	for i, rd := range chosen {
 		var src TrackSource = &fmp4Source{init: firstInit[i], segs: segsOf[i], roles: take[i]}
 		if rd.format == "ts" {
-			src = &tsSource{segs: tsSegs[i], roles: take[i], key: in.v.HLSKey}
+			src = &tsSource{segs: tsSegs[i], roles: take[i], key: in.v.HLSKey, clock: clock}
 		} else if decrypts[i] {
 			src = &decryptSource{init: firstInit[i], segs: segsOf[i], roles: take[i], keys: in.v.Keys}
 		}
@@ -990,7 +991,7 @@ func (in *inspection) included(chosen []*repData, roles [][]string) []IncludedTr
 	return out
 }
 
-// probeParams plans the first segment of every distinct init of a track and
+// probeParams plans the first segment of every distinct init of a Representation and
 // reports a sample entry change one stsd cannot describe.
 func (in *inspection) probeParams(segs []FMP4Seg, first []byte, roles []string) error {
 	var pick []FMP4Seg

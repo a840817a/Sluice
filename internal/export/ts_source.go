@@ -29,7 +29,7 @@ type TSSeg struct {
 // tsSource is an MPEG-TS Representation: each stored segment is decrypted
 // in memory (AES-128, with a key the gateway already holds), demuxed, and
 // its first video and first audio stream become the Fragments of the file's
-// tracks. It is an mp4mux.Source, so a muxed variant's segment is demuxed
+// tracks. It is an mp4mux.Source, so a muxed Representation's segment is demuxed
 // once for both of its tracks.
 type tsSource struct {
 	segs []TSSeg
@@ -39,10 +39,50 @@ type tsSource struct {
 	// key returns the AES-128 key at a URI from the gateway's own store; it
 	// never contacts the origin.
 	key func(uri string) ([]byte, error)
+	// clock is shared by every tsSource of one export, so that the tracks of
+	// a stretch unwrap against one reference. Nil gives this source its own.
+	clock *tsClock
+}
+
+// tsClock holds, per stretch, the raw timestamp the stretch is unwrapped
+// from and the playlist position (Hint) of the segment it came from. The
+// 33-bit timestamps of every Representation are placed near it, so a wrap that
+// falls between the first video and the first audio sample cannot put one
+// 2^33 ticks (26.5 hours) from the other.
+type tsClock struct {
+	mu      sync.Mutex
+	anchors map[int]tsAnchor
+}
+
+type tsAnchor struct{ raw, hint int64 }
+
+func (c *tsClock) get(stretch int) (tsAnchor, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	a, ok := c.anchors[stretch]
+	return a, ok
+}
+
+// setIfAbsent stores a and returns it, or returns the anchor already stored.
+func (c *tsClock) setIfAbsent(stretch int, a tsAnchor) (tsAnchor, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if old, ok := c.anchors[stretch]; ok {
+		return old, false
+	}
+	if c.anchors == nil {
+		c.anchors = map[int]tsAnchor{}
+	}
+	c.anchors[stretch] = a
+	return a, true
 }
 
 func (s *tsSource) Open(readFile func(string) ([]byte, error)) ([]mp4mux.Track, error) {
-	m := &tsMux{s: s, read: readFile, anchors: map[int]int64{}}
+	clock := s.clock
+	if clock == nil {
+		clock = &tsClock{}
+	}
+	m := &tsMux{s: s, read: readFile, clock: clock}
 	if err := m.init(); err != nil {
 		return nil, err
 	}
@@ -58,8 +98,7 @@ type tsMux struct {
 	// first[i] is the index of the first segment of segment i's stretch.
 	first []int
 
-	mu      sync.Mutex
-	anchors map[int]int64 // stretch -> raw timestamp the stretch is unwrapped from
+	clock *tsClock
 }
 
 func (m *tsMux) wants(role string) bool {
@@ -104,9 +143,7 @@ func missingKey(uri string) error {
 // anchor of its stretch, finding the anchor first when it is not known.
 func (m *tsMux) demux(seg int, payload bool) (*tsdemux.Result, error) {
 	st := m.s.segs[seg].Stretch
-	m.mu.Lock()
-	anchor, ok := m.anchors[st]
-	m.mu.Unlock()
+	anchor, ok := m.clock.get(st)
 	o := tsdemux.Options{Video: m.wants("vide"), Audio: m.wants("soun"), Payload: payload}
 	if !ok {
 		first := m.first[seg]
@@ -120,18 +157,16 @@ func (m *tsMux) demux(seg int, payload bool) (*tsdemux.Result, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", filepath.Base(m.s.segs[first].Path), err)
 		}
-		m.mu.Lock()
-		m.anchors[st] = res.Anchor
-		m.mu.Unlock()
-		if first == seg {
+		var won bool
+		anchor, won = m.clock.setIfAbsent(st, tsAnchor{raw: res.Anchor, hint: m.s.segs[first].Hint})
+		if won && first == seg {
 			return res, nil
 		}
-		anchor = res.Anchor
 	}
 	// The unwrapped clock starts at the anchor and advances with the
 	// playlist's own sense of time, which is only used to pick the wrap.
 	o.HasRef = true
-	o.Ref = anchor + m.hintOffset(seg)
+	o.Ref = anchor.raw + m.s.segs[seg].Hint - anchor.hint
 	data, err := m.segmentBytes(seg)
 	if err != nil {
 		return nil, err
@@ -141,12 +176,6 @@ func (m *tsMux) demux(seg int, payload bool) (*tsdemux.Result, error) {
 		return nil, fmt.Errorf("%s: %w", filepath.Base(m.s.segs[seg].Path), err)
 	}
 	return res, nil
-}
-
-// hintOffset is how far segment seg is, by the playlist, from the first
-// segment of its stretch.
-func (m *tsMux) hintOffset(seg int) int64 {
-	return m.s.segs[seg].Hint - m.s.segs[m.first[seg]].Hint
 }
 
 // init fixes the specs from the first segments that carry each stream, and

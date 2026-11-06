@@ -509,12 +509,17 @@ func (m *Manager) StopAll() {
 	}
 	m.mu.Unlock()
 
-	for id, rt := range stopping {
-		// Queued Exports of a channel going down end now; the running one
-		// is a child of rt's lifecycle context and ends with it.
-		m.exports.CancelChannel(id)
+	// Exports first: Shutdown fails the queued ones and the running one as
+	// gateway_restarted. It must come before the channels are cancelled, or
+	// the running one would see its channel stop first and end as
+	// channel_stopped. Close then joins the worker, so their metadata is on
+	// disk before StopAll returns. The job never takes the operation lock held
+	// here and ends on the runner's own context, so this cannot deadlock.
+	m.exports.Shutdown()
+	for _, rt := range stopping {
 		rt.cancel()
 	}
+	m.exports.Close()
 	for id, rt := range stopping {
 		rt.wg.Wait()
 		slog.Info("channel stopped", "id", id)

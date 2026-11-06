@@ -2,6 +2,7 @@ package channel
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -354,14 +355,20 @@ func TestExportDoesNotDeadlockDeleteOrStopAll(t *testing.T) {
 					t.Fatalf("%s deadlocked", op)
 				}
 				j := waitJob(t, m, job.ID, export.StateCanceled, export.StateFailed, export.StateCompleted)
-				// Deleting a channel and stopping them all cancel its exports;
-				// stopping one channel by itself fails the one that runs.
+				// Deleting a channel cancels its exports; stopping one channel
+				// by itself or the whole gateway fails the one that runs.
 				want := export.StateCanceled
-				if op == "Stop" {
+				if op != "Delete" {
 					want = export.StateFailed
 				}
 				if j.State != want {
 					t.Fatalf("export after %s = %s (%+v), want %s", op, j.State, j.Error, want)
+				}
+				if op == "StopAll" && (j.Error == nil || j.Error.Code != export.CodeGatewayRestarted) {
+					t.Fatalf("export after StopAll failed with %+v, want %s", j.Error, export.CodeGatewayRestarted)
+				}
+				if op == "Stop" && (j.Error == nil || j.Error.Code != export.CodeChannelStopped) {
+					t.Fatalf("export after Stop failed with %+v, want %s", j.Error, export.CodeChannelStopped)
 				}
 				select {
 				case <-convDone:
@@ -515,5 +522,54 @@ func TestExportsDirectoryIsNotMedia(t *testing.T) {
 	periods, err := store.ScanChannel(dataDir, "c")
 	if err != nil || len(periods) != 1 || periods[0].ID != "p00" {
 		t.Fatalf("scan = %+v %v", periods, err)
+	}
+}
+
+// A graceful gateway stop ends the running Export and the queued ones as
+// failed with gateway_restarted, as Recover would after a crash, and has
+// their metadata on disk and the temp file gone by the time StopAll returns.
+func TestStopAllFailsExportsAsGatewayRestartedBeforeReturning(t *testing.T) {
+	m, _, dataDir := bigVOD(t, 20)
+	g := newGate()
+	m.exports.WrapWriter = g.wrap
+	t.Cleanup(g.open)
+	running, err := m.StartExport("c", fullSel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-g.started
+	queued, err := m.StartExport("c", fullSel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); m.StopAll() }()
+	time.Sleep(50 * time.Millisecond)
+	g.open()
+	select {
+	case <-stopped:
+	case <-time.After(10 * time.Second):
+		t.Fatal("StopAll deadlocked")
+	}
+	// No waiting: everything must already be in place.
+	for name, id := range map[string]string{"running": running.ID, "queued": queued.ID} {
+		j, _ := m.GetExport(id)
+		if j.State != export.StateFailed || j.Error == nil || j.Error.Code != export.CodeGatewayRestarted {
+			t.Errorf("%s in memory = %s %+v, want failed gateway_restarted", name, j.State, j.Error)
+		}
+		raw, err := os.ReadFile(filepath.Join(exportsOf(dataDir, "c"), id+".json"))
+		if err != nil {
+			t.Errorf("%s metadata: %v", name, err)
+			continue
+		}
+		var onDisk export.Job
+		if err := json.Unmarshal(raw, &onDisk); err != nil {
+			t.Errorf("%s metadata: %v", name, err)
+		} else if onDisk.State != export.StateFailed || onDisk.Error == nil || onDisk.Error.Code != export.CodeGatewayRestarted {
+			t.Errorf("%s on disk = %s %+v, want failed gateway_restarted", name, onDisk.State, onDisk.Error)
+		}
+	}
+	if left := leftovers(t, exportsOf(dataDir, "c")); len(left) != 0 {
+		t.Errorf("files left behind: %v", left)
 	}
 }

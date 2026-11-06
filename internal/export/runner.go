@@ -238,7 +238,7 @@ func (r *Runner) run(e *entry) {
 	case canceled:
 		r.finish(e, StateCanceled, 0, nil)
 	case r.rootCtx.Err() != nil:
-		// Shutting down: leave it for Recover, as a crash would.
+		// Shutting down (Close): it ends as a crash would have left it.
 		r.finish(e, StateFailed, 0, &Failure{Code: CodeGatewayRestarted, Detail: "the gateway stopped while this export ran"})
 	case err == nil:
 		r.finish(e, StateFailed, 0, &Failure{Code: CodeInternal, Detail: "the export ended without a file"})
@@ -527,14 +527,35 @@ func (r *Runner) File(id string) (string, Job, error) {
 	return r.filePath(j), j, nil
 }
 
-// Close stops the worker. A running job is cancelled and, like a queued
-// one, is left for Recover.
+// Close is the gateway shutdown: it refuses new Exports, fails the queued
+// ones and the running one with gateway_restarted (as Recover would after a
+// crash, but with the metadata written and the temp file removed), and
+// returns once the worker has finished. An Export an operator had already
+// canceled stays canceled.
 func (r *Runner) Close() {
+	r.Shutdown()
+	r.wg.Wait()
+}
+
+// Shutdown starts Close without waiting for the running job, so a caller can
+// stop what the job depends on in the meantime. Close joins it.
+func (r *Runner) Shutdown() {
 	r.mu.Lock()
 	r.closed = true
+	var queued []*entry
+	for _, e := range r.queue {
+		if !e.canceled {
+			queued = append(queued, e)
+		}
+	}
+	r.queue = nil
 	r.mu.Unlock()
+	// Cancelling the root context ends the running job; run() sees it as
+	// the gateway stopping.
 	r.stop()
-	r.wg.Wait()
+	for _, e := range queued {
+		r.finish(e, StateFailed, 0, &Failure{Code: CodeGatewayRestarted, Detail: "the gateway stopped before this export started"})
+	}
 }
 
 // Recover cleans up after a crash or a stop. It deletes temp files, turns

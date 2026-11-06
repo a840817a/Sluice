@@ -90,6 +90,12 @@ type Fragment struct {
 }
 
 // SegmentRef describes one segment of a Track without loading it.
+//
+// A stretch is the muxer's own notion, not a domain term: a run of segments
+// whose timestamps are continuous. A Period, or an HLS discontinuity inside
+// one, ends a stretch and starts the next. Within a stretch every track is
+// placed on one clock, so their relative offsets are kept; between stretches
+// the muxer joins the clocks end to start.
 type SegmentRef struct {
 	// Stretch numbers the Period or discontinuity seam the segment belongs
 	// to. It never decreases along a track. All tracks share one clock

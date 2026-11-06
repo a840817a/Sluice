@@ -307,7 +307,7 @@ func TestExportMPEGTSDemuxedRenditions(t *testing.T) {
 	decodes(t, data)
 }
 
-// An audio-only variant is a "video" Representation to the index; the
+// An audio-only Representation is a "video" Representation to the index; the
 // stream decides.
 func TestExportMPEGTSAudioOnlyVariantIsAudio(t *testing.T) {
 	dir := t.TempDir()
@@ -327,10 +327,10 @@ func TestExportMPEGTSAudioOnlyVariantIsAudio(t *testing.T) {
 		t.Fatalf("default = %+v", d)
 	}
 	if Inspect(v, sel("w")).Eligible {
-		t.Fatal("an audio-only variant is not a video Representation")
+		t.Fatal("an audio-only Representation must not be offered as video")
 	}
 	f, _ := exportOK(t, dir, v, sel("t", "w"))
-	// The audio of the muxed variant is replaced by the separate one.
+	// The audio of the muxed Representation is replaced by the separate one.
 	sameAsRef(t, tracksOf(f, "soun")[0], tracksOf(loadRef(t, "h264_aac"), "soun")[0], false)
 	if n := len(tracksOf(f, "soun")); n != 1 {
 		t.Fatalf("%d audio tracks", n)
@@ -739,5 +739,120 @@ func TestTSSourceDecryptsToTheClearBytes(t *testing.T) {
 		if want := (tsFix{"aes128_clear", "seg-%d.ts", 4}).seg(t, i); !bytes.Equal(got, want) {
 			t.Fatalf("segment %d decrypts to other bytes than the clear twin", i)
 		}
+	}
+}
+
+// pesTimes calls fn for every PES packet header of the TS bytes b that
+// carries a PTS, with pointers to the header's PTS and (when present) DTS.
+func pesTimes(b []byte, fn func(pts *int64, dts *int64)) {
+	for off := 0; off+188 <= len(b); off += 188 {
+		p := b[off : off+188]
+		if p[0] != 0x47 || p[1]&0x40 == 0 { // payload unit start only
+			continue
+		}
+		i := 4
+		if p[3]&0x20 != 0 {
+			i += 1 + int(p[4])
+		}
+		if p[3]&0x10 == 0 || i+19 > 188 || p[i] != 0 || p[i+1] != 0 || p[i+2] != 1 || p[i+7]&0x80 == 0 {
+			continue
+		}
+		pts := readPES(p[i+9:])
+		var dts int64
+		hasDTS := p[i+7]&0x40 != 0
+		if hasDTS {
+			dts = readPES(p[i+14:])
+		}
+		var dp *int64
+		if hasDTS {
+			dp = &dts
+		}
+		fn(&pts, dp)
+		writePES(p[i+9:], pts, 0x20|boolBits(hasDTS, 0x10))
+		if hasDTS {
+			writePES(p[i+14:], dts, 0x10)
+		}
+	}
+}
+
+func boolBits(b bool, v byte) byte {
+	if b {
+		return v
+	}
+	return 0
+}
+
+func readPES(p []byte) int64 {
+	return int64(p[0]>>1&7)<<30 | int64(p[1])<<22 | int64(p[2]>>1)<<15 | int64(p[3])<<7 | int64(p[4]>>1)
+}
+
+func writePES(p []byte, v int64, prefix byte) {
+	v &= 1<<33 - 1
+	p[0] = prefix<<0 | byte(v>>30&7)<<1 | 1
+	p[1] = byte(v >> 22)
+	p[2] = byte(v>>15&0x7F)<<1 | 1
+	p[3] = byte(v >> 7)
+	p[4] = byte(v&0x7F)<<1 | 1
+}
+
+// shiftTS returns b with every PES timestamp moved by d ticks, modulo 2^33.
+func shiftTS(b []byte, d int64) []byte {
+	out := append([]byte(nil), b...)
+	pesTimes(out, func(pts, dts *int64) {
+		*pts += d
+		if dts != nil {
+			*dts += d
+		}
+	})
+	return out
+}
+
+// firstTS is the smallest PES timestamp in b.
+func firstTS(b []byte) int64 {
+	lo := int64(math.MaxInt64)
+	pesTimes(append([]byte(nil), b...), func(pts, dts *int64) {
+		lo = min(lo, *pts)
+		if dts != nil {
+			lo = min(lo, *dts)
+		}
+	})
+	return lo
+}
+
+// A video and an audio Representation are separate sources. When the 33-bit
+// timestamp wrap falls between the first video sample and the first audio
+// sample, the two must still land on one clock: the file's tracks start
+// where the unwrapped streams do, not 2^33 ticks (26.5 hours) apart.
+func TestExportMPEGTSDemuxedRenditionsAcrossATimestampWrap(t *testing.T) {
+	vf := tsFix{"demuxed", "video-%d.ts", 4}
+	af := tsFix{"demuxed", "audio-%d.ts", 5}
+	v0, a0 := firstTS(vf.seg(t, 0)), firstTS(af.seg(t, 0))
+	// Move each stream so its first timestamp straddles 2^33: the video's
+	// is one tick short of it, the audio's lands on it. That is one tick of
+	// A/V difference, far below a frame.
+	vShift, aShift := int64(1<<33)-v0-1, int64(1<<33)-a0
+	t.Logf("first video ts %d, first audio ts %d", v0, a0)
+
+	startsOf := func(shifted bool) (video, audio float64) {
+		dir := t.TempDir()
+		editBy := func(d int64) func(int, []byte) []byte {
+			return func(i int, b []byte) []byte {
+				if shifted {
+					return shiftTS(b, d)
+				}
+				return b
+			}
+		}
+		seedTS(t, dir, "c", "p", tsVideoRep, vf, tsOpts{edit: editBy(vShift)})
+		seedTS(t, dir, "c", "p", tsAudioRep, af, tsOpts{edit: editBy(aShift)})
+		f, _ := exportOK(t, dir, tsView(t, dir), sel("v", "a"))
+		return tracksOf(f, "vide")[0].PTS(0), tracksOf(f, "soun")[0].PTS(0)
+	}
+	v, a := startsOf(false)
+	wv, wa := startsOf(true)
+	t.Logf("starts: plain video %.3f audio %.3f; across the wrap video %.3f audio %.3f", v, a, wv, wa)
+	const frame = 1.0 / 24
+	if d := math.Abs((wv - wa) - (v - a)); d > frame {
+		t.Fatalf("across the wrap the tracks start %.3f s apart, %.3f s apart without it", wv-wa, v-a)
 	}
 }
