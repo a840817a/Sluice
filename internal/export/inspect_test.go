@@ -179,10 +179,6 @@ func TestInspectReasons(t *testing.T) {
 		}},
 		{name: "passthrough_encrypted", want: CodePassthroughEncrypted, sel: sel("v", "a"), setup: cenc},
 		{name: "missing_key", want: CodeMissingKey, sel: sel("v", "a"), setup: cenc, view: func(v *View) { v.DecryptMode = true }},
-		{name: "decrypt_unavailable", want: CodeDecryptUnavailable, sel: sel("v", "a"), setup: cenc, view: func(v *View) {
-			v.DecryptMode = true
-			v.HasKey = func(kid string) bool { return true }
-		}},
 		{name: "hls_cenc", want: CodeHLSCENC, sel: sel("v", "a"), setup: cenc, view: func(v *View) { v.IsHLS = true }},
 		{name: "unsupported_scheme", want: CodeUnsupportedScheme, sel: sel("v"), setup: func(t *testing.T, dir string) {
 			seed(t, dir, "c", "p", "cbcs", videoRep, audioRep)

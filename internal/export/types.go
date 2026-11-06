@@ -31,12 +31,9 @@ const (
 	CodeCodecParamsDiffer     = "codec_params_differ"
 	CodeDiscontinuityMismatch = "discontinuity_mismatch"
 	// CodeTSUnavailable: MPEG-TS selections wait for phase 3, which removes it.
-	CodeTSUnavailable = "ts_unavailable"
-	// CodeDecryptUnavailable: a CENC/CBCS selection whose key the gateway
-	// holds waits for phase 2 (in-memory decryption), which removes it.
-	CodeDecryptUnavailable = "decrypt_unavailable"
-	CodeDiskInsufficient   = "disk_insufficient"
-	CodeHoles              = "holes"
+	CodeTSUnavailable    = "ts_unavailable"
+	CodeDiskInsufficient = "disk_insufficient"
+	CodeHoles            = "holes"
 )
 
 // Failure codes of a job that are not Reasons.

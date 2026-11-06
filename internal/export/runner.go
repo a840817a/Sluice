@@ -19,6 +19,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/a840817a/sluice/internal/cenc"
 	"github.com/a840817a/sluice/internal/mp4mux"
 	"github.com/a840817a/sluice/internal/store"
 )
@@ -253,6 +254,10 @@ func classify(err error) *Failure {
 	case errors.As(err, &fe):
 		f := fe.Failure
 		return &f
+	case errors.Is(err, cenc.ErrMissingKey):
+		// A KID only a segment's own sample groups name; the message lists
+		// KIDs and never a key.
+		return &Failure{Code: CodeMissingKey, Detail: err.Error()}
 	case errors.Is(err, syscall.ENOSPC):
 		return &Failure{Code: CodeDiskFull, Detail: "the disk filled up while writing the file"}
 	case errors.As(err, &me):

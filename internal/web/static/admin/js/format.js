@@ -143,7 +143,6 @@ const REASON_TEXT = {
   codec_params_differ: '各 Period 的編碼參數不同，無法接成一個檔案（可改選單一 Period）',
   discontinuity_mismatch: '影像與音訊的不連續點不一致',
   ts_unavailable: 'MPEG-TS 來源尚不支援匯出',
-  decrypt_unavailable: '加密內容尚不支援匯出',
   disk_insufficient: '磁碟可用空間不足',
   holes: '所選軌道缺少片段',
 };
@@ -155,6 +154,7 @@ const FAILURE_TEXT = {
   channel_stopped: '頻道已停止',
   io_error: '讀寫錯誤',
   timeline_regression: '時間軸倒退，無法接合',
+  missing_key: '缺少解密用的 content key',
   internal: '內部錯誤',
 };
 

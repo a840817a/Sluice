@@ -35,9 +35,9 @@ type View struct {
 	IsHLS bool
 	// DecryptMode is true for a DASH channel in key mode decrypt.
 	DecryptMode bool
-	// HasKey reports whether the channel holds the content key of a KID
-	// (32 lowercase hex digits). Nil means none.
-	HasKey func(kid string) bool
+	// Keys looks up the content keys the channel holds. Nil means none.
+	// Export decrypts in memory with them; the stored files stay as they are.
+	Keys cenc.KeyLookup
 	// DefaultAudio lists, in preference order, the audio Representations the
 	// source pairs with videoRep (an HLS variant's audio group). Optional.
 	DefaultAudio func(videoRep string) []string
@@ -387,8 +387,18 @@ func (in *inspection) readInit(path string) *initInfo {
 	x.prot, x.protErr = cenc.ReadInitProtection(raw)
 	x.encrypted = len(x.prot) > 0 || bytes.Contains(raw, []byte("encv")) ||
 		bytes.Contains(raw, []byte("enca")) || bytes.Contains(raw, []byte("sinf"))
+	// The muxer reads the clear form of the init: what the decrypted
+	// samples will be described by.
+	parse := raw
+	if x.protErr == nil && len(x.prot) > 0 {
+		if clear, err := cenc.ClearInit(raw); err != nil {
+			x.protErr = err
+		} else {
+			parse = clear
+		}
+	}
 	if x.tracks == 1 {
-		if mi, err := mp4mux.ParseInit(raw); err == nil {
+		if mi, err := mp4mux.ParseInit(parse); err == nil {
 			x.parsed = true
 			x.spec = mi.Spec
 			x.codec = sampleEntryType(mi.Spec.Stsd)
@@ -467,7 +477,9 @@ func (in *inspection) problem(rd *repData, info *initInfo, rp *repPeriod) *Reaso
 		return r(CodeRepMissingInPeriod, fmt.Sprintf("its init segment cannot be read: %v", info.protErr))
 	}
 	if info.encrypted {
-		return in.encryptionProblem(rd, info, r)
+		if pr := in.encryptionProblem(info, r); pr != nil {
+			return pr
+		}
 	}
 	switch {
 	case info.tracks > 1:
@@ -478,7 +490,10 @@ func (in *inspection) problem(rd *repData, info *initInfo, rp *repPeriod) *Reaso
 	return nil
 }
 
-func (in *inspection) encryptionProblem(rd *repData, info *initInfo, r func(code, detail string) *Reason) *Reason {
+// encryptionProblem is why an encrypted init cannot be exported, or nil when
+// the channel decrypts it on the way out: DASH in key mode decrypt, a scheme
+// Export decrypts, and every KID the track can need has a key.
+func (in *inspection) encryptionProblem(info *initInfo, r func(code, detail string) *Reason) *Reason {
 	if info.protErr != nil || len(info.prot) == 0 {
 		return r(CodeUnsupportedScheme, "its init segment carries protection this gateway does not understand")
 	}
@@ -493,12 +508,20 @@ func (in *inspection) encryptionProblem(rd *repData, info *initInfo, r func(code
 	if !in.v.DecryptMode {
 		return r(CodePassthroughEncrypted, "the channel stores this content encrypted (key mode passthrough)")
 	}
+	var missing []string
 	for _, tp := range info.prot {
-		if in.v.HasKey == nil || !in.v.HasKey(tp.KID.String()) {
-			return r(CodeMissingKey, "the channel holds no content key for KID "+tp.KID.String())
+		for _, kid := range tp.KIDs() {
+			if in.v.Keys == nil {
+				missing = append(missing, kid.String())
+			} else if _, ok := in.v.Keys(kid); !ok {
+				missing = append(missing, kid.String())
+			}
 		}
 	}
-	return r(CodeDecryptUnavailable, "exporting encrypted content is not available yet")
+	if len(missing) > 0 {
+		return r(CodeMissingKey, "the channel holds no content key for KID "+strings.Join(missing, ", "))
+	}
+	return nil
 }
 
 // options fills p.Options and p.Periods.
@@ -697,6 +720,8 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 	tracks := make([]planTrack, len(chosen))
 	segsOf := make([][]FMP4Seg, len(chosen))
 	var firstInit = make([][]byte, len(chosen))
+	decrypts := make([]bool, len(chosen)) // some init of the track is encrypted
+	segInitReported := map[string]bool{}
 	for pi, pid := range expPeriods {
 		counts := make([]int, len(chosen))
 		for i := range chosen {
@@ -718,6 +743,9 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 			if firstInit[i] == nil {
 				firstInit[i] = info.raw
 			}
+			if info.encrypted {
+				decrypts[i] = true
+			}
 			for _, s := range rp.segs {
 				seam := 0
 				for _, d := range rp.disc {
@@ -729,6 +757,15 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 				if s.initPath != "" && s.initPath != rp.initPath {
 					if x := in.readInit(s.initPath); x.raw != nil {
 						init = x.raw
+						if x.encrypted {
+							decrypts[i] = true
+							if pr := in.encryptionProblem(x, func(code, detail string) *Reason {
+								return &Reason{Code: code, Detail: detail, RepID: rd.id, PeriodID: pid}
+							}); pr != nil && !segInitReported[pr.Code+rd.id] {
+								segInitReported[pr.Code+rd.id] = true
+								add(*pr)
+							}
+						}
 					}
 				}
 				segsOf[i] = append(segsOf[i], FMP4Seg{Stretch: stretch + seam, Init: init, Path: s.path})
@@ -770,7 +807,11 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 		return
 	}
 	for i, rd := range chosen {
-		tracks[i] = planTrack{repID: rd.id, src: &fmp4Source{init: firstInit[i], segs: segsOf[i]}}
+		var src TrackSource = &fmp4Source{init: firstInit[i], segs: segsOf[i]}
+		if decrypts[i] {
+			src = &decryptSource{init: firstInit[i], segs: segsOf[i], keys: in.v.Keys}
+		}
+		tracks[i] = planTrack{repID: rd.id, src: src}
 	}
 	p.plan = &buildPlan{tracks: tracks, readFile: in.v.read}
 }
@@ -783,9 +824,11 @@ func (in *inspection) probeParams(segs []FMP4Seg, first []byte) error {
 	for _, s := range segs {
 		if cur == nil || !bytes.Equal(s.Init, cur) {
 			cur = s.Init
+			s.Init = clearOrSame(s.Init)
 			pick = append(pick, s)
 		}
 	}
+	first = clearOrSame(first)
 	if len(pick) < 2 {
 		return nil
 	}
@@ -834,4 +877,13 @@ func FormatReasons(rs []Reason) string {
 	}
 	sort.Strings(parts)
 	return strings.Join(parts, ", ")
+}
+
+// clearOrSame returns the clear form of an init segment, or init itself when
+// it is clear or cannot be rewritten.
+func clearOrSame(init []byte) []byte {
+	if c, err := cenc.ClearInit(init); err == nil {
+		return c
+	}
+	return init
 }

@@ -54,13 +54,13 @@ func (m *Manager) exportView(rt *Runtime) export.View {
 	v.DocOrder = sv.PeriodDocOrder()
 	v.IsHLS = rt.IsHLSSource()
 	v.DecryptMode = !v.IsHLS && sv.Config.canonicalKeyMode() == KeyModeDecrypt
-	held := map[string]bool{}
+	held := cenc.KeySet{}
 	for _, s := range sv.Config.ContentKeys {
 		if k, err := cenc.ParseKey(s); err == nil {
-			held[k.KID.String()] = true
+			held[k.KID] = k.Value
 		}
 	}
-	v.HasKey = func(kid string) bool { return held[kid] }
+	v.Keys = held.Lookup
 	v.DefaultAudio = func(videoRep string) []string {
 		var out []string
 		for _, vr := range sv.Tracks.Variants {
