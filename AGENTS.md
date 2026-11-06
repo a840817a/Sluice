@@ -36,6 +36,8 @@ covers. The repository directory is still named `mpd` (the project's old name);
   an export with `ref.mp4` by access units after dropping parameter-set NALs, or by
   decoded frames: `framemd5 -c copy` packets differ because ffmpeg keeps SPS/PPS in
   band. Two-input ffmpeg refs get a one-tick first audio sample; use a muxed ref.
+- A channel reports VOD before the transition writes its local playlists, so a
+  test that hashes the whole channel directory right after VOD races them.
 - Longer procedures (refactor checks, admin UI checks, reproducing a Stop race)
   are in `docs/agents/testing.md`.
 
