@@ -61,6 +61,11 @@ func (m *Manager) exportView(rt *Runtime) export.View {
 		}
 	}
 	v.Keys = held.Lookup
+	if rt.keys != nil {
+		// Only what the gateway already holds (keys.json, or fetched while
+		// it ingested): an Export never asks the key server.
+		v.HLSKey = rt.keys.Cached
+	}
 	v.DefaultAudio = func(videoRep string) []string {
 		var out []string
 		for _, vr := range sv.Tracks.Variants {

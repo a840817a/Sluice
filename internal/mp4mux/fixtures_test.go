@@ -48,7 +48,7 @@ func fixtureSegments(t testing.TB, ft fixtureTrack) (init []byte, segs [][]byte)
 	return init, segs
 }
 
-func fixtureTrackOf(t testing.TB, ft fixtureTrack, stretch func(i int) int) *FMP4Track {
+func fixtureTrackOf(t testing.TB, ft fixtureTrack, stretch func(i int) int) Track {
 	t.Helper()
 	init, segs := fixtureSegments(t, ft)
 	var fs []FMP4Segment

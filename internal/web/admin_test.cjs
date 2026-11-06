@@ -392,6 +392,26 @@ test('the drawer starts from the default, writes Representation ids as text, and
   assert.equal(h.node('exportProblems').hidden, true);
 });
 
+test('a muxed video says it carries audio, and the drawer lists what the file will hold, as text', async () => {
+  const h = exportsHarness();
+  h.ctx.openExport('ch');
+  const muxed = rep('m<b>', 'video', { muxed: true, audio_codec: 'mp4a', width: 160, height: 90 });
+  h.calls[0].resolve(answer({
+    options: [muxed, rep('a1', 'audio')],
+    default: { video_rep: 'm<b>', audio_reps: [], allow_holes: false },
+    included: [
+      { rep_id: 'm<b>', kind: 'video', codec: 'avc1' },
+      { rep_id: 'm<b>', kind: 'audio', codec: 'mp4a', language: 'eng', embedded: true },
+    ],
+  }));
+  await h.calls[0].promise;
+  await new Promise(r => setImmediate(r));
+  assert.match(h.node('exportVideo').children[0].textContent, /影音合封（內嵌音訊 mp4a）/);
+  const lines = h.node('exportIncluded').children.map(li => li.textContent);
+  assert.deepEqual(lines, ['影像：m<b> avc1', '音訊（內嵌於 m<b>） mp4a eng']);
+  assert.equal(h.node('exportIncludedBox').hidden, false);
+});
+
 test('preflight is single-flight: changes made meanwhile cost one more request, with the latest form', async () => {
   const h = exportsHarness();
   h.ctx.openExport('ch');

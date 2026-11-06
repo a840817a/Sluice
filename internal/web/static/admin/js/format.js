@@ -142,7 +142,6 @@ const REASON_TEXT = {
   unsupported_codec: '不支援的編碼',
   codec_params_differ: '各 Period 的編碼參數不同，無法接成一個檔案（可改選單一 Period）',
   discontinuity_mismatch: '影像與音訊的不連續點不一致',
-  ts_unavailable: 'MPEG-TS 來源尚不支援匯出',
   disk_insufficient: '磁碟可用空間不足',
   holes: '所選軌道缺少片段',
 };
@@ -233,6 +232,14 @@ export function holeRanges(hole, limit = 6) {
 export function repOptionLabel(o) {
   const spec = [o.codec, o.width && o.height ? `${o.width}×${o.height}` : '', o.language].filter(Boolean).join(' ');
   const parts = [o.rep_id, spec, `${int(o.segments)} 段`, bytes(o.bytes)];
+  if (o.muxed) parts.push(`影音合封（內嵌音訊${o.audio_codec ? ` ${o.audio_codec}` : ''}）`);
   if (o.encrypted) parts.push('加密');
   return parts.filter(Boolean).join(' · ');
+}
+
+/** One track the file will hold, as a line: where it comes from and what it is. */
+export function includedText(t) {
+  const kind = t.kind === 'audio' ? '音訊' : t.kind === 'video' ? '影像' : '軌道';
+  const head = t.embedded ? `${kind}（內嵌於 ${t.rep_id}）` : `${kind}：${t.rep_id}`;
+  return [head, t.codec, t.language].filter(Boolean).join(' ');
 }

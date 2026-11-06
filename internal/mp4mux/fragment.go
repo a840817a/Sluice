@@ -14,16 +14,35 @@ type Trex struct {
 	Flags                  uint32
 }
 
-// Init is a parsed init segment.
+// Init is a parsed init segment's description of one track.
 type Init struct {
 	Spec    TrackSpec
 	TrackID uint32
 	Trex    Trex
+	// Tracks is how many traks the init segment this track came from has.
+	// ParseFragment renumbers a lone track's traf only when it is 1 (or 0,
+	// an Init built by hand).
+	Tracks int
 }
 
 // ParseInit reads an init segment of one track. mvex, pssh, udta and every
-// other box the output does not copy are ignored.
+// other box the output does not copy are ignored. An init with several
+// tracks is ParseInits's.
 func ParseInit(data []byte) (*Init, error) {
+	ins, err := ParseInits(data)
+	if err != nil {
+		return nil, err
+	}
+	if len(ins) != 1 {
+		return nil, malformed("init has %d tracks, want 1", len(ins))
+	}
+	return ins[0], nil
+}
+
+// ParseInits reads an init segment of any number of tracks (a muxed
+// Representation has one per elementary stream) and returns one Init per
+// trak, in trak order.
+func ParseInits(data []byte) ([]*Init, error) {
 	top, err := parseBoxes(data, 0, len(data))
 	if err != nil {
 		return nil, err
@@ -36,17 +55,50 @@ func ParseInit(data []byte) (*Init, error) {
 	if err != nil {
 		return nil, err
 	}
-	var traks []box
-	for _, k := range kids {
-		if k.typ == "trak" {
-			traks = append(traks, k)
+	trex := map[uint32]Trex{}
+	if mvex, ok := child(kids, "mvex"); ok {
+		mx, err := children(data, mvex, 0)
+		if err != nil {
+			return nil, err
+		}
+		for _, b := range mx {
+			if b.typ != "trex" {
+				continue
+			}
+			r := newReader(data, b.body+4, b.end)
+			id := r.u32()
+			t := Trex{r.u32(), r.u32(), r.u32(), r.u32()}
+			if r.err != nil {
+				return nil, r.err
+			}
+			trex[id] = t
 		}
 	}
-	if len(traks) != 1 {
-		return nil, malformed("init has %d tracks, want 1", len(traks))
+	var out []*Init
+	for _, k := range kids {
+		if k.typ != "trak" {
+			continue
+		}
+		in, err := parseTrak(data, k)
+		if err != nil {
+			return nil, err
+		}
+		in.Trex = trex[in.TrackID]
+		out = append(out, in)
 	}
+	if len(out) == 0 {
+		return nil, malformed("init has 0 tracks, want 1")
+	}
+	for _, in := range out {
+		in.Tracks = len(out)
+	}
+	return out, nil
+}
+
+// parseTrak reads one trak box (everything but its trex).
+func parseTrak(data []byte, trak box) (*Init, error) {
 	in := &Init{}
-	tk, err := children(data, traks[0], 0)
+	tk, err := children(data, trak, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -151,27 +203,6 @@ func ParseInit(data []byte) (*Init, error) {
 	if _, err := stsdEntries(in.Spec.Stsd); err != nil {
 		return nil, err
 	}
-
-	if mvex, ok := child(kids, "mvex"); ok {
-		mx, err := children(data, mvex, 0)
-		if err != nil {
-			return nil, err
-		}
-		for _, b := range mx {
-			if b.typ != "trex" {
-				continue
-			}
-			r := newReader(data, b.body+4, b.end)
-			id := r.u32()
-			t := Trex{r.u32(), r.u32(), r.u32(), r.u32()}
-			if r.err != nil {
-				return nil, r.err
-			}
-			if id == in.TrackID {
-				in.Trex = t
-			}
-		}
-	}
 	return in, nil
 }
 
@@ -261,8 +292,10 @@ type trafInfo struct {
 }
 
 // ParseFragment reads a media segment: every moof and mdat in data, for the
-// track of in. A segment whose trafs all carry one other track ID is read
-// when the init has a single track (packagers renumber). With withData the
+// track of in; the other tracks of a muxed segment are skipped (call it once
+// per track). A segment whose trafs all carry one other track ID is read
+// when the init has a single track (packagers renumber); in a multi-track
+// init a track with no traf in the segment yields an empty Fragment. With withData the
 // Fragment keeps data for Sample.Off to point into.
 //
 // Per-sample fields come from trun, then tfhd, then trex; the sample flags
@@ -318,6 +351,10 @@ func ParseFragment(data []byte, in *Init, withData bool) (Fragment, error) {
 	}
 	want := in.TrackID
 	if !seen[want] {
+		if in.Tracks > 1 {
+			// A muxed segment need not carry every track.
+			return f, nil
+		}
 		if len(seen) != 1 {
 			return f, malformed("no traf for track %d", want)
 		}

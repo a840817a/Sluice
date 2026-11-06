@@ -3,7 +3,6 @@ package export
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -115,35 +114,6 @@ func hasCode(rs []Reason, code string) bool {
 		}
 	}
 	return false
-}
-
-// muxedInit returns video's init with audio's trak added: two tracks in one
-// init, as a muxed HLS fMP4 variant has.
-func muxedInit(t *testing.T, video, audio []byte) []byte {
-	t.Helper()
-	find := func(b []byte, typ string) (start, end int) {
-		for off := 0; off+8 <= len(b); {
-			size := int(binary.BigEndian.Uint32(b[off:]))
-			if string(b[off+4:off+8]) == typ {
-				return off, off + size
-			}
-			off += size
-		}
-		t.Fatalf("no %s box", typ)
-		return
-	}
-	ms, me := find(video, "moov")
-	as, ae := find(audio, "moov")
-	// The first trak of audio's moov body.
-	body := audio[as+8 : ae]
-	ts, te := find(body, "trak")
-	trak := body[ts:te]
-	moov := append(append([]byte{}, video[ms+8:me]...), trak...)
-	out := append([]byte{}, video[:ms]...)
-	out = binary.BigEndian.AppendUint32(out, uint32(len(moov)+8))
-	out = append(out, "moov"...)
-	out = append(out, moov...)
-	return append(out, video[me:]...)
 }
 
 // directRunner makes a Runner whose executor inspects and writes without the

@@ -18,25 +18,16 @@ import (
 // Clear inits and clear segments pass through, so a Representation whose
 // Periods differ in protection works too.
 type decryptSource struct {
-	init []byte
-	segs []FMP4Seg
-	keys cenc.KeyLookup
-}
-
-// payloadKey carries, in the context given to a segment loader, whether the
-// pass needs the sample bytes.
-type payloadKey struct{}
-
-// decryptTrack tells its loaders which pass they serve. Pass 1 reads only
-// boxes, and decryption preserves every size and offset (ADR-0010), so it
-// parses ciphertext as it is and spends no AES on it.
-type decryptTrack struct{ *mp4mux.FMP4Track }
-
-func (t decryptTrack) Read(ctx context.Context, seg int, payload bool) (mp4mux.Fragment, error) {
-	return t.FMP4Track.Read(context.WithValue(ctx, payloadKey{}, payload), seg, payload)
+	init  []byte
+	segs  []FMP4Seg
+	roles []string // as fmp4Source's
+	keys  cenc.KeyLookup
 }
 
 // initDecoder is what one init segment says about decrypting its segments.
+// A muxed init has at most one encrypted trak (Inspect refuses more, as the
+// channel's own decryption does); the segment is decrypted whole, so the
+// clear traks beside it pass through.
 type initDecoder struct {
 	clear []byte
 	prot  *cenc.TrackProtection // nil: the init is clear
@@ -58,7 +49,7 @@ func newInitDecoder(raw []byte) (initDecoder, error) {
 	return d, nil
 }
 
-func (s *decryptSource) Open(readFile func(string) ([]byte, error)) (mp4mux.Track, error) {
+func (s *decryptSource) Open(readFile func(string) ([]byte, error)) ([]mp4mux.Track, error) {
 	decoders := map[string]initDecoder{}
 	decoder := func(raw []byte) (initDecoder, error) {
 		if d, ok := decoders[string(raw)]; ok {
@@ -93,7 +84,7 @@ func (s *decryptSource) Open(readFile func(string) ([]byte, error)) (mp4mux.Trac
 		ms[i] = mp4mux.FMP4Segment{
 			Stretch: g.Stretch,
 			Init:    segInit,
-			Load: func(ctx context.Context) ([]byte, error) {
+			Load: func(ctx context.Context, payload bool) ([]byte, error) {
 				if err := ctx.Err(); err != nil {
 					return nil, err
 				}
@@ -101,7 +92,7 @@ func (s *decryptSource) Open(readFile func(string) ([]byte, error)) (mp4mux.Trac
 				if err != nil {
 					return nil, err
 				}
-				if need, _ := ctx.Value(payloadKey{}).(bool); need && prot != nil {
+				if payload && prot != nil {
 					if err := cenc.DecryptSegment(data, *prot, keys); err != nil {
 						return nil, fmt.Errorf("decrypt %s: %w", filepath.Base(path), err)
 					}
@@ -110,9 +101,5 @@ func (s *decryptSource) Open(readFile func(string) ([]byte, error)) (mp4mux.Trac
 			},
 		}
 	}
-	tr, err := mp4mux.NewFMP4Track(first, ms)
-	if err != nil {
-		return nil, err
-	}
-	return decryptTrack{tr}, nil
+	return mp4mux.NewFMP4Tracks(first, ms, s.roles)
 }

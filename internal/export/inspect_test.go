@@ -153,30 +153,6 @@ func TestInspectReasons(t *testing.T) {
 			seed(t, dir, "c", "q", "clear", videoRep, audioRep)
 			patchFile(t, loc(dir, "c", "q", videoRep).InitPath(), "avc1", "avc3")
 		}},
-		{name: "unsupported_codec muxed init", want: CodeUnsupportedCodec, sel: sel("v"), setup: func(t *testing.T, dir string) {
-			clear(t, dir)
-			v, _ := os.ReadFile(filepath.Join(fixtures, "clear", videoRep.dir, "init.mp4"))
-			a, _ := os.ReadFile(filepath.Join(fixtures, "clear", audioRep.dir, "init.mp4"))
-			if err := os.WriteFile(loc(dir, "c", "p", videoRep).InitPath(), muxedInit(t, v, a), 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}},
-		{name: "ts_unavailable", want: CodeTSUnavailable, sel: sel("t"), setup: func(t *testing.T, dir string) {
-			clear(t, dir)
-			tr := fixRep{"t", "video", "5", ""}
-			l := loc(dir, "c", "p", tr)
-			if err := os.MkdirAll(l.Dir(), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			for n := uint64(1); n <= 2; n++ {
-				if err := os.WriteFile(l.SegmentPath(n, store.ExtTS), []byte("not really ts"), 0o644); err != nil {
-					t.Fatal(err)
-				}
-				if err := store.AppendSegmentMeta(l.SidecarPath(), store.SegmentMeta{SegNo: n, StartPTS: int64(n) * 90000, EndPTS: int64(n+1) * 90000, Timescale: 90000}); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}},
 		{name: "passthrough_encrypted", want: CodePassthroughEncrypted, sel: sel("v", "a"), setup: cenc},
 		{name: "missing_key", want: CodeMissingKey, sel: sel("v", "a"), setup: cenc, view: func(v *View) { v.DecryptMode = true }},
 		{name: "hls_cenc", want: CodeHLSCENC, sel: sel("v", "a"), setup: cenc, view: func(v *View) { v.IsHLS = true }},

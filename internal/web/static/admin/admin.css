@@ -450,6 +450,7 @@ table.tracks tr:last-child td { border-bottom: none; }
 
 .check-list { display: flex; flex-direction: column; gap: 8px; }
 .export-reasons { list-style: none; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--live-text); overflow-wrap: anywhere; }
+.export-reasons.export-included { color: inherit; }
 #exportHoles { color: var(--warn); }
 .export-size { font-size: 13px; color: var(--text-2); }
 .export-size.over { color: var(--live-text); }

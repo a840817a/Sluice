@@ -30,10 +30,8 @@ const (
 	CodeUnsupportedCodec      = "unsupported_codec"
 	CodeCodecParamsDiffer     = "codec_params_differ"
 	CodeDiscontinuityMismatch = "discontinuity_mismatch"
-	// CodeTSUnavailable: MPEG-TS selections wait for phase 3, which removes it.
-	CodeTSUnavailable    = "ts_unavailable"
-	CodeDiskInsufficient = "disk_insufficient"
-	CodeHoles            = "holes"
+	CodeDiskInsufficient      = "disk_insufficient"
+	CodeHoles                 = "holes"
 )
 
 // Failure codes of a job that are not Reasons.
@@ -106,10 +104,27 @@ type RepOption struct {
 	Segments  int      `json:"segments"`
 	Periods   []string `json:"periods"`
 	Encrypted bool     `json:"encrypted,omitempty"`
+	// Muxed is true for a video Representation whose init also carries an
+	// audio track. Choosing it brings that audio (the first audio track,
+	// AudioCodec) unless a separate audio Representation is chosen too, which
+	// replaces it.
+	Muxed      bool   `json:"muxed,omitempty"`
+	AudioCodec string `json:"audio_codec,omitempty"`
 	// Selectable is false when choosing it would be refused; Problem is
 	// then the first reason.
 	Selectable bool    `json:"selectable"`
 	Problem    *Reason `json:"problem,omitempty"`
+}
+
+// IncludedTrack is one track the exported file will hold.
+type IncludedTrack struct {
+	RepID    string `json:"rep_id"`
+	Kind     string `json:"kind"`
+	Codec    string `json:"codec,omitempty"`
+	Language string `json:"language,omitempty"`
+	// Embedded is true for the audio of a muxed video Representation, which
+	// comes from that Representation's own init and segments.
+	Embedded bool `json:"embedded,omitempty"`
 }
 
 // Preflight is the answer to "can this be exported, and what would it cost".
@@ -123,9 +138,11 @@ type Preflight struct {
 	Reasons     []Reason `json:"reasons"`
 	// Holes lists the missing segments of the selected Representations,
 	// whether or not they are allowed.
-	Holes   []Hole      `json:"holes,omitempty"`
-	Options []RepOption `json:"options"`
-	Periods []string    `json:"periods"`
+	Holes []Hole `json:"holes,omitempty"`
+	// Included lists the tracks the selection puts in the file, video first.
+	Included []IncludedTrack `json:"included"`
+	Options  []RepOption     `json:"options"`
+	Periods  []string        `json:"periods"`
 	// Default is the selection to start from: the highest quality video and
 	// the preferred audio.
 	Default Selection `json:"default"`

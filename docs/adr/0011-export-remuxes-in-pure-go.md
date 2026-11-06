@@ -1,6 +1,6 @@
 # Export remuxes in pure Go, into a regular MP4
 
-An Export packages a VOD channel's chosen Representations into one regular MP4 without re-encoding: the samples are copied out of the stored fMP4 segments and a new `moov` is written over them, all in Go. We chose this over running ffmpeg so the image stays static and free of an external binary, and over re-encoding because the file then costs one pass of disk I/O and keeps every sample byte for byte. When MPEG-TS sources are exported (a later phase), the TS demuxer (mediacommon and go-astits) is used by Export only; nothing on the ingest or playback path parses TS, so ADR 0001 still holds.
+An Export packages a VOD channel's chosen Representations into one regular MP4 without re-encoding: the samples are copied out of the stored segments and a new `moov` is written over them, all in Go. We chose this over running ffmpeg so the image stays static and free of an external binary, and over re-encoding because the file then costs one pass of disk I/O and keeps every sample byte for byte. MPEG-TS sources are exported too: the TS demuxer (mediacommon and go-astits, `internal/tsdemux`) is used by Export only; nothing on the ingest or playback path parses TS, so ADR 0001 still holds.
 
 ADRs 0001 and 0002 limit what the gateway stores and serves, not what an operator can package from what is stored. Export reads the VOD index and the stored files and writes under `{data_dir}/{channel}/exports/`; it adds nothing to the channel's segments or manifests, and a channel is still served in the protocol its source uses.
 

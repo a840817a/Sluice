@@ -424,8 +424,9 @@ func TestDecryptSourceDecryptsOnlyWhenPayloadIsNeeded(t *testing.T) {
 	for n := 1; n <= 4; n++ {
 		segs = append(segs, FMP4Seg{Path: filepath.Join(src, fmt.Sprintf("seg-%d.m4s", n)), Init: init})
 	}
-	s := &decryptSource{init: init, segs: segs} // no keys at all
-	tr, err := s.Open(os.ReadFile)
+	s := &decryptSource{init: init, segs: segs, roles: []string{"vide"}} // no keys at all
+	trs, err := s.Open(os.ReadFile)
+	tr := trs[0]
 	if err != nil {
 		t.Fatal(err)
 	}

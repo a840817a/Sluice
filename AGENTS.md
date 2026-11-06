@@ -32,6 +32,10 @@ covers. The repository directory is still named `mpd` (the project's old name);
 - CENC fixtures in `testdata/cenc` come from Bento4 (its README has the
   commands). Decrypt tests must compare against the `clear/` variant, because
   a wrong key decrypts without error.
+- MPEG-TS export fixtures are in `testdata/ts` (commands in its README). Compare
+  an export with `ref.mp4` by access units after dropping parameter-set NALs, or by
+  decoded frames: `framemd5 -c copy` packets differ because ffmpeg keeps SPS/PPS in
+  band. Two-input ffmpeg refs get a one-tick first audio sample; use a muxed ref.
 - Longer procedures (refactor checks, admin UI checks, reproducing a Stop race)
   are in `docs/agents/testing.md`.
 

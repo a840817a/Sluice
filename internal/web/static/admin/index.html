@@ -364,13 +364,18 @@
             <select id="exportVideo" name="video_rep"></select>
           </div>
           <div class="field full">
-            <label>音訊（可不選，只匯出影像）</label>
+            <label>音訊（影音合封的影像不選時帶入它的內嵌音訊；選了會取代內嵌音訊）</label>
             <div class="check-list" id="exportAudio"></div>
           </div>
           <div class="field full" id="exportPeriodField">
             <label for="exportPeriod">Period</label>
             <select id="exportPeriod" name="period_id"></select>
           </div>
+        </div>
+
+        <div class="fsec" id="exportIncludedBox" hidden>
+          <div class="sec-label">將包含的軌道</div>
+          <ul class="export-reasons export-included" id="exportIncluded"></ul>
         </div>
 
         <div class="fsec" id="exportProblems" hidden>
