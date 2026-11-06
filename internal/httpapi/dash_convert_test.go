@@ -115,11 +115,27 @@ func assertConvertedOutput(t *testing.T, mgr *ch.Manager, h http.Handler, o *cen
 	}
 }
 
+// A VOD channel rewrites its saved manifest after the conversion it follows
+// (Manager.afterConversion), so the file is waited for, not read at once: it
+// must stop protecting the audio and, if wantURL is set, name it.
+func waitSavedManifestClear(t *testing.T, saved, wantURL string) {
+	t.Helper()
+	waitFor(t, "the saved manifest to stop protecting the audio", func() bool {
+		b, err := os.ReadFile(saved)
+		return err == nil && !bytes.Contains(b, []byte("ContentProtection")) && bytes.Contains(b, []byte(wantURL))
+	})
+}
+
+// The conversion removes its staging after it marks the AdaptationSet
+// converted, which is what the served manifest and decrypt.json show; so the
+// directory is waited for, and a staging that stays fails the test.
 func assertNoStaging(t *testing.T, dataDir string) {
 	t.Helper()
-	if _, err := os.Stat(filepath.Join(store.ChannelDir(dataDir, "c"), dashdecrypt.StagingDirName)); !os.IsNotExist(err) {
-		t.Errorf("staging left behind: %v", err)
-	}
+	staging := filepath.Join(store.ChannelDir(dataDir, "c"), dashdecrypt.StagingDirName)
+	waitFor(t, "the conversion's staging to be removed", func() bool {
+		_, err := os.Stat(staging)
+		return os.IsNotExist(err)
+	})
 }
 
 // fetchRaw requests path without a testing.T, for use off the test goroutine.
@@ -222,10 +238,7 @@ func TestDASHConvertVODAfterKeysAdded(t *testing.T) {
 	waitConverted(t, h, dataDir)
 	assertConvertedOutput(t, mgr, h, o)
 	assertNoStaging(t, dataDir)
-	b, err := os.ReadFile(saved)
-	if err != nil || bytes.Contains(b, []byte("ContentProtection")) || !bytes.Contains(b, []byte("a.mp4?c=1")) {
-		t.Errorf("saved manifest after conversion (%v) still protects the audio or names its old URLs:\n%s", err, b)
-	}
+	waitSavedManifestClear(t, saved, "a.mp4?c=1")
 }
 
 // Keys added while the channel is stopped are stored only; the channel
@@ -252,9 +265,7 @@ func TestDASHConvertKeysAddedWhileStopped(t *testing.T) {
 	assertConvertedOutput(t, mgr, h, o)
 	assertNoStaging(t, dataDir)
 	saved := filepath.Join(store.ChannelDir(dataDir, "c"), "manifest.mpd")
-	if b, err := os.ReadFile(saved); err != nil || bytes.Contains(b, []byte("ContentProtection")) {
-		t.Errorf("saved manifest after conversion (%v) still protects the audio", err)
-	}
+	waitSavedManifestClear(t, saved, "")
 }
 
 // A conversion that fails leaves the audio exactly as stored and served,
