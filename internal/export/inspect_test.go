@@ -1,0 +1,278 @@
+package export
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/a840817a/sluice/internal/mp4mux"
+	"github.com/a840817a/sluice/internal/store"
+)
+
+func TestInspectDefaultSelectionAndUnpublishedSegments(t *testing.T) {
+	dir := t.TempDir()
+	seed(t, dir, "c", "p", "clear", videoRep, audioRep)
+	p := Inspect(vodView(t, dir, "c"), Selection{})
+	if !p.Eligible || len(p.Reasons) != 0 {
+		t.Fatalf("not eligible: %+v", p.Reasons)
+	}
+	if p.Default.VideoRep != "v" || !slices.Equal(p.Default.AudioReps, []string{"a"}) {
+		t.Fatalf("default = %+v", p.Default)
+	}
+	if p.Selection.VideoRep != "v" {
+		t.Fatalf("an empty selection must evaluate the default, got %+v", p.Selection)
+	}
+	// The audio's fifth segment never passes the A/V barrier. It is stored,
+	// so it is part of the export.
+	var want int64
+	for _, r := range []fixRep{videoRep, audioRep} {
+		files, _ := filepath.Glob(filepath.Join(loc(dir, "c", "p", r).Dir(), "*.m4s"))
+		for _, f := range files {
+			fi, _ := os.Stat(f)
+			want += fi.Size()
+		}
+	}
+	if p.EstimatedBytes != want {
+		t.Fatalf("estimate = %d, want every stored segment: %d", p.EstimatedBytes, want)
+	}
+	if len(p.Holes) != 0 {
+		t.Fatalf("holes: %+v", p.Holes)
+	}
+	tracks, err := p.Tracks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mp4mux.Plan(context.Background(), tracks); err != nil {
+		t.Fatalf("plan: %v", err)
+	}
+}
+
+func TestInspectHighestQualityIsTheDefault(t *testing.T) {
+	dir := t.TempDir()
+	seed(t, dir, "c", "p", "clear", videoRep, audioRep)
+	// A second video Representation: the same stream under another ID, with
+	// one segment less, so the first is the larger.
+	small := fixRep{"small", "video", "0", "video/avc1"}
+	seed(t, dir, "c", "p", "clear", small)
+	if err := os.Remove(loc(dir, "c", "p", small).SegmentPath(4, store.ExtFMP4)); err != nil {
+		t.Fatal(err)
+	}
+	p := Inspect(vodView(t, dir, "c"), Selection{})
+	if p.Default.VideoRep != "v" {
+		t.Fatalf("default video = %q, want the one with the most bytes at equal size", p.Default.VideoRep)
+	}
+}
+
+func TestInspectOnDiskSegmentsTheIndexLacks(t *testing.T) {
+	dir := t.TempDir()
+	seed(t, dir, "c", "p", "clear", videoRep, audioRep)
+	l := loc(dir, "c", "p", videoRep)
+	seg3 := l.SegmentPath(3, store.ExtFMP4)
+	hidden := filepath.Join(t.TempDir(), "3.m4s")
+	if err := os.Rename(seg3, hidden); err != nil {
+		t.Fatal(err)
+	}
+	// Segment 3 is missing while the index is built, so it records 1, 2, 4.
+	v := vodView(t, dir, "c")
+	p := Inspect(v, sel("v", "a"))
+	if hasCode(p.Reasons, CodeHoles) != true || len(p.Holes) != 1 || p.Holes[0].Count != 1 ||
+		p.Holes[0].Ranges[0] != (Range{3, 3}) {
+		t.Fatalf("want one hole at segment 3, got reasons %v holes %+v", codes(p.Reasons), p.Holes)
+	}
+	if !p.Overridable {
+		t.Fatal("holes alone must be overridable")
+	}
+	withHoles := sel("v", "a")
+	withHoles.AllowHoles = true
+	if p := Inspect(v, withHoles); !p.Eligible || len(p.Holes) != 1 {
+		t.Fatalf("allow_holes: eligible=%v holes=%+v reasons=%v", p.Eligible, p.Holes, codes(p.Reasons))
+	}
+
+	// The file turns up on disk, which the index never learned of: it is no
+	// hole, and it is in the export.
+	if err := os.Rename(hidden, seg3); err != nil {
+		t.Fatal(err)
+	}
+	p = Inspect(v, sel("v", "a"))
+	if !p.Eligible || len(p.Holes) != 0 {
+		t.Fatalf("a segment on disk is not a hole: %v %+v", codes(p.Reasons), p.Holes)
+	}
+	fi, _ := os.Stat(seg3)
+	full := Inspect(vodView(t, dir, "c"), sel("v", "a"))
+	if p.EstimatedBytes != full.EstimatedBytes || fi.Size() == 0 {
+		t.Fatalf("estimate %d, want %d (with the segment the index lacks)", p.EstimatedBytes, full.EstimatedBytes)
+	}
+}
+
+func TestInspectPublishedSegmentWithoutFileIsAHole(t *testing.T) {
+	dir := t.TempDir()
+	seed(t, dir, "c", "p", "clear", videoRep, audioRep)
+	v := vodView(t, dir, "c")
+	if err := os.Remove(loc(dir, "c", "p", videoRep).SegmentPath(2, store.ExtFMP4)); err != nil {
+		t.Fatal(err)
+	}
+	p := Inspect(v, sel("v", "a"))
+	if len(p.Holes) != 1 || p.Holes[0].RepID != "v" || p.Holes[0].PeriodID != "p" || !hasCode(p.Reasons, CodeHoles) {
+		t.Fatalf("got holes %+v reasons %v", p.Holes, codes(p.Reasons))
+	}
+}
+
+func TestInspectReasons(t *testing.T) {
+	type tc struct {
+		name  string
+		setup func(t *testing.T, dir string) // seeds "c"
+		view  func(v *View)
+		sel   Selection
+		want  string
+		// rawView replaces the built view entirely.
+		rawView *View
+	}
+	clear := func(t *testing.T, dir string) { seed(t, dir, "c", "p", "clear", videoRep, audioRep) }
+	cenc := func(t *testing.T, dir string) { seed(t, dir, "c", "p", "cenc", videoRep, audioRep) }
+	tests := []tc{
+		{name: "channel_not_running", rawView: &View{}, want: CodeChannelNotRunning},
+		{name: "not_vod", rawView: &View{Running: true}, want: CodeNotVOD},
+		{name: "rep_unknown", setup: clear, sel: sel("nope"), want: CodeRepUnknown},
+		{name: "rep_unknown audio as video", setup: clear, sel: sel("a"), want: CodeRepUnknown},
+		{name: "rep_unknown video as audio", setup: clear, sel: sel("v", "v"), want: CodeRepUnknown},
+		{name: "rep_ambiguous", want: CodeRepAmbiguous, sel: sel("v", "a"), setup: func(t *testing.T, dir string) {
+			clear(t, dir)
+			// The audio Representation's ID is also the video's, in another AdaptationSet.
+			seed(t, dir, "c", "p", "clear", fixRep{"v", "audio", "7", "audio/und/mp4a.40.2"})
+		}},
+		{name: "rep_missing_in_period", want: CodeRepMissingInPeriod, sel: sel("v", "a"), setup: func(t *testing.T, dir string) {
+			clear(t, dir)
+			seed(t, dir, "c", "q", "clear", videoRep) // no audio in the second Period
+		}},
+		{name: "rep_missing_in_period unknown period_id", want: CodeRepMissingInPeriod, setup: clear,
+			sel: Selection{VideoRep: "v", AudioReps: []string{"a"}, PeriodID: "zz"}},
+		{name: "codec_params_differ", want: CodeCodecParamsDiffer, sel: sel("v", "a"), setup: func(t *testing.T, dir string) {
+			clear(t, dir)
+			seed(t, dir, "c", "q", "clear", videoRep, audioRep)
+			patchFile(t, loc(dir, "c", "q", videoRep).InitPath(), "avc1", "avc3")
+		}},
+		{name: "unsupported_codec muxed init", want: CodeUnsupportedCodec, sel: sel("v"), setup: func(t *testing.T, dir string) {
+			clear(t, dir)
+			v, _ := os.ReadFile(filepath.Join(fixtures, "clear", videoRep.dir, "init.mp4"))
+			a, _ := os.ReadFile(filepath.Join(fixtures, "clear", audioRep.dir, "init.mp4"))
+			if err := os.WriteFile(loc(dir, "c", "p", videoRep).InitPath(), muxedInit(t, v, a), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "ts_unavailable", want: CodeTSUnavailable, sel: sel("t"), setup: func(t *testing.T, dir string) {
+			clear(t, dir)
+			tr := fixRep{"t", "video", "5", ""}
+			l := loc(dir, "c", "p", tr)
+			if err := os.MkdirAll(l.Dir(), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for n := uint64(1); n <= 2; n++ {
+				if err := os.WriteFile(l.SegmentPath(n, store.ExtTS), []byte("not really ts"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := store.AppendSegmentMeta(l.SidecarPath(), store.SegmentMeta{SegNo: n, StartPTS: int64(n) * 90000, EndPTS: int64(n+1) * 90000, Timescale: 90000}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}},
+		{name: "passthrough_encrypted", want: CodePassthroughEncrypted, sel: sel("v", "a"), setup: cenc},
+		{name: "missing_key", want: CodeMissingKey, sel: sel("v", "a"), setup: cenc, view: func(v *View) { v.DecryptMode = true }},
+		{name: "decrypt_unavailable", want: CodeDecryptUnavailable, sel: sel("v", "a"), setup: cenc, view: func(v *View) {
+			v.DecryptMode = true
+			v.HasKey = func(kid string) bool { return true }
+		}},
+		{name: "hls_cenc", want: CodeHLSCENC, sel: sel("v", "a"), setup: cenc, view: func(v *View) { v.IsHLS = true }},
+		{name: "unsupported_scheme", want: CodeUnsupportedScheme, sel: sel("v"), setup: func(t *testing.T, dir string) {
+			seed(t, dir, "c", "p", "cbcs", videoRep, audioRep)
+			patchFile(t, loc(dir, "c", "p", videoRep).InitPath(), "cbcs", "cbc1")
+		}},
+		{name: "discontinuity_mismatch", want: CodeDiscontinuityMismatch, sel: sel("v", "a"), setup: func(t *testing.T, dir string) {
+			clear(t, dir)
+			// Only the video marks a discontinuity before segment 3.
+			l := loc(dir, "c", "p", videoRep)
+			if err := store.AppendSegmentMeta(l.SidecarPath(), store.SegmentMeta{SegNo: 3, Discontinuity: true}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "disk_insufficient", want: CodeDiskInsufficient, sel: sel("v", "a"), setup: clear, view: func(v *View) {
+			v.Free = func() (uint64, error) { return 1024, nil }
+		}},
+		{name: "holes", want: CodeHoles, sel: sel("v", "a"), setup: func(t *testing.T, dir string) {
+			clear(t, dir)
+			os.Remove(loc(dir, "c", "p", audioRep).SegmentPath(2, store.ExtFMP4))
+		}},
+	}
+	for _, c := range tests {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			var v View
+			if c.rawView != nil {
+				v = *c.rawView
+			} else {
+				c.setup(t, dir)
+				v = vodView(t, dir, "c")
+			}
+			if c.view != nil {
+				c.view(&v)
+			}
+			p := Inspect(v, c.sel)
+			if p.Eligible || !hasCode(p.Reasons, c.want) {
+				t.Fatalf("reasons = %v, want %s", codes(p.Reasons), c.want)
+			}
+			if c.want != CodeHoles && p.Overridable {
+				t.Fatalf("only %s may be overridden", CodeHoles)
+			}
+			if _, err := p.Tracks(); err == nil {
+				t.Fatal("an ineligible preflight must not build tracks")
+			}
+		})
+	}
+}
+
+func TestInspectDiscontinuitiesAlignedByOrdinal(t *testing.T) {
+	dir := t.TempDir()
+	seed(t, dir, "c", "p", "clear", videoRep, audioRep)
+	for _, r := range []fixRep{videoRep, audioRep} {
+		if err := store.AppendSegmentMeta(loc(dir, "c", "p", r).SidecarPath(), store.SegmentMeta{SegNo: 3, Discontinuity: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := Inspect(vodView(t, dir, "c"), sel("v", "a"))
+	if !p.Eligible {
+		t.Fatalf("matching discontinuities must export: %v", codes(p.Reasons))
+	}
+	tracks, err := p.Tracks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, tr := range tracks {
+		stretches := map[int]int{}
+		for _, s := range tr.Segments() {
+			stretches[s.Stretch]++
+		}
+		if len(stretches) != 2 || stretches[0] != 2 {
+			t.Fatalf("track %d stretches = %v, want a seam before segment 3", i, stretches)
+		}
+	}
+}
+
+func TestInspectPeriodSelection(t *testing.T) {
+	dir := t.TempDir()
+	seed(t, dir, "c", "p", "clear", videoRep, audioRep)
+	seed(t, dir, "c", "q", "clear", videoRep, audioRep)
+	v := vodView(t, dir, "c")
+	v.DocOrder = []string{"p", "q"}
+	all := Inspect(v, sel("v", "a"))
+	one := Inspect(v, Selection{VideoRep: "v", AudioReps: []string{"a"}, PeriodID: "q"})
+	if !all.Eligible || !one.Eligible {
+		t.Fatalf("%v %v", codes(all.Reasons), codes(one.Reasons))
+	}
+	if one.EstimatedBytes*2 != all.EstimatedBytes {
+		t.Fatalf("one period = %d, all = %d", one.EstimatedBytes, all.EstimatedBytes)
+	}
+	if !slices.Equal(all.Periods, []string{"p", "q"}) {
+		t.Fatalf("periods = %v", all.Periods)
+	}
+}

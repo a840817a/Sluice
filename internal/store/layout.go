@@ -30,12 +30,19 @@ var segmentExts = []string{ExtFMP4, ExtTS, ExtVTT}
 // SegmentOnDisk reports whether the representation directory dir holds
 // segment segNo, in any stored format.
 func SegmentOnDisk(dir string, segNo uint64) bool {
+	_, ok := SegmentFile(dir, segNo)
+	return ok
+}
+
+// SegmentFile is SegmentOnDisk that also returns the path of the file found.
+func SegmentFile(dir string, segNo uint64) (string, bool) {
 	for _, ext := range segmentExts {
-		if _, err := os.Stat(filepath.Join(dir, fmt.Sprintf("%d%s", segNo, ext))); err == nil {
-			return true
+		p := filepath.Join(dir, fmt.Sprintf("%d%s", segNo, ext))
+		if _, err := os.Stat(p); err == nil {
+			return p, true
 		}
 	}
-	return false
+	return "", false
 }
 
 // InitFileName is the on-disk name of a representation's initialization segment.

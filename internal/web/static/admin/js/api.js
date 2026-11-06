@@ -80,3 +80,39 @@ export function addKeys(id, keys) {
 export function playerURL(id) {
   return `/player/${encodeURIComponent(id)}`;
 }
+
+// ── Exports ─────────────────────────────────────────────────────────────────
+
+const EXPORTS = '/admin/api/exports';
+
+/**
+ * Asks whether a selection can be exported. Always resolves for a known channel,
+ * eligible or not; an empty selection evaluates the default.
+ */
+export function preflightExport(channelId, selection, signal) {
+  return request(`${BASE}/${encodeURIComponent(channelId)}/exports/preflight`,
+    { method: 'POST', body: selection || {}, signal });
+}
+
+/** Queues an Export. A refusal (409, 507) rejects with the server's message. */
+export function startExport(channelId, selection) {
+  return request(`${BASE}/${encodeURIComponent(channelId)}/exports`, { method: 'POST', body: selection });
+}
+
+/** Lists Exports, newest first; every channel's when no channel is given. */
+export function listExports(signal) {
+  return request(EXPORTS, { signal });
+}
+
+export function cancelExport(id) {
+  return request(`${EXPORTS}/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
+}
+
+export function deleteExport(id) {
+  return request(`${EXPORTS}/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+/** Download URL of a completed Export. A plain link: the page already holds the Basic Auth credentials. */
+export function exportFileURL(id) {
+  return `${EXPORTS}/${encodeURIComponent(id)}/file`;
+}

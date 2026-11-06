@@ -56,12 +56,18 @@
       <p class="ch-seg-err" data-f="decryptWarning" hidden></p>
     </div>
 
+    <div class="ch-export-prog" data-f="exportBox" hidden>
+      <div class="prog-meta" aria-live="polite"><span data-f="exportLine"></span></div>
+      <progress class="prog-bar" data-f="exportBar" hidden></progress>
+    </div>
+
     <div class="ch-actions">
       <a class="btn btn-play" data-f="playLink" target="_blank" rel="noopener">播放</a>
       <button class="btn" data-action="edit">編輯</button>
       <button class="btn" data-action="restart" data-f="restartBtn">重啟</button>
       <button class="btn btn-vod" data-action="vod" data-f="vodBtn" hidden>轉 VOD</button>
       <button class="btn" data-action="restore-live" data-f="restoreBtn" hidden>還原直播</button>
+      <button class="btn btn-vod" data-action="export" data-f="exportBtn" hidden>匯出</button>
       <span class="spacer"></span>
       <button class="btn btn-icon btn-danger" data-action="delete" title="刪除" aria-label="刪除">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M6 7l1 13h10l1-13"/><path d="M9 7V4h6v3"/></svg>
@@ -79,6 +85,11 @@
       </form>
     </details>
 
+    <details class="ch-exports" data-f="exportsBox" hidden>
+      <summary data-f="exportsSummary">匯出檔案</summary>
+      <ul class="export-list" data-f="exportsList"></ul>
+    </details>
+
     <details class="ch-tracks" data-f="tracksBox" hidden>
       <summary data-f="tracksSummary">每軌明細</summary>
       <div class="tracks-scroll">
@@ -94,6 +105,28 @@
       </div>
     </details>
   </article>
+</template>
+
+<!-- One Export in a list: a card's, or the page-level list of Exports whose
+     channel is gone. Buttons carry the Export's id in data-export-id. -->
+<template id="exportRowTpl">
+  <li class="export-row">
+    <div class="export-main">
+      <span class="tag" data-f="state"></span>
+      <span class="export-name mono" data-f="name"></span>
+    </div>
+    <div class="export-meta">
+      <span data-f="channel" hidden></span>
+      <span data-f="size"></span>
+      <span data-f="time"></span>
+    </div>
+    <p class="ch-seg-err" data-f="error" hidden></p>
+    <div class="export-btns">
+      <a class="btn" data-f="download" download hidden>下載</a>
+      <button type="button" class="btn" data-action="export-cancel" data-f="cancel" hidden>取消</button>
+      <button type="button" class="btn btn-danger-text" data-action="export-delete" data-f="del" hidden>刪除</button>
+    </div>
+  </li>
 </template>
 
 <!-- One row of the per-track table -->
@@ -249,6 +282,12 @@
     </div>
 
     <div id="channelList"><p class="empty">載入中…</p></div>
+
+    <section class="orphan-exports" id="orphanExports" hidden>
+      <h2>已移除頻道的匯出檔</h2>
+      <p class="hint">這些頻道已刪除，但匯出的檔案仍保留在磁碟上，刪除後才會釋放空間。</p>
+      <ul class="export-list" id="orphanExportList"></ul>
+    </section>
   </main>
 </div>
 
@@ -298,6 +337,73 @@
         <div class="foot-actions">
           <button type="button" class="btn" data-action="close-edit">取消</button>
           <button type="submit" class="btn btn-primary">儲存</button>
+        </div>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Export drawer -->
+<div class="drawer-overlay" id="exportOverlay">
+  <div class="drawer" role="dialog" aria-modal="true" aria-labelledby="exportHeading">
+    <div class="drawer-head">
+      <div>
+        <h2 id="exportHeading">匯出：<span id="exportTitle"></span></h2>
+        <p class="hint">把選定的軌道重新封裝成一個 MP4，不重新編碼。</p>
+      </div>
+      <button type="button" class="btn btn-icon" data-action="close-export" title="關閉" aria-label="關閉">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <form id="exportForm" class="drawer-form">
+      <div class="drawer-body">
+        <p class="export-loading hint" id="exportLoading">檢查中…</p>
+        <div class="fsec">
+          <div class="field full">
+            <label for="exportVideo">影像</label>
+            <select id="exportVideo" name="video_rep"></select>
+          </div>
+          <div class="field full">
+            <label>音訊（可不選，只匯出影像）</label>
+            <div class="check-list" id="exportAudio"></div>
+          </div>
+          <div class="field full" id="exportPeriodField">
+            <label for="exportPeriod">Period</label>
+            <select id="exportPeriod" name="period_id"></select>
+          </div>
+        </div>
+
+        <div class="fsec" id="exportProblems" hidden>
+          <div id="exportReasonBox" hidden>
+            <div class="sec-label">無法匯出的原因</div>
+            <ul class="export-reasons" id="exportReasons"></ul>
+          </div>
+          <div id="exportHoleBox" hidden>
+            <div class="sec-label">缺少的片段</div>
+            <ul class="export-reasons" id="exportHoles"></ul>
+          </div>
+          <label class="inline-checkbox top" id="exportAllowHolesRow" hidden>
+            <input type="checkbox" id="exportAllowHoles">
+            <span>仍要匯出<br><span class="hint">缺少的片段會被略過，該處的畫面或聲音會有空隙。</span></span>
+          </label>
+        </div>
+
+        <div class="fsec">
+          <div class="sec-label">大小</div>
+          <p class="export-size mono" id="exportSize"></p>
+        </div>
+
+        <div class="fsec">
+          <p class="hint">不包含字幕。</p>
+          <p class="hint">第一個與最後一個已知片段之外缺少的內容無法偵測，所以匯出的檔案可能比原始節目短。</p>
+        </div>
+        <p class="restart-note" id="exportError" role="alert"></p>
+      </div>
+      <div class="drawer-foot">
+        <span class="hint">檔案保存在 gateway 的磁碟上，刪除前不會自動清掉。</span>
+        <div class="foot-actions">
+          <button type="button" class="btn" data-action="close-export">取消</button>
+          <button type="submit" class="btn btn-primary" id="exportSubmit" disabled>開始匯出</button>
         </div>
       </div>
     </form>

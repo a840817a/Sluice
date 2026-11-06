@@ -82,7 +82,7 @@ function pollHarness() {
   let next = 0;
   const ctx = vm.createContext({
     AbortController, document: { hidden: false, getElementById: () => ({}) },
-    forms: {}, api: { listChannels(signal) {
+    forms: {}, exportsUI: { renderExports() {} }, api: { listExports: () => Promise.resolve(null), listChannels(signal) {
       const d = deferred(); requests.push({ ...d, signal });
       signal.addEventListener('abort', () => d.reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
       return d.promise;
@@ -286,4 +286,274 @@ test('decrypt warnings show on the card in every mode, and only while running', 
   assert.equal(h.refs.decryptWarning.hidden, true);
   h.ctx.renderProgress(h.refs, { running: false, decrypt_warnings: warnings });
   assert.equal(h.refs.decryptWarning.hidden, true);
+});
+
+// ── Export ──────────────────────────────────────────────────────────────────
+
+// A DOM just big enough for exports.js: elements are plain records, so a test
+// can read back exactly what was written and where.
+function fakeEl(tag = 'div') {
+  const classes = new Set();
+  const e = {
+    tag, children: [], textContent: '', hidden: false, className: '', value: '', checked: false,
+    disabled: false, type: '', dataset: {}, attrs: {}, listeners: {}, parent: null,
+    classList: {
+      add: x => classes.add(x), remove: x => classes.delete(x), contains: x => classes.has(x),
+      toggle(x, on) { if (on === undefined ? !classes.has(x) : on) classes.add(x); else classes.delete(x); },
+    },
+    appendChild(c) { c.parent = e; e.children.push(c); return c; },
+    append(...cs) { cs.forEach(c => e.appendChild(c)); },
+    replaceChildren() { e.children = []; },
+    insertBefore(n, ref) {
+      if (n.parent) n.parent.children = n.parent.children.filter(x => x !== n);
+      n.parent = e;
+      const i = ref ? e.children.indexOf(ref) : -1;
+      if (i < 0) e.children.push(n); else e.children.splice(i, 0, n);
+    },
+    remove() { if (e.parent) e.parent.children = e.parent.children.filter(x => x !== e); },
+    setAttribute(k, v) { e.attrs[k] = String(v); },
+    getAttribute: k => (k in e.attrs ? e.attrs[k] : null),
+    addEventListener(type, fn) { e.listeners[type] = fn; },
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = n => n.children.forEach(c => {
+        if (sel.includes('checkbox') ? c.type === 'checkbox' : false) out.push(c);
+        walk(c);
+      });
+      walk(e);
+      return out;
+    },
+  };
+  return e;
+}
+
+function exportsHarness() {
+  const nodes = new Map(), calls = [], messages = [];
+  const node = id => { if (!nodes.has(id)) nodes.set(id, fakeEl()); return nodes.get(id); };
+  const request = name => (...args) => { const d = deferred(); calls.push({ name, args, ...d }); return d.promise; };
+  // The row template: cloning it yields a fragment whose <li> holds the refs.
+  const rowTpl = { content: { cloneNode() {
+    const li = fakeEl('li'), refs = ['state', 'name', 'channel', 'size', 'time', 'error', 'download', 'cancel', 'del']
+      .map(f => Object.assign(fakeEl(), { dataset: { f } }));
+    li.querySelectorAll = () => refs;
+    return { querySelector: () => li };
+  } } };
+  nodes.set('exportRowTpl', rowTpl);
+  const cardsOnPage = [];
+  const ctx = vm.createContext({
+    document: {
+      getElementById: node, createElement: fakeEl,
+      querySelectorAll: () => cardsOnPage, addEventListener() {},
+    },
+    api: {
+      preflightExport: request('preflight'), startExport: request('start'),
+      cancelExport: request('cancel'), deleteExport: request('delete'),
+      exportFileURL: id => `/admin/api/exports/${id}/file`,
+    },
+    configFor: id => ({ title: `<b>${id}</b>` }), confirm: () => true,
+  });
+  vm.runInContext('var fmt = globalThis;', ctx);
+  vm.runInContext(source('format'), ctx);
+  vm.runInContext(source('exports'), ctx);
+  ctx.configure({ message: (...a) => messages.push(a), changed() {} });
+  ctx.initExports();
+  const change = () => node('exportForm').listeners.change();
+  return { ctx, node, calls, messages, change, cardsOnPage,
+    submit: () => node('exportForm').listeners.submit({ preventDefault() {} }) };
+}
+
+const rep = (id, kind, extra = {}) => ({ rep_id: id, kind, format: 'fmp4', codec: 'avc1', bytes: 1000, segments: 4,
+  periods: ['0'], selectable: true, ...extra });
+const answer = (extra = {}) => ({
+  eligible: true, overridable: false, reasons: [], options: [rep('v<img src=x>', 'video', { width: 160, height: 90 }), rep('v2', 'video'), rep('a1', 'audio')],
+  periods: ['0'], default: { video_rep: 'v<img src=x>', audio_reps: ['a1'], allow_holes: false },
+  selection: { video_rep: 'v<img src=x>', audio_reps: ['a1'], allow_holes: false },
+  estimated_bytes: 3000, free_bytes: 1 << 30, ...extra,
+});
+
+test('the drawer starts from the default, writes Representation ids as text, and enables Start', async () => {
+  const h = exportsHarness();
+  h.ctx.openExport('ch');
+  assert.equal(h.node('exportTitle').textContent, '<b>ch</b>');
+  assert.deepEqual(plain(h.calls[0].args), ['ch', {}], 'the first preflight sends nothing');
+  assert.equal(h.node('exportSubmit').disabled, true);
+  h.calls[0].resolve(answer()); await h.calls[0].promise;
+  await new Promise(r => setImmediate(r));
+  const video = h.node('exportVideo');
+  assert.deepEqual(video.children.map(o => o.tag), ['option', 'option']);
+  assert.match(video.children[0].textContent, /^v<img src=x> · /);
+  assert.equal(video.value, 'v<img src=x>');
+  const audio = h.node('exportAudio').children[0];
+  assert.equal(audio.children[0].checked, true);
+  assert.equal(audio.children[0].value, 'a1');
+  assert.equal(h.node('exportSubmit').disabled, false);
+  assert.match(h.node('exportSize').textContent, /預估最多 2\.9 KiB · 可用空間 1\.0 GiB/);
+  assert.equal(h.node('exportPeriodField').hidden, true, 'one Period needs no selector');
+  assert.equal(h.node('exportProblems').hidden, true);
+});
+
+test('preflight is single-flight: changes made meanwhile cost one more request, with the latest form', async () => {
+  const h = exportsHarness();
+  h.ctx.openExport('ch');
+  h.calls[0].resolve(answer()); await new Promise(r => setImmediate(r));
+  h.change();
+  assert.equal(h.calls.length, 2);
+  assert.equal(h.node('exportSubmit').disabled, true, 'no Start while the answer is out');
+  h.node('exportVideo').value = 'v2'; h.change(); h.change();
+  assert.equal(h.calls.length, 2, 'no request piles up');
+  h.calls[1].resolve(answer({ reasons: [{ code: 'holes' }], eligible: false })); await new Promise(r => setImmediate(r));
+  assert.equal(h.calls.length, 3);
+  assert.equal(plain(h.calls[2].args[1]).video_rep, 'v2');
+  assert.equal(h.node('exportReasonBox').hidden, true, 'the answer to a form that no longer exists is not drawn');
+  h.calls[2].resolve(answer({ reasons: [{ code: 'codec_params_differ', detail: 'x', rep_id: 'v2' }], eligible: false }));
+  await new Promise(r => setImmediate(r));
+  assert.equal(h.node('exportReasonBox').hidden, false);
+  assert.match(h.node('exportReasons').children[0].textContent, /編碼參數不同.*軌道 v2；x/);
+  assert.equal(h.node('exportSubmit').disabled, true);
+});
+
+test('an answer for a closed drawer is dropped', async () => {
+  const h = exportsHarness();
+  h.ctx.openExport('ch'); h.ctx.closeExport();
+  h.calls[0].resolve(answer()); await new Promise(r => setImmediate(r));
+  assert.equal(h.node('exportVideo').children.length, 0);
+  assert.equal(h.node('exportOverlay').classList.contains('open'), false);
+});
+
+test('holes offer 仍要匯出 only when overridable, and the box stays once ticked', async () => {
+  const h = exportsHarness();
+  const holes = [{ rep_id: 'v2', period_id: '0', count: 3, ranges: [{ from: 3, to: 4 }, { from: 9, to: 9 }] }];
+  h.ctx.openExport('ch');
+  h.calls[0].resolve(answer({ eligible: false, overridable: true, reasons: [{ code: 'holes' }], holes }));
+  await new Promise(r => setImmediate(r));
+  assert.equal(h.node('exportAllowHolesRow').hidden, false);
+  assert.equal(h.node('exportSubmit').disabled, true);
+  assert.match(h.node('exportHoles').children[0].textContent, /v2，Period 0：缺 3 段（#3–4、#9）/);
+
+  h.node('exportAllowHoles').checked = true; h.change();
+  assert.equal(plain(h.calls[1].args[1]).allow_holes, true);
+  h.calls[1].resolve(answer({ eligible: true, overridable: false, reasons: [], holes }));
+  await new Promise(r => setImmediate(r));
+  assert.equal(h.node('exportAllowHolesRow').hidden, false, 'allowed holes are still holes');
+  assert.equal(h.node('exportSubmit').disabled, false);
+
+  h.submit();
+  assert.equal(h.calls[2].name, 'start');
+  assert.equal(plain(h.calls[2].args[1]).allow_holes, true);
+  h.submit();
+  assert.equal(h.calls.length, 3, 'a second submit is ignored while one is out');
+  h.calls[2].resolve({ id: 'e1' }); await new Promise(r => setImmediate(r));
+  assert.equal(h.node('exportOverlay').classList.contains('open'), false);
+
+  const ok = exportsHarness();
+  ok.ctx.openExport('ch');
+  ok.calls[0].resolve(answer({ overridable: false })); await new Promise(r => setImmediate(r));
+  assert.equal(ok.node('exportAllowHolesRow').hidden, true);
+});
+
+test('a refused start shows the server message and asks again', async () => {
+  const h = exportsHarness();
+  h.ctx.openExport('ch');
+  h.calls[0].resolve(answer()); await new Promise(r => setImmediate(r));
+  h.submit();
+  h.calls[1].reject(new Error('not enough disk space')); await new Promise(r => setImmediate(r));
+  assert.equal(h.node('exportError').textContent, 'not enough disk space');
+  assert.equal(h.node('exportOverlay').classList.contains('open'), true);
+  assert.equal(h.calls[2].name, 'preflight');
+  assert.equal(h.node('exportSubmit').disabled, true);
+});
+
+function exportCard(id) {
+  const box = fakeEl(), summary = fakeEl(), ul = fakeEl('ul');
+  box.querySelector = sel => (sel === 'summary' ? summary : ul);
+  const card = fakeEl(); card.dataset.channelId = id;
+  card.querySelector = () => box;
+  return { card, box, summary, ul };
+}
+
+const job = (id, state, extra = {}) => ({ id, channel_id: 'ch', state, filename: `<img src=x ${id}>.mp4`, estimated_bytes: 5000,
+  size_bytes: 4096, created_at: '2026-11-01T10:00:00Z', ...extra });
+
+test('Export lists: per-card rows, orphan list, buttons by state, all text', () => {
+  const h = exportsHarness();
+  const c = exportCard('ch'); h.cardsOnPage.push(c.card);
+  const jobs = [
+    job('e3', 'running', { progress: { done_bytes: 1024, total_bytes: 4096 } }),
+    job('e2', 'failed', { error: { code: 'disk_full', detail: '<script>' } }),
+    job('e1', 'completed'),
+    job('o1', 'completed', { channel_id: 'gone' }),
+  ];
+  h.ctx.renderExports(plain(jobs), { ch: {} });
+  assert.equal(c.box.hidden, false);
+  assert.equal(c.summary.textContent, '匯出檔案（3）');
+  const rows = c.ul.children.map(li => Object.fromEntries(li.querySelectorAll().map(r => [r.dataset.f, r])));
+  assert.equal(rows.length, 3);
+  assert.equal(rows[0].name.textContent, '<img src=x e3>.mp4');
+  assert.equal(rows[0].cancel.hidden, false); assert.equal(rows[0].del.hidden, true); assert.equal(rows[0].download.hidden, true);
+  assert.equal(rows[0].size.textContent, '1.0 KiB / 4.0 KiB');
+  assert.equal(rows[1].error.hidden, false); assert.match(rows[1].error.textContent, /^磁碟已滿：<script>$/);
+  assert.equal(rows[1].del.hidden, false); assert.equal(rows[1].cancel.hidden, true);
+  assert.equal(rows[2].download.hidden, false);
+  assert.equal(rows[2].download.attrs.href, '/admin/api/exports/e1/file');
+  assert.equal(rows[2].del.dataset.exportId, 'e1');
+  assert.equal(h.node('orphanExports').hidden, false);
+  assert.equal(h.node('orphanExportList').children.length, 1);
+
+  // The running one finishes, one row goes, and the same <li> is reused.
+  const li = c.ul.children[0];
+  h.ctx.renderExports(plain([job('e3', 'completed', { size_bytes: 8192 }), job('e1', 'completed')]), { ch: {} });
+  assert.equal(c.ul.children.length, 2);
+  assert.equal(c.ul.children[0], li);
+  assert.equal(h.node('orphanExports').hidden, true);
+
+  h.ctx.renderExports(null, { ch: {} });
+  assert.equal(c.ul.children.length, 2, 'a failed fetch changes nothing');
+  h.ctx.renderExports([], { ch: {} });
+  assert.equal(c.box.hidden, true);
+});
+
+test('deleting an Export asks first and cancel/delete report the server message', async () => {
+  const h = exportsHarness();
+  h.ctx.renderExports(plain([job('e1', 'completed')]), { ch: {} });
+  let asked = '';
+  h.ctx.confirm = text => { asked = text; return false; };
+  await h.ctx.deleteExport('e1');
+  assert.match(asked, /<img src=x e1>\.mp4/);
+  assert.equal(h.calls.length, 0, 'declining sends nothing');
+  h.ctx.confirm = () => true;
+  const del = h.ctx.deleteExport('e1');
+  h.calls[0].reject(new Error('export is still running')); await del;
+  assert.deepEqual(h.messages.pop(), ['export is still running', 'err']);
+  const cancel = h.ctx.cancelExport('e1');
+  assert.equal(h.calls[1].name, 'cancel');
+  h.calls[1].resolve({}); await cancel;
+});
+
+test('the card shows Export only for a running VOD channel, and its progress as text', () => {
+  const ctx = vm.createContext({ playerURL: () => '' });
+  vm.runInContext('var fmt = globalThis;', ctx);
+  vm.runInContext(source('format'), ctx);
+  vm.runInContext(source('cards'), ctx);
+  const mk = () => new Proxy({}, { get: (t, k) => t[k] ||= Object.assign(fakeEl(), { dataset: {} }) });
+  const render = status => {
+    const refs = mk();
+    ctx.renderCard({ root: fakeEl(), refs, trackRows: new Map() }, 'c', { title: 'T' }, status);
+    return refs;
+  };
+  assert.equal(render({ running: true, mode: 'vod' }).exportBtn.hidden, false);
+  assert.equal(render({ running: true, mode: 'live' }).exportBtn.hidden, true);
+  assert.equal(render({ running: false, mode: 'vod' }).exportBtn.hidden, true);
+  assert.equal(render({ running: true, mode: 'vod' }).exportBox.hidden, true);
+
+  const running = render({ running: true, mode: 'vod', export: { state: 'running', progress: { done_bytes: 25, total_bytes: 100 } } });
+  assert.equal(running.exportBox.hidden, false);
+  assert.equal(running.exportLine.textContent, '匯出中 25% · 25 B / 100 B');
+  assert.equal(running.exportBar.hidden, false);
+  assert.equal(running.exportBar.attrs.value, '25');
+  const queued = render({ running: true, mode: 'vod', export: { state: 'queued' } });
+  assert.equal(queued.exportLine.textContent, '匯出排隊中');
+  assert.equal(queued.exportBar.hidden, true);
+  const failed = render({ running: true, mode: 'vod', export: { state: 'failed', error: { code: 'x', detail: '<img src=x>' } } });
+  assert.equal(failed.exportLine.textContent, '匯出失敗：x：<img src=x>');
+  assert.equal(render({ running: true, mode: 'vod', export: { state: 'completed', size_bytes: 2048 } }).exportLine.textContent, '匯出完成 · 2.0 KiB');
 });

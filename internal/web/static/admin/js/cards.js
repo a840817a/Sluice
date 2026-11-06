@@ -210,6 +210,27 @@ function sourceLabel(src) {
   return '';
 }
 
+/**
+ * The newest Export of the channel, in any state, as one line and a bar. The
+ * bar is determinate only while a running Export reports a total; its list of
+ * files and their buttons live in exports.js.
+ */
+function renderExportProgress(refs, job) {
+  patchHidden(refs.exportBox, !job);
+  if (!job) return;
+  patchText(refs.exportLine, fmt.exportLine(job));
+  const running = job.state === 'running';
+  patchHidden(refs.exportBar, !running);
+  if (!running) return;
+  const pc = fmt.exportPercent(job);
+  if (pc == null) {
+    refs.exportBar.removeAttribute('value');
+  } else {
+    patchAttr(refs.exportBar, 'max', 100);
+    patchAttr(refs.exportBar, 'value', pc);
+  }
+}
+
 // ── track rows ──────────────────────────────────────────────────────────────
 
 const trackRowTpl = () => document.getElementById('trackRowTpl');
@@ -316,6 +337,8 @@ function renderCard(card, id, cfg, status) {
   patchText(refs.vodBtn, mode === 'vod_failed' ? '重試 VOD' : '轉 VOD');
   patchHidden(refs.vodBtn, !(status.running && (mode === 'live' || mode === 'vod_failed')));
   patchHidden(refs.restoreBtn, !(status.running && mode === 'vod'));
+  // Only a running VOD channel has stored segments to package.
+  patchHidden(refs.exportBtn, !(status.running && mode === 'vod'));
 
   // Keys can be added to a DASH channel that decrypts; the list shows KIDs only.
   const kids = cfg.content_key_ids || [];
@@ -325,6 +348,7 @@ function renderCard(card, id, cfg, status) {
   patchText(refs.keyIds, kids.join('\n'));
 
   renderProgress(refs, status);
+  renderExportProgress(refs, status.export);
   renderTracks(card, status.tracks);
 }
 

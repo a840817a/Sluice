@@ -119,6 +119,15 @@ func NewRouter(
 		r.Post("/admin/api/channels/{channelID}/keys", admin.handleAddKeys)
 		r.Post("/admin/api/channels/{channelID}/transition-to-vod", admin.handleTransitionToVOD)
 		r.Post("/admin/api/channels/{channelID}/restore-to-live", admin.handleRestoreToLive)
+
+		// Export: package a VOD channel into one MP4.
+		r.Post("/admin/api/channels/{channelID}/exports/preflight", admin.handleExportPreflight)
+		r.Post("/admin/api/channels/{channelID}/exports", admin.handleStartExport)
+		r.Get("/admin/api/exports", admin.handleListExports)
+		r.Get("/admin/api/exports/{exportID}", admin.handleGetExport)
+		r.Post("/admin/api/exports/{exportID}/cancel", admin.handleCancelExport)
+		r.Delete("/admin/api/exports/{exportID}", admin.handleDeleteExport)
+		r.Get("/admin/api/exports/{exportID}/file", admin.handleExportFile)
 	})
 
 	return r

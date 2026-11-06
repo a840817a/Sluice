@@ -21,7 +21,7 @@ import (
 //  2. Publish: checkpoint media, rebuild the full-history index from disk,
 //     checkpoint the source (for HLS, its state and keys), capture and
 //     persist artifacts, commit the VOD config, and enter VOD.
-//  3. Write optional exports and call the completion observer.
+//  3. Write optional artifacts and call the completion observer.
 //
 // Cancellation is observed only in step 1. If ctx ends there the attempt is
 // abandoned and nothing is published. Once publication has begun it completes,
@@ -87,7 +87,7 @@ func (t *vodTransition) publish(finalMPD *imdp.ParsedMPD) vodOutcome {
 		rt.finalDuration.Store(int64(finalMPD.MediaPresentationDuration))
 	}
 
-	// A conversion of stored media waits until the exports are written, so
+	// A conversion of stored media waits until the artifacts are written, so
 	// the rebuild and every artifact see each AdaptationSet whole.
 	rt.mediaMu.Lock()
 	defer rt.mediaMu.Unlock()
@@ -151,7 +151,7 @@ func (t *vodTransition) publish(finalMPD *imdp.ParsedMPD) vodOutcome {
 	rt.configMu.Unlock()
 	slog.Info("channel VOD ready", "id", rt.ID)
 
-	// Optional exports use the same capture, but cannot revoke durable VOD.
+	// Optional artifacts use the same capture, but cannot revoke durable VOD.
 	// They remain inside this counted VOD transition so Stop also joins their
 	// writes.
 	a.writeOptional()

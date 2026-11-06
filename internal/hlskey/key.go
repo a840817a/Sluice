@@ -337,7 +337,7 @@ func writeAtomic(path string, data []byte) error {
 }
 
 // Cached returns a copy of an already acquired key without contacting the origin.
-// Local exports call it after the VOD key checkpoint has finished.
+// Local artifacts call it after the VOD key checkpoint has finished.
 func (c *Cache) Cached(uri string) ([]byte, error) {
 	if c == nil {
 		return nil, errors.New("HLS key cache unavailable")

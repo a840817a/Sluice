@@ -17,6 +17,7 @@ A DASH and HLS live stream gateway that ingests from an origin, caches segments 
 - **DRM proxying** — Transparent reverse proxy for PlayReady and Widevine license requests
 - **Admin API** — REST API + embedded SPA for channel CRUD and real-time health
 - **Prometheus metrics** — Segment throughput, queue depth, write latency
+- **Export** — Package a VOD channel's chosen tracks into one regular MP4, without re-encoding (see [Export](#export))
 - **State persistence** — Channel state, HLS source description, segment timing, and AES keys survive restarts
 - **Graceful shutdown** — HTTP drain completes before ingest workers stop
 
@@ -300,6 +301,13 @@ Endpoints that do not apply to a channel return 404 — see [Output formats](#ou
 | `POST` | `/admin/api/channels/{channelID}/transition-to-vod` | Trigger live→VOD transition |
 | `POST` | `/admin/api/channels/{channelID}/restore-to-live` | Bring a VOD channel back to live ingest |
 | `POST` | `/admin/api/channels/{channelID}/keys` | Add content keys for new KIDs to a DASH decrypt channel |
+| `POST` | `/admin/api/channels/{channelID}/exports/preflight` | Say whether a selection can be exported, its options, holes and estimated size |
+| `POST` | `/admin/api/channels/{channelID}/exports` | Queue an Export (202; 409 with reasons; 507 when only disk space is short) |
+| `GET` | `/admin/api/exports` | List Exports, newest first; `?channel=` limits them to one channel |
+| `GET` | `/admin/api/exports/{exportID}` | One Export |
+| `POST` | `/admin/api/exports/{exportID}/cancel` | Cancel a queued or running Export |
+| `DELETE` | `/admin/api/exports/{exportID}` | Delete an ended Export and its file (409 while it is active) |
+| `GET` | `/admin/api/exports/{exportID}/file` | Download a completed Export; supports `Range` |
 
 #### Ingest Progress
 
@@ -366,6 +374,22 @@ Limits to know about:
 - A Representation that joins an AdaptationSet already stored clear, with a KID that has no key (or a scheme that cannot be decrypted), is not stored: its init is refused, none of its segments are stored, and it gets a `missing_key` (or `unsupported_scheme`) warning. It is hidden until then: the DASH manifest and the HLS master playlist leave it out, also after a restart. When its key is added, a live channel that is still polling its origin fetches its init and the segments the origin lists again right away; the Representation then appears and the warning clears. A live or static-ingest channel that fetches nothing more (a stalled stream, or a static MPD already enumerated) tries again only when it is restarted while still ingesting; a channel that is already VOD fetches nothing, so the Representation stays hidden.
 - Playback was checked in Chromium with dash.js 4.7.4 and hls.js 1.5.17: `cbcs` with every key, and `cenc` converted after a key was added, over DASH and HLS, including `?c=1` URLs. Whether Safari/AVFoundation accepts the `free` boxes inside `traf` is untested.
 
+## Export
+
+An Export packages a VOD channel's chosen Representations (one video, any number of audio) into one regular MP4. Samples are copied, never re-encoded, and the muxer is pure Go, so the image still needs no ffmpeg (ADR-0011). Start one with the 「匯出」 button on a running VOD channel's card, or with `POST /admin/api/channels/{id}/exports`:
+
+```bash
+curl -u admin:changeme -X POST http://localhost:8080/admin/api/channels/my-channel/exports \
+  -H "Content-Type: application/json" \
+  -d '{"video_rep": "video/avc1", "audio_reps": ["audio/und/mp4a.40.2"]}'
+```
+
+`POST .../exports/preflight` takes the same body and always answers 200: whether it is `eligible`, the `reasons` if not, the selectable `options`, the segments it lacks (`holes`), `estimated_bytes` and the free space. An empty body evaluates the default selection (the highest quality video and the preferred audio). `period_id` limits the file to one Period; without it all Periods are joined. A selection whose only problem is missing segments has `overridable: true`; start it with `"allow_holes": true` to skip them.
+
+What is eligible in this phase: a clear fMP4 VOD channel (DASH, or HLS fMP4/CMAF). Encrypted tracks, including a DASH decrypt channel's still-encrypted AdaptationSets, and MPEG-TS sources are refused with a reason; support for them comes in later phases. Subtitles are not exported, and content missing before the first or after the last known segment cannot be detected, so the file can be shorter than the original.
+
+Files live in `{data_dir}/{channelID}/exports/` next to their metadata (`{id}.json`), are created `0600`, and hold clear media. They are kept until deleted, and deleting a channel does not remove them: the admin page lists the Exports of removed channels so they can be deleted. One Export runs at a time and the rest queue. While one is active, restart, restore-to-live and a config update that restarts the channel are refused with 409. An Export that was running when the gateway stopped is marked `failed` at the next start.
+
 ## Disk Layout
 
 ```
@@ -383,6 +407,8 @@ Limits to know about:
                     ├── segments.jsonl         # Per-segment timing/key sidecar
                     └── {segNo}.m4s            # Media segments (.m4s | .ts | .vtt)
 ```
+
+Exports are written beside the periods, in `{channelID}/exports/{exportID}.mp4` with an `{exportID}.json` next to each (see [Export](#export)).
 
 `{periodID}` and `{repID}` are written as is when they consist only of letters, digits,
 `.`, `_` and `-`. Any other ID — including the empty ID of a DASH period with no `id`

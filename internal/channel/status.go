@@ -4,6 +4,7 @@ package channel
 
 import (
 	"github.com/a840817a/sluice/internal/dashdecrypt"
+	"github.com/a840817a/sluice/internal/export"
 	"github.com/a840817a/sluice/internal/index"
 )
 
@@ -26,7 +27,9 @@ func (m *Manager) Channels() map[string]ChannelInfo {
 
 	out := make(map[string]ChannelInfo, len(stored))
 	for id, cfg := range stored {
-		out[id] = ChannelInfo{Config: cfg.Public(), Status: channelStatus(id, cfg, running[id])}
+		st := channelStatus(id, cfg, running[id])
+		st.Export = m.latestExport(id)
+		out[id] = ChannelInfo{Config: cfg.Public(), Status: st}
 	}
 	return out
 }
@@ -47,7 +50,9 @@ func (m *Manager) Channel(id string) (ChannelInfo, bool) {
 	if !ok {
 		return ChannelInfo{}, false
 	}
-	return ChannelInfo{Config: cfg.Public(), Status: channelStatus(id, cfg, m.Get(id))}, true
+	st := channelStatus(id, cfg, m.Get(id))
+	st.Export = m.latestExport(id)
+	return ChannelInfo{Config: cfg.Public(), Status: st}, true
 }
 
 // channelStatus is the status of a configured channel: rt's, or a stopped one
@@ -82,6 +87,10 @@ type ChannelStatus struct {
 	// stored encrypted and why, and why the channel is not served as HLS.
 	// Absent when there is nothing to say.
 	DecryptWarnings []dashdecrypt.Warning `json:"decrypt_warnings,omitempty"`
+	// Export is the channel's most recent Export in any state, ended ones
+	// included, so a poll never misses how one finished. It is read from
+	// memory and costs no disk access. Absent when there never was one.
+	Export *export.Job `json:"export,omitempty"`
 }
 
 // SourceStatus reports the origin's end-of-stream signal, which is what

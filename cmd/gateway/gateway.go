@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"path/filepath"
 
@@ -59,6 +60,13 @@ func newGateway(ctx context.Context, cfg config.Config) (*gateway, error) {
 	// --- Channel manager ---
 	manager := channel.NewManager(cfg, chStore)
 	srv := httpapi.NewServer(cfg, manager)
+	// Before any channel starts: clear the temp files and settle the state of
+	// the Exports a crash or a stop interrupted. A failure here is not worth
+	// refusing to start for; it is logged and the Exports it concerns stay
+	// as they were.
+	if err := manager.RecoverExports(); err != nil {
+		slog.Warn("recovering interrupted exports", "err", err)
+	}
 	manager.StartEnabled(ctx)
 
 	// --- HTTP routing ---

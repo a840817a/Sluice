@@ -125,3 +125,114 @@ export function trackSpec(track) {
   if (!parts.length && track.codecs) parts.push(track.codecs);
   return parts.length ? parts.join(' · ') : '—';
 }
+
+// ── Exports ─────────────────────────────────────────────────────────────────
+
+const REASON_TEXT = {
+  not_vod: '頻道不是 VOD 模式',
+  channel_not_running: '頻道未運行',
+  rep_unknown: '找不到所選的 Representation',
+  rep_missing_in_period: '所選的 Representation 不在這個 Period 內',
+  rep_ambiguous: 'Representation ID 不唯一',
+  missing_key: '缺少解密用的 content key',
+  passthrough_encrypted: '維持加密的內容無法匯出',
+  unsupported_scheme: '不支援的加密方式',
+  hls_cenc: 'HLS fMP4 的 CENC 加密不支援匯出',
+  ts_sample_aes: 'TS SAMPLE-AES 加密不支援匯出',
+  unsupported_codec: '不支援的編碼',
+  codec_params_differ: '各 Period 的編碼參數不同，無法接成一個檔案（可改選單一 Period）',
+  discontinuity_mismatch: '影像與音訊的不連續點不一致',
+  ts_unavailable: 'MPEG-TS 來源尚不支援匯出',
+  decrypt_unavailable: '加密內容尚不支援匯出',
+  disk_insufficient: '磁碟可用空間不足',
+  holes: '所選軌道缺少片段',
+};
+
+const FAILURE_TEXT = {
+  disk_full: '磁碟已滿',
+  gateway_restarted: 'Gateway 重啟，匯出中斷',
+  file_missing: '檔案已不存在',
+  channel_stopped: '頻道已停止',
+  io_error: '讀寫錯誤',
+  timeline_regression: '時間軸倒退，無法接合',
+  internal: '內部錯誤',
+};
+
+/** One Reason as text: the readable cause, then the server's detail and where. */
+export function reasonText(r) {
+  const base = REASON_TEXT[r.code] || r.code || '';
+  const where = [r.rep_id && `軌道 ${r.rep_id}`, r.period_id && `Period ${r.period_id}`].filter(Boolean).join('、');
+  const bits = [where, r.detail].filter(Boolean);
+  return bits.length ? `${base}（${bits.join('；')}）` : base;
+}
+
+/** Why a job produced no file, in one line. */
+export function exportErrorText(err) {
+  if (!err) return '';
+  const base = FAILURE_TEXT[err.code] || err.code || '失敗';
+  const reasons = (err.reasons || []).map(reasonText);
+  const detail = reasons.length ? reasons.join('；') : err.detail;
+  return detail ? `${base}：${detail}` : base;
+}
+
+const EXPORT_STATE_LABEL = {
+  queued: '排隊中',
+  running: '匯出中',
+  completed: '已完成',
+  failed: '失敗',
+  canceled: '已取消',
+};
+
+export function exportStateLabel(state) {
+  return EXPORT_STATE_LABEL[state] || state || '';
+}
+
+export function exportActive(job) {
+  return !!job && (job.state === 'queued' || job.state === 'running');
+}
+
+/** Share of a running job's bytes written, 0..100, or null when it has no total. */
+export function exportPercent(job) {
+  const p = job && job.progress;
+  if (!p || !(p.total_bytes > 0)) return null;
+  return pct(p.done_bytes, p.total_bytes);
+}
+
+/** The one-line status of a job, as the card shows it. */
+export function exportLine(job) {
+  if (!job) return '';
+  const label = exportStateLabel(job.state);
+  if (job.state === 'running') {
+    const p = job.progress;
+    const pc = exportPercent(job);
+    if (p && pc != null) return `匯出中 ${pc}% · ${bytes(p.done_bytes)} / ${bytes(p.total_bytes)}`;
+    return label;
+  }
+  if (job.state === 'completed') return `匯出完成 · ${bytes(job.size_bytes)}`;
+  if (job.state === 'failed') return `匯出失敗：${exportErrorText(job.error)}`;
+  if (job.state === 'canceled') return '匯出已取消';
+  return `匯出${label}`;
+}
+
+/** A timestamp as local "MM-DD HH:MM", or '' when absent or unparseable. */
+export function shortTime(iso) {
+  const t = Date.parse(iso);
+  if (!t) return '';
+  const d = new Date(t);
+  const p = n => String(n).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** Missing segment numbers of one Hole, e.g. "#3–5, #9"; long lists end in "…". */
+export function holeRanges(hole, limit = 6) {
+  const r = (hole.ranges || []).map(x => (x.from === x.to ? `#${x.from}` : `#${x.from}–${x.to}`));
+  return r.length > limit ? `${r.slice(0, limit).join('、')}…` : r.join('、');
+}
+
+/** A Representation as one option label: id, codec and size, what it costs. */
+export function repOptionLabel(o) {
+  const spec = [o.codec, o.width && o.height ? `${o.width}×${o.height}` : '', o.language].filter(Boolean).join(' ');
+  const parts = [o.rep_id, spec, `${int(o.segments)} 段`, bytes(o.bytes)];
+  if (o.encrypted) parts.push('加密');
+  return parts.filter(Boolean).join(' · ');
+}

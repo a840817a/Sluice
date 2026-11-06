@@ -1,0 +1,618 @@
+package export
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/a840817a/sluice/internal/mp4mux"
+	"github.com/a840817a/sluice/internal/store"
+)
+
+var (
+	// ErrNotFound: no such Export.
+	ErrNotFound = errors.New("export not found")
+	// ErrActive: the Export is queued or running.
+	ErrActive = errors.New("export is queued or running")
+	// ErrNotActive: the Export already ended.
+	ErrNotActive = errors.New("export is not queued or running")
+	// ErrNoFile: the Export has no file to download.
+	ErrNoFile = errors.New("export has no file")
+	// ErrClosed: the runner was closed.
+	ErrClosed = errors.New("export runner is closed")
+)
+
+// FailError is an executor's way to fail a job with a stable code.
+type FailError struct{ Failure }
+
+func (e *FailError) Error() string { return e.Code + ": " + e.Detail }
+
+// Executor runs one job. The channel adapter implements it: it finds the
+// channel, takes its locks, inspects again and calls w.Write. It must return
+// once ctx ends.
+type Executor func(ctx context.Context, w *Work) error
+
+// Work is the job handed to an Executor.
+type Work struct {
+	Job Job
+	r   *Runner
+	e   *entry
+}
+
+type entry struct {
+	job      Job // guarded by Runner.mu
+	done     atomic.Int64
+	total    atomic.Int64
+	cancel   context.CancelFunc
+	canceled bool
+	finished bool // Work.Write stored the completed state
+}
+
+// Runner queues Exports and runs them one at a time, in order.
+type Runner struct {
+	dataDir string
+	exec    Executor
+
+	// FreeFunc returns the free bytes of the data directory. Tests replace it.
+	FreeFunc func() (uint64, error)
+	// WrapWriter, when set, wraps the temp file's writer. Tests inject write
+	// failures with it.
+	WrapWriter func(io.Writer) io.Writer
+
+	mu     sync.Mutex
+	jobs   map[string]*entry
+	queue  []*entry
+	latest map[string]*entry
+	closed bool
+
+	rootCtx context.Context
+	stop    context.CancelFunc
+	wake    chan struct{}
+	start   sync.Once
+	wg      sync.WaitGroup
+}
+
+// NewRunner creates a Runner over the data directory. Call Recover before
+// the first Enqueue.
+func NewRunner(dataDir string, exec Executor) *Runner {
+	ctx, stop := context.WithCancel(context.Background())
+	r := &Runner{
+		dataDir: dataDir, exec: exec,
+		jobs: map[string]*entry{}, latest: map[string]*entry{},
+		rootCtx: ctx, stop: stop, wake: make(chan struct{}, 1),
+	}
+	r.FreeFunc = func() (uint64, error) { return store.FreeBytes(dataDir) }
+	return r
+}
+
+// Free returns the free bytes of the data directory, or an error when that
+// cannot be known.
+func (r *Runner) Free() (uint64, error) { return r.FreeFunc() }
+
+func (r *Runner) dir(channelID string) string {
+	return filepath.Join(store.ChannelDir(r.dataDir, channelID), "exports")
+}
+
+func (r *Runner) metaPath(j Job) string { return filepath.Join(r.dir(j.ChannelID), j.ID+".json") }
+func (r *Runner) filePath(j Job) string { return filepath.Join(r.dir(j.ChannelID), j.ID+".mp4") }
+func (r *Runner) tempPath(j Job) string { return r.filePath(j) + ".tmp" }
+func (r *Runner) persist(j Job) error {
+	j.Progress = nil
+	data, err := json.MarshalIndent(j, "", "  ")
+	if err != nil {
+		return err
+	}
+	return store.WriteDurable(r.metaPath(j), data, 0o600)
+}
+
+var filenameUnsafe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+
+// SafeFilename makes s usable as the name in a Content-Disposition header.
+func SafeFilename(s string) string {
+	s = strings.Trim(filenameUnsafe.ReplaceAllString(s, "_"), "._")
+	if s == "" {
+		s = "export"
+	}
+	if len(s) > 100 {
+		s = s[:100]
+	}
+	return s
+}
+
+// ValidID reports whether id has the shape of a job ID, which is also what
+// keeps it from naming a path.
+func ValidID(id string) bool {
+	u, err := uuid.Parse(id)
+	return err == nil && u.String() == id
+}
+
+// Enqueue adds a job for channelID and wakes the worker.
+func (r *Runner) Enqueue(channelID string, sel Selection, estimated int64) (Job, error) {
+	id := uuid.New().String()
+	j := Job{
+		ID: id, ChannelID: channelID, State: StateQueued, Selection: sel,
+		Filename:       SafeFilename(channelID) + "-" + id[:8] + ".mp4",
+		EstimatedBytes: estimated, CreatedAt: time.Now().UTC(),
+	}
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return Job{}, ErrClosed
+	}
+	r.mu.Unlock()
+	if err := r.persist(j); err != nil {
+		return Job{}, fmt.Errorf("write export metadata: %w", err)
+	}
+	e := &entry{job: j}
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		os.Remove(r.metaPath(j))
+		return Job{}, ErrClosed
+	}
+	r.jobs[id] = e
+	r.queue = append(r.queue, e)
+	r.latest[channelID] = e
+	r.mu.Unlock()
+	r.start.Do(func() { r.wg.Add(1); go r.worker() })
+	select {
+	case r.wake <- struct{}{}:
+	default:
+	}
+	return j, nil
+}
+
+func (r *Runner) worker() {
+	defer r.wg.Done()
+	for {
+		e := r.next()
+		if e == nil {
+			return
+		}
+		r.run(e)
+	}
+}
+
+func (r *Runner) next() *entry {
+	for {
+		r.mu.Lock()
+		if r.closed {
+			r.mu.Unlock()
+			return nil
+		}
+		if len(r.queue) > 0 {
+			e := r.queue[0]
+			r.queue = r.queue[1:]
+			r.mu.Unlock()
+			return e
+		}
+		r.mu.Unlock()
+		select {
+		case <-r.wake:
+		case <-r.rootCtx.Done():
+			return nil
+		}
+	}
+}
+
+func (r *Runner) run(e *entry) {
+	ctx, cancel := context.WithCancel(r.rootCtx)
+	defer cancel()
+	now := time.Now().UTC()
+	r.mu.Lock()
+	e.job.State, e.job.StartedAt = StateRunning, &now
+	e.cancel = cancel
+	j := e.job
+	if e.canceled {
+		cancel() // cancelled between leaving the queue and starting
+	}
+	r.mu.Unlock()
+	if err := r.persist(j); err != nil {
+		r.finish(e, StateFailed, 0, &Failure{Code: CodeIO, Detail: "write export metadata: " + err.Error()})
+		return
+	}
+
+	err := r.exec(ctx, &Work{Job: j, r: r, e: e})
+
+	r.mu.Lock()
+	canceled, finished := e.canceled, e.finished
+	r.mu.Unlock()
+	switch {
+	case finished && err == nil:
+		return
+	case canceled:
+		r.finish(e, StateCanceled, 0, nil)
+	case r.rootCtx.Err() != nil:
+		// Shutting down: leave it for Recover, as a crash would.
+		r.finish(e, StateFailed, 0, &Failure{Code: CodeGatewayRestarted, Detail: "the gateway stopped while this export ran"})
+	case err == nil:
+		r.finish(e, StateFailed, 0, &Failure{Code: CodeInternal, Detail: "the export ended without a file"})
+	default:
+		r.finish(e, StateFailed, 0, classify(err))
+	}
+}
+
+func classify(err error) *Failure {
+	var fe *FailError
+	var me *mp4mux.Error
+	switch {
+	case errors.As(err, &fe):
+		f := fe.Failure
+		return &f
+	case errors.Is(err, syscall.ENOSPC):
+		return &Failure{Code: CodeDiskFull, Detail: "the disk filled up while writing the file"}
+	case errors.As(err, &me):
+		return &Failure{Code: me.Code, Detail: me.Detail}
+	case errors.Is(err, context.Canceled):
+		return &Failure{Code: CodeChannelStopped, Detail: "the channel stopped while this export ran"}
+	}
+	return &Failure{Code: CodeIO, Detail: err.Error()}
+}
+
+// finish stores a terminal state, in memory and on disk. size is the file's.
+func (r *Runner) finish(e *entry, state string, size int64, f *Failure) {
+	now := time.Now().UTC()
+	r.mu.Lock()
+	j := e.job
+	r.mu.Unlock()
+	j.State, j.FinishedAt, j.Error = state, &now, f
+	if size > 0 {
+		j.SizeBytes = size
+	}
+	// Stored before it is visible, so anyone who sees the state can rely on
+	// the metadata (and so on the temp file of its write being gone).
+	if err := r.persist(j); err != nil {
+		slog.Error("export metadata not written", "export", j.ID, "err", err)
+	}
+	r.mu.Lock()
+	e.job = j
+	e.cancel = nil
+	r.mu.Unlock()
+	slog.Info("export ended", "export", j.ID, "channel", j.ChannelID, "state", state)
+}
+
+func (r *Runner) snapshot(e *entry) Job {
+	j := e.job
+	if j.State == StateRunning {
+		j.Progress = &Progress{DoneBytes: e.done.Load(), TotalBytes: e.total.Load()}
+	}
+	return j
+}
+
+// Write plans p, writes the file and completes the job. Order matters for a
+// crash: the file is fsynced, renamed, the directory synced, and only then
+// is the completed metadata written, so a completed job always has its
+// file. On any error the temp file is removed.
+func (w *Work) Write(ctx context.Context, p Preflight) error {
+	r, e, j := w.r, w.e, w.Job
+	tracks, err := p.Tracks()
+	if err != nil {
+		return err
+	}
+	layout, err := mp4mux.Plan(ctx, tracks)
+	if err != nil {
+		return err
+	}
+	size := layout.Size()
+	e.total.Store(size)
+	if free, err := r.Free(); err == nil && free < uint64(size+diskMargin(size)) {
+		return &FailError{Failure{Code: CodeDiskInsufficient,
+			Detail: fmt.Sprintf("the file needs %d bytes and %d are free", size, free)}}
+	}
+
+	dir := r.dir(j.ChannelID)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp := r.tempPath(j)
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	var out io.Writer = f
+	if r.WrapWriter != nil {
+		out = r.WrapWriter(f)
+	}
+	fail := func(err error) error {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if _, err := layout.WriteTo(ctx, out, func(done, total int64) { e.done.Store(done) }); err != nil {
+		return fail(err)
+	}
+	if err := f.Sync(); err != nil {
+		return fail(err)
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	final := r.filePath(j)
+	if err := os.Rename(tmp, final); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := store.SyncDir(dir); err != nil {
+		os.Remove(final)
+		return err
+	}
+	now := time.Now().UTC()
+	r.mu.Lock()
+	done := e.job
+	done.State, done.FinishedAt, done.SizeBytes, done.Error = StateCompleted, &now, size, nil
+	r.mu.Unlock()
+	if err := r.persist(done); err != nil {
+		os.Remove(final)
+		return err
+	}
+	r.mu.Lock()
+	e.job = done
+	e.finished = true
+	e.cancel = nil
+	r.mu.Unlock()
+	e.done.Store(size)
+	return nil
+}
+
+// Busy reports whether channelID has a queued or running Export.
+func (r *Runner) Busy(channelID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, e := range r.jobs {
+		if e.job.ChannelID == channelID && e.job.Active() {
+			return true
+		}
+	}
+	return false
+}
+
+// Cancel cancels a queued or running Export. A running one ends when its
+// executor notices, and Cancel does not wait for that.
+func (r *Runner) Cancel(id string) error {
+	r.mu.Lock()
+	e := r.jobs[id]
+	if e == nil {
+		r.mu.Unlock()
+		return ErrNotFound
+	}
+	if !e.job.Active() {
+		r.mu.Unlock()
+		return ErrNotActive
+	}
+	queued := r.cancelLocked(e)
+	r.mu.Unlock()
+	if queued {
+		r.finish(e, StateCanceled, 0, nil)
+	}
+	return nil
+}
+
+// cancelLocked cancels e and reports whether it was only queued (and so is
+// now out of the queue and needs its terminal state stored).
+func (r *Runner) cancelLocked(e *entry) bool {
+	e.canceled = true
+	if e.job.State == StateQueued {
+		if i := slices.Index(r.queue, e); i >= 0 {
+			r.queue = slices.Delete(r.queue, i, i+1)
+			return true
+		}
+		return false // the worker just took it; it will see canceled
+	}
+	if e.cancel != nil {
+		e.cancel()
+	}
+	return false
+}
+
+// CancelChannel cancels every queued or running Export of channelID without
+// waiting for the running one.
+func (r *Runner) CancelChannel(channelID string) {
+	r.mu.Lock()
+	var queued []*entry
+	for _, e := range r.jobs {
+		if e.job.ChannelID == channelID && e.job.Active() && r.cancelLocked(e) {
+			queued = append(queued, e)
+		}
+	}
+	r.mu.Unlock()
+	for _, e := range queued {
+		r.finish(e, StateCanceled, 0, nil)
+	}
+}
+
+// Get returns one Export.
+func (r *Runner) Get(id string) (Job, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e := r.jobs[id]
+	if e == nil {
+		return Job{}, false
+	}
+	return r.snapshot(e), true
+}
+
+// Latest returns the most recent Export of a channel in any state, which
+// stays until a newer one replaces it or it is deleted.
+func (r *Runner) Latest(channelID string) (Job, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e := r.latest[channelID]
+	if e == nil {
+		return Job{}, false
+	}
+	return r.snapshot(e), true
+}
+
+// List returns the Exports of channelID (every channel when empty), newest
+// first.
+func (r *Runner) List(channelID string) []Job {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := []Job{}
+	for _, e := range r.jobs {
+		if channelID == "" || e.job.ChannelID == channelID {
+			out = append(out, r.snapshot(e))
+		}
+	}
+	slices.SortFunc(out, func(a, b Job) int {
+		if c := b.CreatedAt.Compare(a.CreatedAt); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	return out
+}
+
+// Delete removes an ended Export and its file.
+func (r *Runner) Delete(id string) error {
+	r.mu.Lock()
+	e := r.jobs[id]
+	if e == nil {
+		r.mu.Unlock()
+		return ErrNotFound
+	}
+	if e.job.Active() {
+		r.mu.Unlock()
+		return ErrActive
+	}
+	j := e.job
+	delete(r.jobs, id)
+	if r.latest[j.ChannelID] == e {
+		delete(r.latest, j.ChannelID)
+		for _, o := range r.jobs {
+			if o.job.ChannelID == j.ChannelID && (r.latest[j.ChannelID] == nil || o.job.CreatedAt.After(r.latest[j.ChannelID].job.CreatedAt)) {
+				r.latest[j.ChannelID] = o
+			}
+		}
+	}
+	r.mu.Unlock()
+	var errs []error
+	for _, p := range []string{r.filePath(j), r.tempPath(j), r.metaPath(j)} {
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// File returns the path of a completed Export's file.
+func (r *Runner) File(id string) (string, Job, error) {
+	j, ok := r.Get(id)
+	if !ok {
+		return "", Job{}, ErrNotFound
+	}
+	if j.State != StateCompleted {
+		return "", j, ErrNoFile
+	}
+	return r.filePath(j), j, nil
+}
+
+// Close stops the worker. A running job is cancelled and, like a queued
+// one, is left for Recover.
+func (r *Runner) Close() {
+	r.mu.Lock()
+	r.closed = true
+	r.mu.Unlock()
+	r.stop()
+	r.wg.Wait()
+}
+
+// Recover cleans up after a crash or a stop. It deletes temp files, turns
+// every queued or running Export into a failed one (removing a file it may
+// have left) and a completed Export whose file is gone into file_missing. It
+// also loads every Export of every channel directory, including those of
+// deleted channels, so they can be listed and downloaded by ID.
+func (r *Runner) Recover() error {
+	entries, err := os.ReadDir(r.dataDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	loaded := map[string]*entry{}
+	var errs []error
+	for _, d := range entries {
+		if !d.IsDir() {
+			continue
+		}
+		dir := filepath.Join(r.dataDir, d.Name(), "exports")
+		files, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, f := range files {
+			if strings.HasSuffix(f.Name(), ".tmp") || strings.HasPrefix(f.Name(), ".tmp-") {
+				if err := os.Remove(filepath.Join(dir, f.Name())); err != nil && !os.IsNotExist(err) {
+					errs = append(errs, err)
+				}
+			}
+		}
+		for _, f := range files {
+			id, ok := strings.CutSuffix(f.Name(), ".json")
+			if !ok || !ValidID(id) {
+				continue
+			}
+			raw, err := os.ReadFile(filepath.Join(dir, f.Name()))
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			var j Job
+			if err := json.Unmarshal(raw, &j); err != nil || j.ID != id {
+				slog.Warn("export metadata unreadable", "file", filepath.Join(dir, f.Name()), "err", err)
+				continue
+			}
+			j.ChannelID = d.Name()
+			j.Progress = nil
+			changed := false
+			switch j.State {
+			case StateQueued, StateRunning:
+				os.Remove(r.filePath(j))
+				now := time.Now().UTC()
+				j.State, j.FinishedAt = StateFailed, &now
+				j.Error = &Failure{Code: CodeGatewayRestarted, Detail: "the gateway restarted before this export finished"}
+				changed = true
+			case StateCompleted:
+				if _, err := os.Stat(r.filePath(j)); err != nil {
+					now := time.Now().UTC()
+					j.State, j.FinishedAt = StateFailed, &now
+					j.Error = &Failure{Code: CodeFileMissing, Detail: "the export's file is gone"}
+					changed = true
+				}
+			}
+			if changed {
+				if err := r.persist(j); err != nil {
+					errs = append(errs, err)
+				}
+			}
+			loaded[j.ID] = &entry{job: j}
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.jobs = loaded
+	r.queue = nil
+	r.latest = map[string]*entry{}
+	for _, e := range loaded {
+		if l := r.latest[e.job.ChannelID]; l == nil || e.job.CreatedAt.After(l.job.CreatedAt) {
+			r.latest[e.job.ChannelID] = e
+		}
+	}
+	return errors.Join(errs...)
+}

@@ -117,6 +117,8 @@ func (a *AdminServer) handleUpdateChannel(w http.ResponseWriter, r *http.Request
 		switch {
 		case errors.Is(err, ch.ErrChannelNotFound):
 			writeErr(w, http.StatusNotFound, "channel not found")
+		case errors.Is(err, ch.ErrExportActive):
+			writeErr(w, http.StatusConflict, err.Error())
 		case errors.Is(err, ch.ErrKeyModeImmutable), errors.Is(err, ch.ErrInvalidConfig):
 			writeErr(w, http.StatusBadRequest, err.Error())
 		default:
@@ -173,9 +175,12 @@ func (a *AdminServer) handleAddKeys(w http.ResponseWriter, r *http.Request) {
 func (a *AdminServer) handleRestartChannel(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "channelID")
 	if err := a.manager.Restart(a.ctx, id); err != nil {
-		if errors.Is(err, ch.ErrChannelNotFound) {
+		switch {
+		case errors.Is(err, ch.ErrChannelNotFound):
 			writeErr(w, http.StatusNotFound, "channel not found")
-		} else {
+		case errors.Is(err, ch.ErrExportActive):
+			writeErr(w, http.StatusConflict, err.Error())
+		default:
 			writeErr(w, http.StatusInternalServerError, err.Error())
 		}
 		return
@@ -236,9 +241,12 @@ func (a *AdminServer) handleRestoreToLive(w http.ResponseWriter, r *http.Request
 	// a.ctx, never the request's: the channel outlives the response, and a
 	// request-scoped context would cancel its ingest the moment this returns.
 	if err := a.manager.RestoreToLive(a.ctx, id); err != nil {
-		if errors.Is(err, ch.ErrChannelNotFound) {
+		switch {
+		case errors.Is(err, ch.ErrChannelNotFound):
 			writeErr(w, http.StatusNotFound, "channel not found")
-		} else {
+		case errors.Is(err, ch.ErrExportActive):
+			writeErr(w, http.StatusConflict, err.Error())
+		default:
 			writeErr(w, http.StatusBadRequest, err.Error())
 		}
 		return

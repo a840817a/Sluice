@@ -4,6 +4,7 @@ import * as api from './api.js';
 import { renderCards, summarize } from './cards.js';
 import * as fmt from './format.js';
 import * as forms from './forms.js';
+import * as exportsUI from './exports.js';
 
 /** How often the channel list is refreshed while the tab is visible. */
 const POLL_INTERVAL = 2000;
@@ -125,7 +126,12 @@ async function poll() {
   }, POLL_TIMEOUT);
 
   try {
-    const data = await api.listChannels(controller.signal);
+    // Exports ride along on the same tick. Their list failing must not take the
+    // channel list down with it, so it degrades to "unchanged".
+    const [data, exportList] = await Promise.all([
+      api.listChannels(controller.signal),
+      api.listExports(controller.signal).catch(() => null),
+    ]);
     if (controller.signal.aborted) return;
     // Recovered: drop the outage notice as soon as one poll gets through, so the
     // operator does not have to wonder whether it is still current.
@@ -134,6 +140,7 @@ async function poll() {
       clearMsg();
     }
     renderCards(document.getElementById('channelList'), data || {});
+    exportsUI.renderExports(exportList, data || {});
     renderSummary(summarize(data || {}));
     applyFilter();
     setGateway(true);
@@ -288,29 +295,40 @@ const ACTIONS = {
   delete: forms.deleteChannel,
   vod: forms.transitionToVOD,
   'restore-live': forms.restoreToLive,
+  export: exportsUI.openExport,
+  // These two sit on a row of an Exports list, which names its Export by id.
+  'export-cancel': exportsUI.cancelExport,
+  'export-delete': exportsUI.deleteExport,
 };
 
 /**
  * One delegated listener for every card button, attached to the container rather
  * than to the buttons. Cards are reconciled in place and can be added or removed
  * on any tick, so per-button handlers would need re-binding constantly; this one
- * survives every update.
+ * survives every update. The page-level Exports list is handled by the same
+ * function: a button naming an Export (`data-export-id`) acts on that Export,
+ * any other acts on the channel of the card it sits in.
  */
 function initCardActions() {
-  document.getElementById('channelList').addEventListener('click', e => {
+  const onClick = e => {
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
     const card = btn.closest('[data-channel-id]');
-    if (!card) return;
+    const id = btn.dataset.exportId || (card && card.dataset.channelId);
+    if (!id) return;
     const fn = ACTIONS[btn.dataset.action];
-    if (fn) fn(card.dataset.channelId);
-  });
+    if (fn) fn(id);
+  };
+  document.getElementById('channelList').addEventListener('click', onClick);
+  document.getElementById('orphanExports').addEventListener('click', onClick);
 }
 
 // ── boot ────────────────────────────────────────────────────────────────────
 
 forms.configure({ message: showMsg, changed: refreshNow });
 forms.initForms();
+exportsUI.configure({ message: showMsg, changed: refreshNow });
+exportsUI.initExports();
 initCardActions();
 initFilters();
 

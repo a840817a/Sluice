@@ -67,6 +67,10 @@ _Avoid_: Static channel, archive
 Where a channel is in its lifecycle: Live (ingesting a live source), Static ingesting (downloading a bounded source), Transitioning (in the VOD transition), VOD, or VOD failed (ingest has stopped and the VOD transition failed, but can be retried).
 _Avoid_: State, status
 
+**Export**:
+A single video file packaged from a VOD channel's chosen Representations, without re-encoding.
+_Avoid_: Output, download (for the file or the act of packaging it)
+
 ## Encryption
 
 **Key mode**:

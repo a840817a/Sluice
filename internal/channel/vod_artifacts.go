@@ -174,7 +174,7 @@ func requiredKeyURIs(snapshot index.Snapshot) []string {
 	return uris
 }
 
-// writeOptional produces filesystem-relative exports after required state has
+// writeOptional produces filesystem-relative artifacts after required state has
 // been committed. Its failures are deliberately contained: they cannot revoke
 // a completed VOD that is already restartable through the gateway.
 func (a vodArtifacts) writeOptional() {

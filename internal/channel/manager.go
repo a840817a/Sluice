@@ -11,6 +11,7 @@ import (
 	gocfg "github.com/a840817a/sluice/internal/config"
 	"github.com/a840817a/sluice/internal/dashdecrypt"
 	"github.com/a840817a/sluice/internal/dashingest"
+	"github.com/a840817a/sluice/internal/export"
 	"github.com/a840817a/sluice/internal/fetch"
 	"github.com/a840817a/sluice/internal/hlsingest"
 	"github.com/a840817a/sluice/internal/hlskey"
@@ -40,7 +41,7 @@ type Runtime struct {
 	// channel started in VOD, which ingests nothing.
 	processor *pipeline.Processor
 	// mediaMu is held by whoever rewrites stored media while the processor
-	// is not running: the VOD transition from its rebuild to its exports,
+	// is not running: the VOD transition from its rebuild to its local artifacts,
 	// and the final phase of a conversion (exclusiveMedia).
 	mediaMu sync.Mutex
 	// keys caches AES-128 content keys for HLS channels; nil for DASH channels.
@@ -227,13 +228,15 @@ type Manager struct {
 	// that RestoreToLive performs. It cannot live on the Runtime because that
 	// restart builds a new one; start consumes the entry and clears it.
 	suppressVOD map[string]bool
+	// exports queues and runs the Exports of every channel, one at a time.
+	exports *export.Runner
 }
 
 // NewManager creates a Manager over the channel configurations in store. gwCfg
 // supplies gateway-level defaults.
 func NewManager(gwCfg gocfg.Config, store *Store) *Manager {
 	presentations := presentation.NewGenerator(gwCfg)
-	return &Manager{
+	m := &Manager{
 		gwCfg:          gwCfg,
 		presentations:  presentations,
 		vod:            vodAsset{dataDir: gwCfg.Store.DataDir, render: presentations},
@@ -242,11 +245,13 @@ func NewManager(gwCfg gocfg.Config, store *Store) *Manager {
 		suppressVOD:    make(map[string]bool),
 		operationLocks: make(map[string]*channelOperationLock),
 	}
+	m.exports = export.NewRunner(gwCfg.Store.DataDir, m.runExport)
+	return m
 }
 
 // SetOnVODReady installs an optional completion observer. Required artifacts
 // and VOD configuration are persisted by the manager regardless of this hook.
-// The observer runs after optional exports and is joined by Stop.
+// The observer runs after optional artifacts and is joined by Stop.
 func (m *Manager) SetOnVODReady(fn func(rt *Runtime)) {
 	m.mu.Lock()
 	m.onVODReady = fn
@@ -504,7 +509,10 @@ func (m *Manager) StopAll() {
 	}
 	m.mu.Unlock()
 
-	for _, rt := range stopping {
+	for id, rt := range stopping {
+		// Queued Exports of a channel going down end now; the running one
+		// is a child of rt's lifecycle context and ends with it.
+		m.exports.CancelChannel(id)
 		rt.cancel()
 	}
 	for id, rt := range stopping {

@@ -112,6 +112,9 @@ func (m *Manager) RestoreToLive(ctx context.Context, id string) error {
 	if !cfg.IsVOD {
 		return fmt.Errorf("channel %q is not in VOD mode", id)
 	}
+	if err := m.errIfExportActive(id); err != nil {
+		return err
+	}
 
 	next := cfg
 	next.IsVOD = false
@@ -157,6 +160,9 @@ func (m *Manager) UpdateConfig(ctx context.Context, id string, requested Config)
 	rt, ok := m.runtimes[id]
 	m.mu.RUnlock()
 	if !ok {
+		if err := m.errIfExportActive(id); err != nil {
+			return UpdateResult{}, err
+		}
 		err := m.restartWithConfig(ctx, id, requested, false)
 		return UpdateResult{Restarted: true}, err
 	}
@@ -171,6 +177,9 @@ func (m *Manager) UpdateConfig(ctx context.Context, id string, requested Config)
 	blockers := RestartRequired(rt.Config(), next, rt.Mode())
 	if len(blockers) > 0 {
 		rt.configMu.Unlock()
+		if err := m.errIfExportActive(id); err != nil {
+			return UpdateResult{}, err
+		}
 		err := m.restartWithConfig(ctx, id, requested, false)
 		return UpdateResult{Restarted: true, RestartFields: blockers}, err
 	}
@@ -217,6 +226,9 @@ func (m *Manager) Restart(ctx context.Context, id string) error {
 	if _, ok := m.store.Get(id); !ok {
 		return ErrChannelNotFound
 	}
+	if err := m.errIfExportActive(id); err != nil {
+		return err
+	}
 	_ = m.stop(id)
 	cfg, ok := m.store.Get(id)
 	if !ok {
@@ -235,6 +247,9 @@ func (m *Manager) Delete(id string) error {
 	if _, ok := m.store.Get(id); !ok {
 		return ErrChannelNotFound
 	}
+	// Exports end with the channel; the files of finished ones stay as the
+	// snapshots they are. Stop joins the one that is running.
+	m.exports.CancelChannel(id)
 	_ = m.stop(id)
 	if err := m.store.Delete(id); err != nil {
 		return fmt.Errorf("store error: %w", err)
