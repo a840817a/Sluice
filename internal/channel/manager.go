@@ -501,6 +501,15 @@ func (m *Manager) Get(id string) *Runtime {
 func (m *Manager) StopAll() {
 	m.operationGate.Lock()
 	defer m.operationGate.Unlock()
+	// Exports first: Shutdown fails the queued ones and the running one as
+	// gateway_restarted. It must come before the runtimes leave the map, or
+	// an Export starting in between finds no channel and ends as
+	// channel_not_running, and before the channels are cancelled, or the
+	// running one would see its channel stop first and end as
+	// channel_stopped. Close below joins the worker, so their metadata is on
+	// disk before StopAll returns. The job never takes the operation lock held
+	// here and ends on the runner's own context, so this cannot deadlock.
+	m.exports.Shutdown()
 	m.mu.Lock()
 	stopping := make(map[string]*Runtime, len(m.runtimes))
 	for id, rt := range m.runtimes {
@@ -509,13 +518,6 @@ func (m *Manager) StopAll() {
 	}
 	m.mu.Unlock()
 
-	// Exports first: Shutdown fails the queued ones and the running one as
-	// gateway_restarted. It must come before the channels are cancelled, or
-	// the running one would see its channel stop first and end as
-	// channel_stopped. Close then joins the worker, so their metadata is on
-	// disk before StopAll returns. The job never takes the operation lock held
-	// here and ends on the runner's own context, so this cannot deadlock.
-	m.exports.Shutdown()
 	for _, rt := range stopping {
 		rt.cancel()
 	}

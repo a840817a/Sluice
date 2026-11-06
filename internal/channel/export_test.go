@@ -689,3 +689,76 @@ func TestRecreatedChannelDoesNotInheritAfterRecreateAndRestart(t *testing.T) {
 		t.Fatalf("the old Export must stay downloadable: %q %v", path, err)
 	}
 }
+
+// Deleting a channel whose Export is running ends the Export and then marks
+// it as the deleted channel's. The two must not overwrite each other, or a
+// channel created under that ID after a restart inherits the Export.
+func TestDeleteWhileExportRunningKeepsTheOrphanMarkAfterRestart(t *testing.T) {
+	m, _, dataDir := bigVOD(t, 20)
+	g := newGate()
+	m.exports.WrapWriter = g.wrap
+	t.Cleanup(g.open)
+	job, err := m.StartExport("c", fullSel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-g.started
+	deleted := make(chan error, 1)
+	go func() { deleted <- m.Delete("c") }()
+	time.Sleep(20 * time.Millisecond)
+	g.open()
+	if err := <-deleted; err != nil {
+		t.Fatal(err)
+	}
+	ended := waitJob(t, m, job.ID, export.StateCanceled, export.StateFailed, export.StateCompleted)
+	if !ended.Orphaned {
+		t.Fatalf("in memory %s orphaned=false", ended.State)
+	}
+	m.exports.Close() // the metadata is final once the worker is done
+	m2 := newTestManager(t, gocfgFor(dataDir))
+	t.Cleanup(m2.StopAll)
+	if err := m2.store.Put("c", Config{MPDURL: "http://127.0.0.1:1/manifest.mpd", Enabled: true, IsVOD: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m2.RecoverExports(); err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := m2.Channel("c"); info.Status.Export != nil {
+		t.Fatalf("after a restart status.export = %+v, want none", info.Status.Export)
+	}
+}
+
+// An Export that starts while StopAll is taking the channels down belongs to
+// the gateway stopping: it must end as gateway_restarted, not as
+// channel_not_running because its runtime was already gone. A reader holding
+// m.mu while StopAll waits for the write lock parks the queued Export's
+// runtime lookup behind StopAll, so it runs just after StopAll has emptied
+// the map.
+func TestStopAllFailsAnExportStartingMidStopAsGatewayRestarted(t *testing.T) {
+	for i := 0; i < 8; i++ {
+		m, _, _ := bigVOD(t, 1)
+		g := newGate()
+		m.exports.WrapWriter = g.wrap
+		t.Cleanup(g.open)
+		if _, err := m.StartExport("c", fullSel); err != nil {
+			t.Fatal(err)
+		}
+		<-g.started
+		next, err := m.StartExport("c", fullSel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.mu.RLock()
+		stopped := make(chan struct{})
+		go func() { defer close(stopped); m.StopAll() }()
+		time.Sleep(20 * time.Millisecond) // StopAll now waits for the write lock
+		g.open()                          // the running Export ends; the queued one starts
+		time.Sleep(100 * time.Millisecond)
+		m.mu.RUnlock()
+		<-stopped
+		j, _ := m.GetExport(next.ID)
+		if j.State != export.StateFailed || j.Error == nil || j.Error.Code != export.CodeGatewayRestarted {
+			t.Fatalf("round %d: %s %+v, want failed gateway_restarted", i, j.State, j.Error)
+		}
+	}
+}

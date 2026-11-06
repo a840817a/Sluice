@@ -430,3 +430,53 @@ func TestIDsAreValidated(t *testing.T) {
 		t.Errorf("SafeFilename = %q", got)
 	}
 }
+
+// Deleting a channel cancels its running Export, joins the executor and then
+// detaches. The executor's join fires before the runner stores the canceled
+// state, so Detach lands in that window: the orphan mark must survive the
+// state change, in memory and in the metadata a restart reads.
+func TestDetachDuringFinishKeepsTheOrphanMark(t *testing.T) {
+	for i := 0; i < 10; i++ {
+		dir := t.TempDir()
+		returned := make(chan struct{}, 1)
+		r := NewRunner(dir, func(ctx context.Context, w *Work) error {
+			<-ctx.Done()
+			returned <- struct{}{} // like rt.wg.Done before run() finishes
+			return ctx.Err()
+		})
+		if err := r.Recover(); err != nil {
+			t.Fatal(err)
+		}
+		j, err := r.Enqueue("c", Selection{VideoRep: "v"}, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for g, _ := r.Get(j.ID); g.State != StateRunning; g, _ = r.Get(j.ID) {
+			time.Sleep(time.Millisecond)
+		}
+		r.CancelChannel("c")
+		<-returned
+		if err := r.Detach("c"); err != nil {
+			t.Fatal(err)
+		}
+		for g, _ := r.Get(j.ID); g.Active() || g.FinishedAt == nil; g, _ = r.Get(j.ID) {
+			time.Sleep(time.Millisecond)
+		}
+		r.Close()
+		g, _ := r.Get(j.ID)
+		if g.State != StateCanceled || !g.Orphaned {
+			t.Fatalf("round %d: in memory state=%s orphaned=%v, want canceled and orphaned", i, g.State, g.Orphaned)
+		}
+		raw, err := os.ReadFile(r.metaPath(g))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var d Job
+		if err := json.Unmarshal(raw, &d); err != nil {
+			t.Fatal(err)
+		}
+		if d.State != StateCanceled || !d.Orphaned {
+			t.Fatalf("round %d: on disk state=%s orphaned=%v, want canceled and orphaned", i, d.State, d.Orphaned)
+		}
+	}
+}

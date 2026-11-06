@@ -74,6 +74,12 @@ type Runner struct {
 	// failures with it.
 	WrapWriter func(io.Writer) io.Writer
 
+	// persistMu serializes metadata writes. Every writer takes its snapshot
+	// of the Job inside it, so the last write to disk reflects every state
+	// change and orphan mark made before it. Lock order: persistMu, then mu;
+	// mu is never held across a write.
+	persistMu sync.Mutex
+
 	mu     sync.Mutex
 	jobs   map[string]*entry
 	queue  []*entry
@@ -222,7 +228,7 @@ func (r *Runner) run(e *entry) {
 		cancel() // cancelled between leaving the queue and starting
 	}
 	r.mu.Unlock()
-	if err := r.persist(j); err != nil {
+	if err := r.persistEntry(e); err != nil {
 		r.finish(e, StateFailed, 0, &Failure{Code: CodeIO, Detail: "write export metadata: " + err.Error()})
 		return
 	}
@@ -271,23 +277,53 @@ func classify(err error) *Failure {
 // finish stores a terminal state, in memory and on disk. size is the file's.
 func (r *Runner) finish(e *entry, state string, size int64, f *Failure) {
 	now := time.Now().UTC()
-	r.mu.Lock()
-	j := e.job
-	r.mu.Unlock()
-	j.State, j.FinishedAt, j.Error = state, &now, f
-	if size > 0 {
-		j.SizeBytes = size
+	apply := func(j *Job) {
+		j.State, j.FinishedAt, j.Error = state, &now, f
+		if size > 0 {
+			j.SizeBytes = size
+		}
 	}
 	// Stored before it is visible, so anyone who sees the state can rely on
 	// the metadata (and so on the temp file of its write being gone).
-	if err := r.persist(j); err != nil {
-		slog.Error("export metadata not written", "export", j.ID, "err", err)
+	if err := r.commit(e, apply); err != nil {
+		slog.Error("export metadata not written", "export", e.job.ID, "err", err)
+		r.mu.Lock()
+		apply(&e.job)
+		r.mu.Unlock()
 	}
 	r.mu.Lock()
-	e.job = j
 	e.cancel = nil
+	id, ch := e.job.ID, e.job.ChannelID
 	r.mu.Unlock()
-	slog.Info("export ended", "export", j.ID, "channel", j.ChannelID, "state", state)
+	slog.Info("export ended", "export", id, "channel", ch, "state", state)
+}
+
+// persistEntry writes e's current Job to disk.
+func (r *Runner) persistEntry(e *entry) error { return r.commit(e, nil) }
+
+// commit writes e's Job with change applied, then applies change to the
+// live Job too (only if the write succeeded). The change is merged into the
+// current Job rather than replacing it, so an orphan mark made meanwhile
+// survives, and the snapshot is taken under persistMu, so a concurrent
+// writer's later write carries this change as well.
+func (r *Runner) commit(e *entry, change func(*Job)) error {
+	r.persistMu.Lock()
+	defer r.persistMu.Unlock()
+	r.mu.Lock()
+	j := e.job
+	r.mu.Unlock()
+	if change != nil {
+		change(&j)
+	}
+	if err := r.persist(j); err != nil {
+		return err
+	}
+	if change != nil {
+		r.mu.Lock()
+		change(&e.job)
+		r.mu.Unlock()
+	}
+	return nil
 }
 
 func (r *Runner) snapshot(e *entry) Job {
@@ -357,16 +393,13 @@ func (w *Work) Write(ctx context.Context, p Preflight) error {
 		return err
 	}
 	now := time.Now().UTC()
-	r.mu.Lock()
-	done := e.job
-	done.State, done.FinishedAt, done.SizeBytes, done.Error = StateCompleted, &now, size, nil
-	r.mu.Unlock()
-	if err := r.persist(done); err != nil {
+	if err := r.commit(e, func(j *Job) {
+		j.State, j.FinishedAt, j.SizeBytes, j.Error = StateCompleted, &now, size, nil
+	}); err != nil {
 		os.Remove(final)
 		return err
 	}
 	r.mu.Lock()
-	e.job = done
 	e.finished = true
 	e.cancel = nil
 	r.mu.Unlock()
@@ -469,9 +502,9 @@ func (r *Runner) Latest(channelID string) (Job, bool) {
 // it survives a restart. Cancel its active ones first.
 func (r *Runner) Detach(channelID string) error {
 	r.mu.Lock()
-	jobs := r.detachLocked(channelID)
+	changed := r.detachLocked(channelID)
 	r.mu.Unlock()
-	return r.persistAll(jobs)
+	return r.persistAll(changed)
 }
 
 // DetachExcept disowns the Exports of every channel for which exists is
@@ -479,33 +512,33 @@ func (r *Runner) Detach(channelID string) error {
 // the mark.
 func (r *Runner) DetachExcept(exists func(channelID string) bool) error {
 	r.mu.Lock()
-	var jobs []Job
+	var changed []*entry
 	for _, e := range r.jobs {
 		if !e.job.Orphaned && !exists(e.job.ChannelID) {
-			jobs = append(jobs, r.detachLocked(e.job.ChannelID)...)
+			changed = append(changed, r.detachLocked(e.job.ChannelID)...)
 		}
 	}
 	r.mu.Unlock()
-	return r.persistAll(jobs)
+	return r.persistAll(changed)
 }
 
 // detachLocked marks channelID's Exports and returns the ones that changed.
-func (r *Runner) detachLocked(channelID string) []Job {
-	var changed []Job
+func (r *Runner) detachLocked(channelID string) []*entry {
+	var changed []*entry
 	for _, e := range r.jobs {
 		if e.job.ChannelID == channelID && !e.job.Orphaned {
 			e.job.Orphaned = true
-			changed = append(changed, e.job)
+			changed = append(changed, e)
 		}
 	}
 	delete(r.latest, channelID)
 	return changed
 }
 
-func (r *Runner) persistAll(jobs []Job) error {
+func (r *Runner) persistAll(entries []*entry) error {
 	var errs []error
-	for _, j := range jobs {
-		if err := r.persist(j); err != nil {
+	for _, e := range entries {
+		if err := r.persistEntry(e); err != nil {
 			errs = append(errs, err)
 		}
 	}
