@@ -190,7 +190,7 @@ func TestDecryptSegmentRotationBadIndex(t *testing.T) {
 	})
 	// Retarget the run to entry 2 of an init that has none.
 	sbgp := findBox(t, seg, "moof", "traf", "sbgp")
-	putU32(seg, sbgp.end-4, 2)
+	putU32(seg, sbgp.End-4, 2)
 	orig := bytes.Clone(seg)
 	if err := DecryptSegment(seg, tp, rotKeys.Lookup); !errors.Is(err, ErrUnsupportedScheme) {
 		t.Fatalf("err = %v, want ErrUnsupportedScheme", err)

@@ -81,15 +81,15 @@ func unsupportedSeig(format string, a ...any) error {
 
 // isSeig reports whether b is an sgpd or sbgp of grouping type seig.
 func isSeig(data []byte, b box) bool {
-	return (b.typ == "sgpd" || b.typ == "sbgp") && groupingType(data, b) == "seig"
+	return (b.Type == "sgpd" || b.Type == "sbgp") && groupingType(data, b) == "seig"
 }
 
 // groupingType returns the grouping_type of an sgpd or sbgp.
 func groupingType(data []byte, b box) string {
-	if b.end-b.body < 8 {
+	if b.End-b.Body < 8 {
 		return ""
 	}
-	return string(data[b.body+4 : b.body+8])
+	return string(data[b.Body+4 : b.Body+8])
 }
 
 // seigBox returns the only box of type typ (sgpd or sbgp) with grouping type
@@ -98,7 +98,7 @@ func seigBox(data []byte, list []box, typ string) (box, bool, error) {
 	var found box
 	n := 0
 	for _, b := range list {
-		if b.typ == typ && isSeig(data, b) {
+		if b.Type == typ && isSeig(data, b) {
 			found = b
 			n++
 		}
@@ -118,19 +118,19 @@ func readSeigSgpd(data []byte, b box, scheme string) ([]SeigEntry, uint32, error
 	if err != nil {
 		return nil, 0, unsupportedSeig("%v", err)
 	}
-	r := newReader(data, b.body+8, b.end) // after version, flags and grouping_type
+	r := newReader(data, b.Body+8, b.End) // after version, flags and grouping_type
 	var defaultLength, defaultIndex uint32
 	if v == 1 {
-		defaultLength = r.u32()
+		defaultLength = r.U32()
 	}
 	if v >= 2 {
-		defaultIndex = r.u32()
+		defaultIndex = r.U32()
 	}
-	count := r.u32()
-	if r.err != nil {
+	count := r.U32()
+	if r.Err != nil {
 		return nil, 0, unsupportedSeig("sgpd header truncated")
 	}
-	if uint64(count)*20 > uint64(r.end-r.off) {
+	if uint64(count)*20 > uint64(r.End-r.Off) {
 		return nil, 0, unsupportedSeig("sgpd entry_count %d runs past the box", count)
 	}
 	out := make([]SeigEntry, 0, count)
@@ -139,29 +139,29 @@ func readSeigSgpd(data []byte, b box, scheme string) ([]SeigEntry, uint32, error
 		if v == 1 {
 			length = int(defaultLength)
 			if defaultLength == 0 {
-				length = int(r.u32())
+				length = int(r.U32())
 			}
 		}
-		start := r.off
+		start := r.Off
 		var e SeigEntry
-		r.u8() // reserved
-		pattern := r.u8()
+		r.U8() // reserved
+		pattern := r.U8()
 		e.CryptBlocks, e.SkipBlocks = pattern>>4, pattern&0xF
-		protected := r.u8()
-		e.PerSampleIVSize = r.u8()
-		copy(e.KID[:], r.take(16))
+		protected := r.U8()
+		e.PerSampleIVSize = r.U8()
+		copy(e.KID[:], r.Take(16))
 		if protected == 1 && e.PerSampleIVSize == 0 {
-			n := r.u8()
-			e.ConstantIV = slices.Clone(r.take(int(n)))
+			n := r.U8()
+			e.ConstantIV = slices.Clone(r.Take(int(n)))
 		}
-		if r.err != nil {
+		if r.Err != nil {
 			return nil, 0, unsupportedSeig("entry %d truncated", i+1)
 		}
 		if length >= 0 {
-			if r.off-start > length {
+			if r.Off-start > length {
 				return nil, 0, unsupportedSeig("entry %d is longer than its %d bytes", i+1, length)
 			}
-			r.take(length - (r.off - start))
+			r.Take(length - (r.Off - start))
 		}
 		switch {
 		case protected > 1:
@@ -176,7 +176,7 @@ func readSeigSgpd(data []byte, b box, scheme string) ([]SeigEntry, uint32, error
 		e.IsProtected = protected == 1
 		out = append(out, e)
 	}
-	if r.err != nil {
+	if r.Err != nil {
 		return nil, 0, unsupportedSeig("sgpd truncated")
 	}
 	if defaultIndex > uint32(len(out)) {
@@ -195,19 +195,19 @@ func readSbgp(data []byte, b box) ([]sbgpRun, error) {
 	if err != nil {
 		return nil, unsupportedSeig("%v", err)
 	}
-	r := newReader(data, b.body+8, b.end)
+	r := newReader(data, b.Body+8, b.End)
 	if v == 1 {
-		r.u32() // grouping_type_parameter
+		r.U32() // grouping_type_parameter
 	}
-	count := r.u32()
-	if r.err != nil || uint64(count)*8 > uint64(r.end-r.off) {
+	count := r.U32()
+	if r.Err != nil || uint64(count)*8 > uint64(r.End-r.Off) {
 		return nil, unsupportedSeig("sbgp truncated")
 	}
 	out := make([]sbgpRun, count)
 	for i := range out {
-		out[i] = sbgpRun{count: r.u32(), index: r.u32()}
+		out[i] = sbgpRun{count: r.U32(), index: r.U32()}
 	}
-	return out, r.err
+	return out, r.Err
 }
 
 // fragmentGroups works out the seig entry of each of a track fragment's n
@@ -225,7 +225,7 @@ func fragmentGroups(data []byte, kids []box, tp TrackProtection, n int) (groups 
 	var local []SeigEntry
 	var localDefault uint32
 	if hasSgpd {
-		retype = append(retype, sgpd.start)
+		retype = append(retype, sgpd.Start)
 		if local, localDefault, err = readSeigSgpd(data, sgpd, tp.Scheme); err != nil {
 			return nil, nil, err
 		}
@@ -250,7 +250,7 @@ func fragmentGroups(data []byte, kids []box, tp TrackProtection, n int) (groups 
 	if !hasSbgp {
 		return groups, retype, nil
 	}
-	retype = append(retype, sbgp.start)
+	retype = append(retype, sbgp.Start)
 	runs, err := readSbgp(data, sbgp)
 	if err != nil {
 		return nil, nil, err

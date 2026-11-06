@@ -131,7 +131,12 @@ func (m *Manager) ExportFile(id string) (string, export.Job, error) { return m.e
 
 // RecoverExports cleans up the Exports a crash or a stop left behind. It runs
 // before any channel starts.
-func (m *Manager) RecoverExports() error { return m.exports.Recover() }
+func (m *Manager) RecoverExports() error {
+	err := m.exports.Recover()
+	// Recover files every Export under its channel ID; those of a channel
+	// deleted before this start must not become the latest of a new one.
+	return errors.Join(err, m.exports.DetachExcept(m.HasChannel))
+}
 
 // latestExport is the channel's newest Export in any state, read from memory.
 func (m *Manager) latestExport(id string) *export.Job {

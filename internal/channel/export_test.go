@@ -573,3 +573,119 @@ func TestStopAllFailsExportsAsGatewayRestartedBeforeReturning(t *testing.T) {
 		t.Errorf("files left behind: %v", left)
 	}
 }
+
+// A channel created under a deleted channel's ID is a different channel: it
+// must not show the old one's Export as its own, though that Export stays
+// listed and downloadable.
+func TestRecreatedChannelDoesNotInheritADeletedChannelsExport(t *testing.T) {
+	m, _, _ := bigVOD(t, 1)
+	old, err := m.StartExport("c", fullSel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitJob(t, m, old.ID, export.StateCompleted)
+	if err := m.Delete("c"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.startForTest(context.Background(), "c", Config{
+		MPDURL: "http://127.0.0.1:1/manifest.mpd", Enabled: true, IsVOD: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := m.Channel("c"); info.Status.Export != nil {
+		t.Fatalf("status.export = %+v, want none", info.Status.Export)
+	}
+	if st := m.Channels()["c"].Status.Export; st != nil {
+		t.Fatalf("channel list carries %+v", st)
+	}
+	if got := m.ListExports(""); len(got) != 1 || got[0].ID != old.ID {
+		t.Fatalf("the old Export must stay listed: %+v", got)
+	}
+	if path, _, err := m.ExportFile(old.ID); err != nil || path == "" {
+		t.Fatalf("the old Export must stay downloadable: %q %v", path, err)
+	}
+
+	// Its own Export takes over, and deleting that does not bring the old
+	// one back.
+	mine, err := m.StartExport("c", fullSel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitJob(t, m, mine.ID, export.StateCompleted)
+	if info, _ := m.Channel("c"); info.Status.Export == nil || info.Status.Export.ID != mine.ID {
+		t.Fatalf("status.export = %+v", info.Status.Export)
+	}
+	if err := m.DeleteExport(mine.ID); err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := m.Channel("c"); info.Status.Export != nil {
+		t.Fatalf("status.export = %+v, want none", info.Status.Export)
+	}
+}
+
+// The same holds across a gateway restart: Recover files every Export under
+// its channel ID, including those of a channel deleted before the restart.
+func TestRecreatedChannelDoesNotInheritAfterARestart(t *testing.T) {
+	m, _, dataDir := bigVOD(t, 1)
+	old, err := m.StartExport("c", fullSel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitJob(t, m, old.ID, export.StateCompleted)
+	if err := m.Delete("c"); err != nil {
+		t.Fatal(err)
+	}
+	m2 := newTestManager(t, gocfgFor(dataDir))
+	t.Cleanup(m2.StopAll)
+	if err := m2.RecoverExports(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m2.startForTest(context.Background(), "c", Config{
+		MPDURL: "http://127.0.0.1:1/manifest.mpd", Enabled: true, IsVOD: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := m2.Channel("c"); info.Status.Export != nil {
+		t.Fatalf("status.export = %+v, want none", info.Status.Export)
+	}
+	if _, ok := m2.GetExport(old.ID); !ok {
+		t.Fatal("the old Export must stay")
+	}
+}
+
+// Deleted, re-created under the same ID, then the gateway restarts: Recover
+// finds the channel configured again, so only a marker stored with the old
+// Export tells it that it belongs to the channel that was deleted.
+func TestRecreatedChannelDoesNotInheritAfterRecreateAndRestart(t *testing.T) {
+	m, _, dataDir := bigVOD(t, 1)
+	old, err := m.StartExport("c", fullSel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitJob(t, m, old.ID, export.StateCompleted)
+	if err := m.Delete("c"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{MPDURL: "http://127.0.0.1:1/manifest.mpd", Enabled: true, IsVOD: true}
+	// The restarted gateway's store holds the re-created channel.
+	m2 := newTestManager(t, gocfgFor(dataDir))
+	t.Cleanup(m2.StopAll)
+	if err := m2.store.Put("c", cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := m2.RecoverExports(); err != nil {
+		t.Fatal(err)
+	}
+	if !m2.HasChannel("c") {
+		t.Fatal("the re-created channel must be configured after the restart")
+	}
+	if info, _ := m2.Channel("c"); info.Status.Export != nil {
+		t.Fatalf("status.export = %+v, want none", info.Status.Export)
+	}
+	if got := m2.ListExports(""); len(got) != 1 || got[0].ID != old.ID {
+		t.Fatalf("the old Export must stay listed: %+v", got)
+	}
+	if path, _, err := m2.ExportFile(old.ID); err != nil || path == "" {
+		t.Fatalf("the old Export must stay downloadable: %q %v", path, err)
+	}
+}

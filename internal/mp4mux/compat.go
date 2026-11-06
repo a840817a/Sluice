@@ -15,12 +15,12 @@ type entry struct {
 // stsdEntries splits a complete stsd box into its sample entries.
 func stsdEntries(stsd []byte) ([]entry, error) {
 	top, err := parseBoxes(stsd, 0, len(stsd))
-	if err != nil || len(top) != 1 || top[0].typ != "stsd" || top[0].end-top[0].body < 8 {
+	if err != nil || len(top) != 1 || top[0].Type != "stsd" || top[0].End-top[0].Body < 8 {
 		return nil, malformed("stsd is not one stsd box")
 	}
 	b := top[0]
-	n := binary.BigEndian.Uint32(stsd[b.body+4:])
-	list, err := parseBoxes(stsd, b.body+8, b.end)
+	n := binary.BigEndian.Uint32(stsd[b.Body+4:])
+	list, err := parseBoxes(stsd, b.Body+8, b.End)
 	if err != nil {
 		return nil, err
 	}
@@ -29,7 +29,7 @@ func stsdEntries(stsd []byte) ([]entry, error) {
 	}
 	out := make([]entry, len(list))
 	for i, e := range list {
-		out[i] = entry{fourcc: e.typ, raw: stsd[e.start:e.end], body: stsd[e.body:e.end]}
+		out[i] = entry{fourcc: e.Type, raw: stsd[e.Start:e.End], body: stsd[e.Body:e.End]}
 	}
 	return out, nil
 }
@@ -79,10 +79,10 @@ func (e entry) fingerprint(handler string) ([]byte, error) {
 	}
 	out := append([]byte(e.fourcc), key...)
 	for _, k := range kids {
-		if k.typ == "btrt" {
+		if k.Type == "btrt" {
 			continue
 		}
-		out = append(out, e.body[k.start:k.end]...)
+		out = append(out, e.body[k.Start:k.End]...)
 	}
 	return out, nil
 }

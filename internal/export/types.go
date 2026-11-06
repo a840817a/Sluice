@@ -186,6 +186,10 @@ type Job struct {
 	StartedAt      *time.Time `json:"started_at,omitempty"`
 	FinishedAt     *time.Time `json:"finished_at,omitempty"`
 	Error          *Failure   `json:"error,omitempty"`
+	// Orphaned: the channel it was made from was deleted. It stays listed and
+	// downloadable, but is never a channel's latest Export, even for a channel
+	// later created under the same ID.
+	Orphaned bool `json:"orphaned,omitempty"`
 	// Progress is in memory only: present while the job runs (and after, in
 	// the process that ran it), never stored.
 	Progress *Progress `json:"progress,omitempty"`

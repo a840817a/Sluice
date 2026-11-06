@@ -11,8 +11,9 @@ package mp4mux
 
 import (
 	"context"
-	"errors"
 	"fmt"
+
+	"github.com/a840817a/sluice/internal/mp4box"
 )
 
 // Codes of the typed errors Plan returns.
@@ -39,11 +40,9 @@ func newError(code, format string, a ...any) *Error {
 
 // ErrMalformed is a box structure that cannot be parsed or a sample that
 // does not lie where its fragment says.
-var ErrMalformed = errors.New("malformed fMP4")
+var ErrMalformed = mp4box.ErrMalformed
 
-func malformed(format string, a ...any) error {
-	return fmt.Errorf("%w: %s", ErrMalformed, fmt.Sprintf(format, a...))
-}
+func malformed(format string, a ...any) error { return mp4box.Malformed(format, a...) }
 
 // TrackSpec is what the muxer needs to know about a track besides its samples.
 type TrackSpec struct {

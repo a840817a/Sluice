@@ -168,7 +168,10 @@ export function reasonText(r) {
 /** Why a job produced no file, in one line. */
 export function exportErrorText(err) {
   if (!err) return '';
-  const base = FAILURE_TEXT[err.code] || err.code || '失敗';
+  // A failure takes the code of the first Reason that stopped the job, so
+  // the Reason texts apply too. A code neither table knows still reads as text.
+  const known = FAILURE_TEXT[err.code] || REASON_TEXT[err.code];
+  const base = known || (err.code ? `未知錯誤（${err.code}）` : '失敗');
   const reasons = (err.reasons || []).map(reasonText);
   const detail = reasons.length ? reasons.join('；') : err.detail;
   return detail ? `${base}：${detail}` : base;

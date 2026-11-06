@@ -463,6 +463,55 @@ func (r *Runner) Latest(channelID string) (Job, bool) {
 	return r.snapshot(e), true
 }
 
+// Detach disowns the Exports of channelID, which was deleted: they stay
+// listed and downloadable, but no Export is its latest until a channel
+// created under that ID starts one. The mark is stored with each Export, so
+// it survives a restart. Cancel its active ones first.
+func (r *Runner) Detach(channelID string) error {
+	r.mu.Lock()
+	jobs := r.detachLocked(channelID)
+	r.mu.Unlock()
+	return r.persistAll(jobs)
+}
+
+// DetachExcept disowns the Exports of every channel for which exists is
+// false: those of a channel deleted by a gateway that died before it stored
+// the mark.
+func (r *Runner) DetachExcept(exists func(channelID string) bool) error {
+	r.mu.Lock()
+	var jobs []Job
+	for _, e := range r.jobs {
+		if !e.job.Orphaned && !exists(e.job.ChannelID) {
+			jobs = append(jobs, r.detachLocked(e.job.ChannelID)...)
+		}
+	}
+	r.mu.Unlock()
+	return r.persistAll(jobs)
+}
+
+// detachLocked marks channelID's Exports and returns the ones that changed.
+func (r *Runner) detachLocked(channelID string) []Job {
+	var changed []Job
+	for _, e := range r.jobs {
+		if e.job.ChannelID == channelID && !e.job.Orphaned {
+			e.job.Orphaned = true
+			changed = append(changed, e.job)
+		}
+	}
+	delete(r.latest, channelID)
+	return changed
+}
+
+func (r *Runner) persistAll(jobs []Job) error {
+	var errs []error
+	for _, j := range jobs {
+		if err := r.persist(j); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // List returns the Exports of channelID (every channel when empty), newest
 // first.
 func (r *Runner) List(channelID string) []Job {
@@ -500,7 +549,7 @@ func (r *Runner) Delete(id string) error {
 	if r.latest[j.ChannelID] == e {
 		delete(r.latest, j.ChannelID)
 		for _, o := range r.jobs {
-			if o.job.ChannelID == j.ChannelID && (r.latest[j.ChannelID] == nil || o.job.CreatedAt.After(r.latest[j.ChannelID].job.CreatedAt)) {
+			if o.job.ChannelID == j.ChannelID && !o.job.Orphaned && (r.latest[j.ChannelID] == nil || o.job.CreatedAt.After(r.latest[j.ChannelID].job.CreatedAt)) {
 				r.latest[j.ChannelID] = o
 			}
 		}
@@ -636,6 +685,9 @@ func (r *Runner) Recover() error {
 	r.queue = nil
 	r.latest = map[string]*entry{}
 	for _, e := range loaded {
+		if e.job.Orphaned {
+			continue
+		}
 		if l := r.latest[e.job.ChannelID]; l == nil || e.job.CreatedAt.After(l.job.CreatedAt) {
 			r.latest[e.job.ChannelID] = e
 		}

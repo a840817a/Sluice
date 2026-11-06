@@ -248,3 +248,65 @@ func TestInspectPeriodSelection(t *testing.T) {
 		t.Fatalf("periods = %v", all.Periods)
 	}
 }
+
+// A Period where the chosen video Representation is absent must block an
+// Export of the whole channel instead of being left out of the file.
+func TestInspectVideoMissingInAMiddlePeriodBlocks(t *testing.T) {
+	dir := t.TempDir()
+	v2 := fixRep{"v2", "video", "0", "video/avc1"}
+	a2 := fixRep{"a2", "audio", "1", "audio/und/mp4a.40.2"}
+	seed(t, dir, "c", "p1", "clear", videoRep, audioRep)
+	seed(t, dir, "c", "p2", "clear", v2, a2)
+	seed(t, dir, "c", "p3", "clear", videoRep, audioRep)
+	v := vodView(t, dir, "c")
+	v.DocOrder = []string{"p1", "p2", "p3"}
+
+	p := Inspect(v, sel("v", "a"))
+	if p.Eligible {
+		t.Fatalf("eligible although p2 lacks v and a: periods=%v", p.Periods)
+	}
+	var missing []Reason
+	for _, r := range p.Reasons {
+		if r.Code == CodeRepMissingInPeriod {
+			missing = append(missing, r)
+		}
+	}
+	if len(missing) != 2 || missing[0].PeriodID != "p2" || missing[0].RepID != "v" ||
+		missing[1].PeriodID != "p2" || missing[1].RepID != "a" {
+		t.Fatalf("reasons = %+v", p.Reasons)
+	}
+
+	// Exporting the one Period that has them is allowed.
+	one := Inspect(v, Selection{VideoRep: "v", AudioReps: []string{"a"}, PeriodID: "p3"})
+	if !one.Eligible {
+		t.Fatalf("single Period: %+v", one.Reasons)
+	}
+}
+
+func TestInspectAudioMissingInAPeriodBlocks(t *testing.T) {
+	dir := t.TempDir()
+	seed(t, dir, "c", "p1", "clear", videoRep, audioRep)
+	seed(t, dir, "c", "p2", "clear", videoRep)
+	v := vodView(t, dir, "c")
+	v.DocOrder = []string{"p1", "p2"}
+	p := Inspect(v, sel("v", "a"))
+	if p.Eligible || len(p.Reasons) != 1 || p.Reasons[0].Code != CodeRepMissingInPeriod ||
+		p.Reasons[0].RepID != "a" || p.Reasons[0].PeriodID != "p2" {
+		t.Fatalf("reasons = %+v", p.Reasons)
+	}
+}
+
+// A Period directory that holds no Representation is not a Period of the
+// channel: the VOD index has nothing for it.
+func TestInspectEmptyPeriodDirectoryIsNotAPeriod(t *testing.T) {
+	dir := t.TempDir()
+	seed(t, dir, "c", "p1", "clear", videoRep, audioRep)
+	seed(t, dir, "c", "p2", "clear", videoRep, audioRep)
+	if err := os.MkdirAll(filepath.Join(dir, "c", "p0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := Inspect(vodView(t, dir, "c"), sel("v", "a"))
+	if !p.Eligible {
+		t.Fatalf("reasons = %+v", p.Reasons)
+	}
+}

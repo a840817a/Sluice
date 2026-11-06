@@ -6,26 +6,14 @@ import (
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h265"
-)
 
-func mkBox(typ string, parts ...[]byte) []byte {
-	n := 8
-	for _, p := range parts {
-		n += len(p)
-	}
-	out := make([]byte, 8, n)
-	binary.BigEndian.PutUint32(out, uint32(n))
-	copy(out[4:], typ)
-	for _, p := range parts {
-		out = append(out, p...)
-	}
-	return out
-}
+	"github.com/a840817a/sluice/internal/mp4box"
+)
 
 func u16(v int) []byte { return []byte{byte(v >> 8), byte(v)} }
 
 func stsd(entry []byte) []byte {
-	return mkBox("stsd", []byte{0, 0, 0, 0, 0, 0, 0, 1}, entry)
+	return mp4box.Make("stsd", []byte{0, 0, 0, 0, 0, 0, 0, 1}, entry)
 }
 
 // visualEntry is a VisualSampleEntry of fourcc around config boxes.
@@ -39,7 +27,7 @@ func visualEntry(fourcc string, w, h int, config []byte) []byte {
 	binary.BigEndian.PutUint16(b[40:], 1)      // frame_count
 	binary.BigEndian.PutUint16(b[74:], 0x0018) // depth
 	binary.BigEndian.PutUint16(b[76:], 0xFFFF) // pre_defined
-	return mkBox(fourcc, b, config)
+	return mp4box.Make(fourcc, b, config)
 }
 
 // audioEntry is an AudioSampleEntry (version 0) of fourcc around config boxes.
@@ -51,7 +39,7 @@ func audioEntry(fourcc string, channels, rate int, config []byte) []byte {
 	if rate <= 0xFFFF {
 		binary.BigEndian.PutUint16(b[24:], uint16(rate))
 	}
-	return mkBox(fourcc, b, config)
+	return mp4box.Make(fourcc, b, config)
 }
 
 // avcStsd builds the stsd of an H.264 track from its parameter sets.
@@ -73,7 +61,7 @@ func avcStsd(sps, pps [][]byte) ([]byte, int, int, error) {
 		c = append(c, 0xFC|byte(s.ChromaFormatIdc), 0xF8|byte(s.BitDepthLumaMinus8), 0xF8|byte(s.BitDepthChromaMinus8), 0)
 	}
 	w, h := s.Width(), s.Height()
-	return stsd(visualEntry("avc1", w, h, mkBox("avcC", c))), w, h, nil
+	return stsd(visualEntry("avc1", w, h, mp4box.Make("avcC", c))), w, h, nil
 }
 
 // hevcStsd builds the stsd of an H.265 track from its parameter sets.
@@ -116,7 +104,7 @@ func hevcStsd(vps, sps, pps [][]byte) ([]byte, int, int, error) {
 		c = append(c, a...)
 	}
 	w, h := s.Width(), s.Height()
-	return stsd(visualEntry("hvc1", w, h, mkBox("hvcC", c))), w, h, nil
+	return stsd(visualEntry("hvc1", w, h, mp4box.Make("hvcC", c))), w, h, nil
 }
 
 // descLen is the expandable length of an MPEG-4 descriptor.
@@ -140,7 +128,7 @@ func esdsBox(objectType byte, asc []byte) []byte {
 	}
 	es := append([]byte{0, 0, 0}, descriptor(0x04, dec)...) // ES_ID 0, no flags
 	es = append(es, descriptor(0x06, []byte{0x02})...)
-	return mkBox("esds", []byte{0, 0, 0, 0}, descriptor(0x03, es))
+	return mp4box.Make("esds", []byte{0, 0, 0, 0}, descriptor(0x03, es))
 }
 
 func aacStsd(asc []byte, channels, rate int) []byte {
@@ -158,7 +146,7 @@ func ac3Stsd(fscod, bsid, bsmod, acmod uint8, lfe bool, frmsizecod uint8, channe
 		lfeBit = 1
 	}
 	v := uint32(fscod)<<22 | uint32(bsid)<<17 | uint32(bsmod)<<14 | uint32(acmod)<<11 | lfeBit<<10 | uint32(frmsizecod>>1)<<5
-	return stsd(audioEntry("ac-3", channels, rate, mkBox("dac3", []byte{byte(v >> 16), byte(v >> 8), byte(v)})))
+	return stsd(audioEntry("ac-3", channels, rate, mp4box.Make("dac3", []byte{byte(v >> 16), byte(v >> 8), byte(v)})))
 }
 
 // bitWriter packs fields most significant bit first.
@@ -201,5 +189,5 @@ func ec3Stsd(fscod, bsid, acmod uint8, lfe bool, depSubs int, dataRate, channels
 	} else {
 		w.put(0, 1) // reserved
 	}
-	return stsd(audioEntry("ec-3", channels, rate, mkBox("dec3", w.b)))
+	return stsd(audioEntry("ec-3", channels, rate, mp4box.Make("dec3", w.b)))
 }

@@ -86,8 +86,8 @@ func mdatPayload(t *testing.T, seg []byte) []byte {
 	}
 	var out []byte
 	for _, b := range top {
-		if b.typ == "mdat" {
-			out = append(out, seg[b.body:b.end]...)
+		if b.Type == "mdat" {
+			out = append(out, seg[b.Body:b.End]...)
 		}
 	}
 	if len(out) == 0 {
@@ -140,16 +140,16 @@ func boxTypes(t *testing.T, data []byte) []string {
 			t.Fatalf("boxes: %v", err)
 		}
 		for _, b := range list {
-			out = append(out, b.typ)
-			switch b.typ {
+			out = append(out, b.Type)
+			switch b.Type {
 			case "moov", "trak", "mdia", "minf", "stbl", "moof", "traf", "sinf", "schi", "mvex":
-				walk(b.body, b.end)
+				walk(b.Body, b.End)
 			case "stsd":
-				walk(b.body+8, b.end)
+				walk(b.Body+8, b.End)
 			case "encv", "avc1":
-				walk(b.body+78, b.end)
+				walk(b.Body+78, b.End)
 			case "enca", "mp4a":
-				walk(b.body+28, b.end)
+				walk(b.Body+28, b.End)
 			}
 		}
 	}
@@ -171,7 +171,7 @@ func findBox(t *testing.T, data []byte, path ...string) box {
 		if b, ok = child(list, typ); !ok {
 			t.Fatalf("no %s in %v", typ, path[:i])
 		}
-		start, end = b.body, b.end
+		start, end = b.Body, b.End
 		switch typ {
 		case "stsd":
 			start += 8
@@ -184,7 +184,7 @@ func findBox(t *testing.T, data []byte, path ...string) box {
 	return b
 }
 
-func putType(data []byte, b box, typ string) { copy(data[b.start+4:b.start+8], typ) }
+func putType(data []byte, b box, typ string) { copy(data[b.Start+4:b.Start+8], typ) }
 
 func putU32(data []byte, off int, v uint32) { binary.BigEndian.PutUint32(data[off:], v) }
 

@@ -50,15 +50,15 @@ type TrackProtection struct {
 // sampleEntryFixed is the length of a sample entry's fixed fields, which sit
 // between its header and its child boxes.
 func sampleEntryFixed(data []byte, e box) (int, error) {
-	switch e.typ {
+	switch e.Type {
 	case "encv":
 		return 78, nil
 	case "enca":
 		// QuickTime sound description versions 1 and 2 extend the entry.
-		if e.end-e.body < 10 {
+		if e.End-e.Body < 10 {
 			return 0, malformed("enca too short")
 		}
-		switch binary.BigEndian.Uint16(data[e.body+8:]) {
+		switch binary.BigEndian.Uint16(data[e.Body+8:]) {
 		case 0:
 			return 28, nil
 		case 1:
@@ -68,7 +68,7 @@ func sampleEntryFixed(data []byte, e box) (int, error) {
 		}
 		return 0, malformed("enca has an unknown sound description version")
 	}
-	return 0, fmt.Errorf("%w: encrypted sample entry %q", ErrUnsupportedScheme, e.typ)
+	return 0, fmt.Errorf("%w: encrypted sample entry %q", ErrUnsupportedScheme, e.Type)
 }
 
 func isEncryptedEntry(typ string) bool {
@@ -97,15 +97,15 @@ func readTrak(data []byte, trak box) (trakInfo, error) {
 	if err != nil {
 		return ti, err
 	}
-	r := newReader(data, tkhd.body+4, tkhd.end)
+	r := newReader(data, tkhd.Body+4, tkhd.End)
 	if v == 1 {
-		r.take(16)
+		r.Take(16)
 	} else {
-		r.take(8)
+		r.Take(8)
 	}
-	ti.trackID = r.u32()
-	if r.err != nil {
-		return ti, r.err
+	ti.trackID = r.U32()
+	if r.Err != nil {
+		return ti, r.Err
 	}
 
 	cur := kids
@@ -127,7 +127,7 @@ func readTrak(data []byte, trak box) (trakInfo, error) {
 	if ti.entries, err = children(data, stsd, 8); err != nil {
 		return ti, err
 	}
-	if n := binary.BigEndian.Uint32(data[stsd.body+4:]); int(n) != len(ti.entries) {
+	if n := binary.BigEndian.Uint32(data[stsd.Body+4:]); int(n) != len(ti.entries) {
 		return ti, malformed("stsd entry_count %d, %d entries", n, len(ti.entries))
 	}
 	return ti, nil
@@ -146,22 +146,22 @@ func readSinf(data []byte, e box) (TrackProtection, error) {
 	}
 	sinf, ok := child(kids, "sinf")
 	if !ok {
-		return tp, malformed("%s without sinf", e.typ)
+		return tp, malformed("%s without sinf", e.Type)
 	}
 	sk, err := children(data, sinf, 0)
 	if err != nil {
 		return tp, err
 	}
 	frma, ok := child(sk, "frma")
-	if !ok || frma.end-frma.body != 4 {
+	if !ok || frma.End-frma.Body != 4 {
 		return tp, malformed("sinf without frma")
 	}
-	tp.OriginalFormat = string(data[frma.body:frma.end])
+	tp.OriginalFormat = string(data[frma.Body:frma.End])
 	schm, ok := child(sk, "schm")
-	if !ok || schm.end-schm.body < 12 {
+	if !ok || schm.End-schm.Body < 12 {
 		return tp, malformed("sinf without schm")
 	}
-	tp.Scheme = string(data[schm.body+4 : schm.body+8])
+	tp.Scheme = string(data[schm.Body+4 : schm.Body+8])
 	if tp.Scheme != SchemeCENC && tp.Scheme != SchemeCBCS {
 		return tp, fmt.Errorf("%w: %q", ErrUnsupportedScheme, tp.Scheme)
 	}
@@ -181,21 +181,21 @@ func readSinf(data []byte, e box) (TrackProtection, error) {
 	if err != nil {
 		return tp, err
 	}
-	r := newReader(data, tenc.body+4, tenc.end)
-	r.u8() // reserved
-	pattern := r.u8()
+	r := newReader(data, tenc.Body+4, tenc.End)
+	r.U8() // reserved
+	pattern := r.U8()
 	if v >= 1 {
 		tp.CryptBlocks, tp.SkipBlocks = pattern>>4, pattern&0xF
 	}
-	tp.IsProtected = r.u8() == 1
-	tp.PerSampleIVSize = r.u8()
-	copy(tp.KID[:], r.take(16))
+	tp.IsProtected = r.U8() == 1
+	tp.PerSampleIVSize = r.U8()
+	copy(tp.KID[:], r.Take(16))
 	if tp.IsProtected && tp.PerSampleIVSize == 0 {
-		n := r.u8()
-		tp.ConstantIV = slices.Clone(r.take(int(n)))
+		n := r.U8()
+		tp.ConstantIV = slices.Clone(r.Take(int(n)))
 	}
-	if r.err != nil {
-		return tp, r.err
+	if r.Err != nil {
+		return tp, r.Err
 	}
 	if tp.IsProtected {
 		switch {
@@ -244,15 +244,15 @@ func ReadInitProtection(init []byte) ([]TrackProtection, error) {
 			return nil, err
 		}
 		for _, b := range xk {
-			if b.typ != "trex" {
+			if b.Type != "trex" {
 				continue
 			}
-			r := newReader(init, b.body+4, b.end)
-			id, sdi := r.u32(), r.u32()
-			r.u32() // default_sample_duration
-			size := r.u32()
-			if r.err != nil {
-				return nil, r.err
+			r := newReader(init, b.Body+4, b.End)
+			id, sdi := r.U32(), r.U32()
+			r.U32() // default_sample_duration
+			size := r.U32()
+			if r.Err != nil {
+				return nil, r.Err
 			}
 			trex[id] = [2]uint32{sdi, size}
 		}
@@ -260,7 +260,7 @@ func ReadInitProtection(init []byte) ([]TrackProtection, error) {
 
 	var out []TrackProtection
 	for _, trak := range mk {
-		if trak.typ != "trak" {
+		if trak.Type != "trak" {
 			continue
 		}
 		ti, err := readTrak(init, trak)
@@ -269,7 +269,7 @@ func ReadInitProtection(init []byte) ([]TrackProtection, error) {
 		}
 		var tp *TrackProtection
 		for i, e := range ti.entries {
-			if !isEncryptedEntry(e.typ) {
+			if !isEncryptedEntry(e.Type) {
 				continue
 			}
 			p, err := readSinf(init, e)
@@ -321,14 +321,14 @@ func ClearInit(init []byte) ([]byte, error) {
 	}
 	out := make([]byte, 0, len(init))
 	for _, b := range top {
-		switch b.typ {
+		switch b.Type {
 		case "pssh":
 		case "moov":
 			if out, err = rewriteContainer(out, init, b, "moov"); err != nil {
 				return nil, err
 			}
 		default:
-			out = append(out, init[b.start:b.end]...)
+			out = append(out, init[b.Start:b.End]...)
 		}
 	}
 	return out, nil
@@ -346,18 +346,18 @@ func rewriteContainer(out, data []byte, b box, typ string) ([]byte, error) {
 	var body []byte
 	for _, c := range kids {
 		switch {
-		case typ == "moov" && c.typ == "pssh":
+		case typ == "moov" && c.Type == "pssh":
 		case typ == "stbl" && isSeig(data, c):
-		case clearPath[c.typ]:
-			if body, err = rewriteContainer(body, data, c, c.typ); err != nil {
+		case clearPath[c.Type]:
+			if body, err = rewriteContainer(body, data, c, c.Type); err != nil {
 				return nil, err
 			}
-		case c.typ == "stsd":
+		case c.Type == "stsd":
 			if body, err = rewriteStsd(body, data, c); err != nil {
 				return nil, err
 			}
 		default:
-			body = append(body, data[c.start:c.end]...)
+			body = append(body, data[c.Start:c.End]...)
 		}
 	}
 	return appendBox(out, typ, body), nil
@@ -368,10 +368,10 @@ func rewriteStsd(out, data []byte, stsd box) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	body := append([]byte(nil), data[stsd.body:stsd.body+8]...)
+	body := append([]byte(nil), data[stsd.Body:stsd.Body+8]...)
 	for _, e := range entries {
-		if !isEncryptedEntry(e.typ) {
-			body = append(body, data[e.start:e.end]...)
+		if !isEncryptedEntry(e.Type) {
+			body = append(body, data[e.Start:e.End]...)
 			continue
 		}
 		fixed, err := sampleEntryFixed(data, e)
@@ -383,22 +383,22 @@ func rewriteStsd(out, data []byte, stsd box) ([]byte, error) {
 			return nil, err
 		}
 		format := ""
-		entry := append([]byte(nil), data[e.body:e.body+fixed]...)
+		entry := append([]byte(nil), data[e.Body:e.Body+fixed]...)
 		for _, c := range kids {
-			if c.typ != "sinf" {
-				entry = append(entry, data[c.start:c.end]...)
+			if c.Type != "sinf" {
+				entry = append(entry, data[c.Start:c.End]...)
 				continue
 			}
 			sk, err := children(data, c, 0)
 			if err != nil {
 				return nil, err
 			}
-			if frma, ok := child(sk, "frma"); ok && frma.end-frma.body == 4 {
-				format = string(data[frma.body:frma.end])
+			if frma, ok := child(sk, "frma"); ok && frma.End-frma.Body == 4 {
+				format = string(data[frma.Body:frma.End])
 			}
 		}
 		if format == "" {
-			return nil, malformed("%s without frma", e.typ)
+			return nil, malformed("%s without frma", e.Type)
 		}
 		body = appendBox(body, format, entry)
 	}

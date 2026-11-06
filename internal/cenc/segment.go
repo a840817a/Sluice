@@ -71,15 +71,15 @@ func DecryptSegment(seg []byte, tp TrackProtection, keys KeyLookup) error {
 	}
 	var mdats [][2]int
 	for _, b := range top {
-		if b.typ == "mdat" {
-			mdats = append(mdats, [2]int{b.body, b.end})
+		if b.Type == "mdat" {
+			mdats = append(mdats, [2]int{b.Body, b.End})
 		}
 	}
 
 	var jobs []trafJob
 	matched := false
 	for _, moof := range top {
-		if moof.typ != "moof" {
+		if moof.Type != "moof" {
 			continue
 		}
 		kids, err := children(seg, moof, 0)
@@ -90,10 +90,10 @@ func DecryptSegment(seg []byte, tp TrackProtection, keys KeyLookup) error {
 		protectedMoof := false
 		prevEnd := -1 // end of the previous traf's data, for an implicit base
 		for i, traf := range kids {
-			if traf.typ == "pssh" {
-				moofPssh = append(moofPssh, traf.start)
+			if traf.Type == "pssh" {
+				moofPssh = append(moofPssh, traf.Start)
 			}
-			if traf.typ != "traf" {
+			if traf.Type != "traf" {
 				continue
 			}
 			job, end, ours, err := planTraf(seg, moof, traf, i == firstTraf(kids), prevEnd, tp, mdats)
@@ -161,7 +161,7 @@ func DecryptSegment(seg []byte, tp TrackProtection, keys KeyLookup) error {
 // firstTraf returns the index of the first traf in a moof's children.
 func firstTraf(kids []box) int {
 	for i, b := range kids {
-		if b.typ == "traf" {
+		if b.Type == "traf" {
 			return i
 		}
 	}
@@ -183,21 +183,21 @@ func readTfhd(data []byte, b box) (tfhd, error) {
 		return h, err
 	}
 	h.flags = flags
-	r := newReader(data, b.body+4, b.end)
-	h.trackID = r.u32()
+	r := newReader(data, b.Body+4, b.End)
+	h.trackID = r.U32()
 	if flags&0x1 != 0 {
-		h.base = r.u64()
+		h.base = r.U64()
 	}
 	if flags&0x2 != 0 {
-		h.sdi = r.u32()
+		h.sdi = r.U32()
 	}
 	if flags&0x8 != 0 {
-		r.u32()
+		r.U32()
 	}
 	if flags&0x10 != 0 {
-		h.defaultSize = r.u32()
+		h.defaultSize = r.U32()
 	}
-	return h, r.err
+	return h, r.Err
 }
 
 // planTraf works out where one traf's samples are and how they are
@@ -227,7 +227,7 @@ func planTraf(seg []byte, moof, traf box, first bool, prevEnd int, tp TrackProte
 		}
 		base = int(h.base)
 	case h.flags&0x20000 != 0 || first:
-		base = moof.start
+		base = moof.Start
 	default:
 		base = prevEnd
 	}
@@ -238,7 +238,7 @@ func planTraf(seg []byte, moof, traf box, first bool, prevEnd int, tp TrackProte
 	var samples []sample
 	pos := base
 	for _, b := range kids {
-		if b.typ != "trun" {
+		if b.Type != "trun" {
 			continue
 		}
 		if pos, err = readTrun(seg, b, base, pos, defaultSize, &samples); err != nil {
@@ -298,10 +298,10 @@ func planTraf(seg []byte, moof, traf box, first bool, prevEnd int, tp TrackProte
 		}
 	}
 
-	job.retype = append(job.retype, senc.start)
+	job.retype = append(job.retype, senc.Start)
 	for _, b := range kids {
-		if b.typ == "saiz" || b.typ == "saio" {
-			job.retype = append(job.retype, b.start)
+		if b.Type == "saiz" || b.Type == "saio" {
+			job.retype = append(job.retype, b.Start)
 		}
 	}
 	return job, end, true, nil
@@ -314,19 +314,19 @@ func readTrun(data []byte, b box, base, pos int, defaultSize uint32, out *[]samp
 	if err != nil {
 		return 0, err
 	}
-	r := newReader(data, b.body+4, b.end)
-	count := r.u32()
+	r := newReader(data, b.Body+4, b.End)
+	count := r.U32()
 	if flags&0x1 != 0 {
 		if base < 0 {
 			return 0, malformed("trun data_offset without a base")
 		}
-		pos = base + int(int32(r.u32()))
+		pos = base + int(int32(r.U32()))
 	}
 	if flags&0x4 != 0 {
-		r.u32()
+		r.U32()
 	}
-	if r.err != nil {
-		return 0, r.err
+	if r.Err != nil {
+		return 0, r.Err
 	}
 	per := 0
 	for _, f := range []uint32{0x100, 0x200, 0x400, 0x800} {
@@ -334,22 +334,22 @@ func readTrun(data []byte, b box, base, pos int, defaultSize uint32, out *[]samp
 			per += 4
 		}
 	}
-	if uint64(count)*uint64(per) > uint64(r.end-r.off) {
+	if uint64(count)*uint64(per) > uint64(r.End-r.Off) {
 		return 0, malformed("trun sample count %d runs past the box", count)
 	}
 	for range count {
 		if flags&0x100 != 0 {
-			r.u32()
+			r.U32()
 		}
 		size := defaultSize
 		if flags&0x200 != 0 {
-			size = r.u32()
+			size = r.U32()
 		}
 		if flags&0x400 != 0 {
-			r.u32()
+			r.U32()
 		}
 		if flags&0x800 != 0 {
-			r.u32()
+			r.U32()
 		}
 		if pos < 0 || uint64(size) > uint64(len(data)) || pos > len(data)-int(size) {
 			return 0, malformed("sample of %d bytes at %d runs past the segment", size, pos)
@@ -357,15 +357,15 @@ func readTrun(data []byte, b box, base, pos int, defaultSize uint32, out *[]samp
 		*out = append(*out, sample{off: pos, size: int(size)})
 		pos += int(size)
 	}
-	return pos, r.err
+	return pos, r.Err
 }
 
 func findSenc(data []byte, kids []box) (b box, piff, ok bool) {
 	for _, k := range kids {
-		if k.typ == "senc" {
+		if k.Type == "senc" {
 			return k, false, true
 		}
-		if k.typ == "uuid" && k.usertype(data) == piffSencUUID {
+		if k.Type == "uuid" && k.Usertype(data) == piffSencUUID {
 			return k, true, true
 		}
 	}
@@ -380,16 +380,16 @@ func readSenc(data []byte, b box, piff bool, samples []sample) error {
 	if err != nil {
 		return err
 	}
-	r := newReader(data, b.body+4, b.end)
+	r := newReader(data, b.Body+4, b.End)
 	override := -1
 	if piff && flags&0x1 != 0 {
-		r.take(3) // AlgorithmID
-		override = int(r.u8())
-		r.take(16) // KID
+		r.Take(3) // AlgorithmID
+		override = int(r.U8())
+		r.Take(16) // KID
 	}
-	count := r.u32()
-	if r.err != nil {
-		return r.err
+	count := r.U32()
+	if r.Err != nil {
+		return r.Err
 	}
 	if int(count) != len(samples) {
 		return malformed("senc has %d samples, trun has %d", count, len(samples))
@@ -401,32 +401,32 @@ func readSenc(data []byte, b box, piff bool, samples []sample) error {
 			ivSize = override
 		}
 		if ivSize > 0 {
-			s.iv = r.take(ivSize)
+			s.iv = r.Take(ivSize)
 		} else {
 			s.iv = s.prot.constantIV
 		}
 		if flags&0x2 == 0 {
 			continue
 		}
-		n := int(r.u16())
+		n := int(r.U16())
 		total := 0
 		for range n {
-			c, p := int(r.u16()), int(r.u32())
+			c, p := int(r.U16()), int(r.U32())
 			s.subs = append(s.subs, subsample{clear: c, protected: p})
 			total += c + p
 		}
-		if r.err != nil {
+		if r.Err != nil {
 			return malformed("senc truncated at sample %d", i)
 		}
 		if total != s.size {
 			return malformed("sample %d subsamples cover %d of %d bytes", i, total, s.size)
 		}
 	}
-	if r.err != nil {
+	if r.Err != nil {
 		return malformed("senc truncated")
 	}
-	if r.off != r.end {
-		return malformed("senc has %d bytes left over: IV sizes do not match", r.end-r.off)
+	if r.Off != r.End {
+		return malformed("senc has %d bytes left over: IV sizes do not match", r.End-r.Off)
 	}
 	return nil
 }

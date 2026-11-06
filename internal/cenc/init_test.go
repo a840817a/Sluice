@@ -86,7 +86,7 @@ func TestReadInitProtectionErrors(t *testing.T) {
 			name: "cens scheme",
 			mutate: func(t *testing.T, init []byte) {
 				schm := findBox(t, init, "moov", "trak", "mdia", "minf", "stbl", "stsd", "encv", "sinf", "schm")
-				copy(init[schm.body+4:schm.body+8], "cens")
+				copy(init[schm.Body+4:schm.Body+8], "cens")
 			},
 			want: ErrUnsupportedScheme,
 		},
@@ -94,7 +94,7 @@ func TestReadInitProtectionErrors(t *testing.T) {
 			name: "cbc1 scheme",
 			mutate: func(t *testing.T, init []byte) {
 				schm := findBox(t, init, "moov", "trak", "mdia", "minf", "stbl", "stsd", "encv", "sinf", "schm")
-				copy(init[schm.body+4:schm.body+8], "cbc1")
+				copy(init[schm.Body+4:schm.Body+8], "cbc1")
 			},
 			want: ErrUnsupportedScheme,
 		},
@@ -105,7 +105,7 @@ func TestReadInitProtectionErrors(t *testing.T) {
 				// Retyped, its entry_count becomes the grouping type.
 				stts := findBox(t, init, "moov", "trak", "mdia", "minf", "stbl", "stts")
 				putType(init, stts, "sgpd")
-				copy(init[stts.body+4:stts.body+8], "seig")
+				copy(init[stts.Body+4:stts.Body+8], "seig")
 			},
 			want: ErrUnsupportedScheme,
 		},
@@ -113,7 +113,7 @@ func TestReadInitProtectionErrors(t *testing.T) {
 			name: "invalid tenc IV size",
 			mutate: func(t *testing.T, init []byte) {
 				tenc := findBox(t, init, "moov", "trak", "mdia", "minf", "stbl", "stsd", "encv", "sinf", "schi", "tenc")
-				init[tenc.body+7] = 12 // default_Per_Sample_IV_Size
+				init[tenc.Body+7] = 12 // default_Per_Sample_IV_Size
 			},
 			want: ErrMalformed,
 		},
@@ -121,7 +121,7 @@ func TestReadInitProtectionErrors(t *testing.T) {
 			name: "box overruns moov",
 			mutate: func(t *testing.T, init []byte) {
 				trak := findBox(t, init, "moov", "trak")
-				putU32(init, trak.start, uint32(len(init)))
+				putU32(init, trak.Start, uint32(len(init)))
 			},
 			want: ErrMalformed,
 		},
@@ -187,7 +187,7 @@ func TestClearInit(t *testing.T) {
 				path = "moov/trak/mdia/minf/stbl/stsd"
 				gotStsd := findBox(t, out, strings.Split(path, "/")...)
 				wantStsd := findBox(t, clear, strings.Split(path, "/")...)
-				if !bytes.Equal(out[gotStsd.start:gotStsd.end], clear[wantStsd.start:wantStsd.end]) {
+				if !bytes.Equal(out[gotStsd.Start:gotStsd.End], clear[wantStsd.Start:wantStsd.End]) {
 					t.Errorf("cleared stsd differs from the clear fixture's")
 				}
 

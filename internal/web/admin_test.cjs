@@ -574,6 +574,23 @@ test('the card shows Export only for a running VOD channel, and its progress as 
   assert.equal(queued.exportLine.textContent, '匯出排隊中');
   assert.equal(queued.exportBar.hidden, true);
   const failed = render({ running: true, mode: 'vod', export: { state: 'failed', error: { code: 'x', detail: '<img src=x>' } } });
-  assert.equal(failed.exportLine.textContent, '匯出失敗：x：<img src=x>');
+  assert.equal(failed.exportLine.textContent, '匯出失敗：未知錯誤（x）：<img src=x>');
   assert.equal(render({ running: true, mode: 'vod', export: { state: 'completed', size_bytes: 2048 } }).exportLine.textContent, '匯出完成 · 2.0 KiB');
+});
+
+test('every failure code the Go side defines reads as text, not as the raw code', () => {
+  const ctx = vm.createContext({});
+  vm.runInContext(source('format'), ctx);
+  const codes = [...fs.readFileSync(`${__dirname}/../export/types.go`, 'utf8').matchAll(/^\tCode\w+\s*=\s*"([a-z_]+)"$/gm)].map(m => m[1]);
+  assert.ok(codes.length >= 20, `found only ${codes.length} codes in types.go`);
+  for (const code of codes) {
+    // With no reasons, as a job fails before it has any (disk_full) or after
+    // its first Reason (the other codes), and with a detail.
+    for (const err of [{ code }, { code, detail: 'd' }]) {
+      const text = ctx.exportErrorText(err);
+      assert.ok(text && !text.includes(code), `${code} renders as ${JSON.stringify(text)}`);
+    }
+  }
+  assert.equal(ctx.exportErrorText({ code: 'unsupported_codec', detail: 'hev1' }), '不支援的編碼：hev1');
+  assert.equal(ctx.exportErrorText({ code: 'brand_new' }), '未知錯誤（brand_new）');
 });

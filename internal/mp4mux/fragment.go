@@ -62,21 +62,21 @@ func ParseInits(data []byte) ([]*Init, error) {
 			return nil, err
 		}
 		for _, b := range mx {
-			if b.typ != "trex" {
+			if b.Type != "trex" {
 				continue
 			}
-			r := newReader(data, b.body+4, b.end)
-			id := r.u32()
-			t := Trex{r.u32(), r.u32(), r.u32(), r.u32()}
-			if r.err != nil {
-				return nil, r.err
+			r := newReader(data, b.Body+4, b.End)
+			id := r.U32()
+			t := Trex{r.U32(), r.U32(), r.U32(), r.U32()}
+			if r.Err != nil {
+				return nil, r.Err
 			}
 			trex[id] = t
 		}
 	}
 	var out []*Init
 	for _, k := range kids {
-		if k.typ != "trak" {
+		if k.Type != "trak" {
 			continue
 		}
 		in, err := parseTrak(data, k)
@@ -110,18 +110,18 @@ func parseTrak(data []byte, trak box) (*Init, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := newReader(data, tkhd.body+4, tkhd.end)
+	r := newReader(data, tkhd.Body+4, tkhd.End)
 	if ver == 1 {
-		r.take(16)
+		r.Take(16)
 	} else {
-		r.take(8)
+		r.Take(8)
 	}
-	in.TrackID = r.u32()
-	if r.err != nil || tkhd.end-tkhd.body < 8 {
+	in.TrackID = r.U32()
+	if r.Err != nil || tkhd.End-tkhd.Body < 8 {
 		return nil, malformed("tkhd too short")
 	}
-	in.Spec.Width = binary.BigEndian.Uint32(data[tkhd.end-8:]) >> 16
-	in.Spec.Height = binary.BigEndian.Uint32(data[tkhd.end-4:]) >> 16
+	in.Spec.Width = binary.BigEndian.Uint32(data[tkhd.End-8:]) >> 16
+	in.Spec.Height = binary.BigEndian.Uint32(data[tkhd.End-4:]) >> 16
 
 	if edts, ok := child(tk, "edts"); ok {
 		if in.Spec.MediaTime, err = readMediaTime(data, edts); err != nil {
@@ -144,19 +144,19 @@ func parseTrak(data []byte, trak box) (*Init, error) {
 	if err != nil {
 		return nil, err
 	}
-	r = newReader(data, mdhd.body+4, mdhd.end)
+	r = newReader(data, mdhd.Body+4, mdhd.End)
 	if ver == 1 {
-		r.take(16)
-		in.Spec.Timescale = r.u32()
-		r.take(8)
+		r.Take(16)
+		in.Spec.Timescale = r.U32()
+		r.Take(8)
 	} else {
-		r.take(8)
-		in.Spec.Timescale = r.u32()
-		r.take(4)
+		r.Take(8)
+		in.Spec.Timescale = r.U32()
+		r.Take(4)
 	}
-	lang := r.u16()
-	if r.err != nil {
-		return nil, r.err
+	lang := r.U16()
+	if r.Err != nil {
+		return nil, r.Err
 	}
 	if in.Spec.Timescale == 0 {
 		return nil, malformed("mdhd timescale is zero")
@@ -165,11 +165,11 @@ func parseTrak(data []byte, trak box) (*Init, error) {
 		in.Spec.Language = l
 	}
 	hdlr, ok := child(md, "hdlr")
-	if !ok || hdlr.end-hdlr.body < 12 {
+	if !ok || hdlr.End-hdlr.Body < 12 {
 		return nil, malformed("mdia without hdlr")
 	}
-	in.Spec.Handler = string(data[hdlr.body+8 : hdlr.body+12])
-	in.Spec.Hdlr = clone(data[hdlr.start:hdlr.end])
+	in.Spec.Handler = string(data[hdlr.Body+8 : hdlr.Body+12])
+	in.Spec.Hdlr = clone(data[hdlr.Start:hdlr.End])
 
 	minf, ok := child(md, "minf")
 	if !ok {
@@ -180,10 +180,10 @@ func parseTrak(data []byte, trak box) (*Init, error) {
 		return nil, err
 	}
 	for _, b := range mf {
-		switch b.typ {
+		switch b.Type {
 		case "vmhd", "smhd", "nmhd", "hmhd", "sthd":
 			if in.Spec.MediaHeader == nil {
-				in.Spec.MediaHeader = clone(data[b.start:b.end])
+				in.Spec.MediaHeader = clone(data[b.Start:b.End])
 			}
 		}
 	}
@@ -199,7 +199,7 @@ func parseTrak(data []byte, trak box) (*Init, error) {
 	if !ok {
 		return nil, malformed("stbl without stsd")
 	}
-	in.Spec.Stsd = clone(data[stsd.start:stsd.end])
+	in.Spec.Stsd = clone(data[stsd.Start:stsd.End])
 	if _, err := stsdEntries(in.Spec.Stsd); err != nil {
 		return nil, err
 	}
@@ -222,21 +222,21 @@ func readMediaTime(data []byte, edts box) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	r := newReader(data, elst.body+4, elst.end)
-	n := r.u32()
+	r := newReader(data, elst.Body+4, elst.End)
+	n := r.U32()
 	for range n {
 		var mt int64
 		if ver == 1 {
-			r.u64()
-			mt = int64(r.u64())
-			r.u32()
+			r.U64()
+			mt = int64(r.U64())
+			r.U32()
 		} else {
-			r.u32()
-			mt = int64(int32(r.u32()))
-			r.u32()
+			r.U32()
+			mt = int64(int32(r.U32()))
+			r.U32()
 		}
-		if r.err != nil {
-			return 0, r.err
+		if r.Err != nil {
+			return 0, r.Err
 		}
 		if mt != -1 {
 			return mt, nil
@@ -262,24 +262,24 @@ func readTfhd(data []byte, b box) (tfhd, error) {
 		return h, err
 	}
 	h.flags = flags
-	r := newReader(data, b.body+4, b.end)
-	h.trackID = r.u32()
+	r := newReader(data, b.Body+4, b.End)
+	h.trackID = r.U32()
 	if flags&0x1 != 0 {
-		h.base = r.u64()
+		h.base = r.U64()
 	}
 	if flags&0x2 != 0 {
-		h.sdi = r.u32()
+		h.sdi = r.U32()
 	}
 	if flags&0x8 != 0 {
-		h.dur = r.u32()
+		h.dur = r.U32()
 	}
 	if flags&0x10 != 0 {
-		h.size = r.u32()
+		h.size = r.U32()
 	}
 	if flags&0x20 != 0 {
-		h.sflags = r.u32()
+		h.sflags = r.U32()
 	}
-	return h, r.err
+	return h, r.Err
 }
 
 // trafInfo is one traf found in a first pass over the segment.
@@ -315,9 +315,9 @@ func ParseFragment(data []byte, in *Init, withData bool) (Fragment, error) {
 	var mdats [][2]int
 	seen := map[uint32]bool{}
 	for _, b := range top {
-		switch b.typ {
+		switch b.Type {
 		case "mdat":
-			mdats = append(mdats, [2]int{b.body, b.end})
+			mdats = append(mdats, [2]int{b.Body, b.End})
 		case "moof":
 			kids, err := children(data, b, 0)
 			if err != nil {
@@ -325,7 +325,7 @@ func ParseFragment(data []byte, in *Init, withData bool) (Fragment, error) {
 			}
 			first := true
 			for _, k := range kids {
-				if k.typ != "traf" {
+				if k.Type != "traf" {
 					continue
 				}
 				tk, err := children(data, k, 0)
@@ -381,7 +381,7 @@ func ParseFragment(data []byte, in *Init, withData bool) (Fragment, error) {
 			}
 			base = int(t.h.base)
 		case t.h.flags&0x20000 != 0 || t.first:
-			base = t.moof.start
+			base = t.moof.Start
 		default:
 			base = prevEnd
 		}
@@ -412,7 +412,7 @@ func ParseFragment(data []byte, in *Init, withData bool) (Fragment, error) {
 		var samples []Sample
 		pos := base
 		for _, b := range t.kids {
-			if b.typ != "trun" {
+			if b.Type != "trun" {
 				continue
 			}
 			if pos, err = readTrun(data, b, base, pos, def, sdi, &samples); err != nil {
@@ -435,15 +435,15 @@ func ParseFragment(data []byte, in *Init, withData bool) (Fragment, error) {
 			if err != nil {
 				return f, err
 			}
-			r := newReader(data, tfdt.body+4, tfdt.end)
+			r := newReader(data, tfdt.Body+4, tfdt.End)
 			var v uint64
 			if ver == 1 {
-				v = r.u64()
+				v = r.U64()
 			} else {
-				v = uint64(r.u32())
+				v = uint64(r.U32())
 			}
-			if r.err != nil {
-				return f, r.err
+			if r.Err != nil {
+				return f, r.Err
 			}
 			if v > math.MaxInt64 {
 				return f, malformed("tfdt %d out of range", v)
@@ -502,17 +502,17 @@ func readTrun(data []byte, b box, base, pos int, def runDefaults, sdi uint32, ou
 	if err != nil {
 		return 0, err
 	}
-	r := newReader(data, b.body+4, b.end)
-	count := r.u32()
+	r := newReader(data, b.Body+4, b.End)
+	count := r.U32()
 	if flags&0x1 != 0 {
-		pos = base + int(int32(r.u32()))
+		pos = base + int(int32(r.U32()))
 	}
 	var first uint32
 	if flags&0x4 != 0 {
-		first = r.u32()
+		first = r.U32()
 	}
-	if r.err != nil {
-		return 0, r.err
+	if r.Err != nil {
+		return 0, r.Err
 	}
 	per := 0
 	for _, f := range []uint32{0x100, 0x200, 0x400, 0x800} {
@@ -520,35 +520,35 @@ func readTrun(data []byte, b box, base, pos int, def runDefaults, sdi uint32, ou
 			per += 4
 		}
 	}
-	if per == 0 && count > 1<<20 || per > 0 && uint64(count)*uint64(per) > uint64(r.end-r.off) {
+	if per == 0 && count > 1<<20 || per > 0 && uint64(count)*uint64(per) > uint64(r.End-r.Off) {
 		return 0, malformed("trun sample count %d runs past the box", count)
 	}
 	for i := range count {
 		s := Sample{Dur: def.dur, Size: def.size, Desc: sdi, Off: pos}
 		if flags&0x100 != 0 {
-			s.Dur = r.u32()
+			s.Dur = r.U32()
 		}
 		if flags&0x200 != 0 {
-			s.Size = r.u32()
+			s.Size = r.U32()
 		}
 		sf := def.flags
 		switch {
 		case flags&0x400 != 0:
-			sf = r.u32()
+			sf = r.U32()
 		case i == 0 && flags&0x4 != 0:
 			sf = first
 		}
 		s.Sync = sf&0x10000 == 0
 		if flags&0x800 != 0 {
-			v := r.u32()
+			v := r.U32()
 			if ver == 0 {
 				s.CTS = int64(v)
 			} else {
 				s.CTS = int64(int32(v))
 			}
 		}
-		if r.err != nil {
-			return 0, r.err
+		if r.Err != nil {
+			return 0, r.Err
 		}
 		if pos < 0 || uint64(s.Size) > uint64(len(data)) || pos > len(data)-int(s.Size) {
 			return 0, malformed("sample of %d bytes at %d runs past the segment", s.Size, pos)
@@ -556,5 +556,5 @@ func readTrun(data []byte, b box, base, pos int, def runDefaults, sdi uint32, ou
 		*out = append(*out, s)
 		pos += int(s.Size)
 	}
-	return pos, r.err
+	return pos, r.Err
 }

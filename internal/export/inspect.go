@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/a840817a/sluice/internal/cenc"
 	"github.com/a840817a/sluice/internal/index"
+	"github.com/a840817a/sluice/internal/mp4box"
 	"github.com/a840817a/sluice/internal/mp4mux"
 	"github.com/a840817a/sluice/internal/store"
 )
@@ -480,35 +480,22 @@ func sampleEntryType(stsd []byte) string {
 	return string(stsd[20:24])
 }
 
-// countTraks counts the trak boxes of an init segment's moov.
+// countTraks counts the trak boxes of an init segment's moov. A malformed
+// tail ends the count, not the init.
 func countTraks(b []byte) int {
-	boxes := func(data []byte, f func(typ string, body []byte)) {
-		for len(data) >= 8 {
-			size := uint64(binary.BigEndian.Uint32(data))
-			typ := string(data[4:8])
-			hdr := uint64(8)
-			if size == 1 && len(data) >= 16 {
-				size, hdr = binary.BigEndian.Uint64(data[8:]), 16
-			} else if size == 0 {
-				size = uint64(len(data))
+	top, _ := mp4box.Parse(b, 0, len(b))
+	n := 0
+	for _, t := range top {
+		if t.Type != "moov" {
+			continue
+		}
+		kids, _ := mp4box.Children(b, t, 0)
+		for _, k := range kids {
+			if k.Type == "trak" {
+				n++
 			}
-			if size < hdr || size > uint64(len(data)) {
-				return
-			}
-			f(typ, data[hdr:size])
-			data = data[size:]
 		}
 	}
-	n := 0
-	boxes(b, func(typ string, body []byte) {
-		if typ == "moov" {
-			boxes(body, func(typ string, _ []byte) {
-				if typ == "trak" {
-					n++
-				}
-			})
-		}
-	})
 	return n
 }
 
@@ -752,9 +739,11 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 
 	video := chosen[0]
 	var expPeriods []string
-	for _, rp := range video.periods {
-		if sel.PeriodID == "" || rp.periodID == sel.PeriodID {
-			expPeriods = append(expPeriods, rp.periodID)
+	// Every Period of the channel is in scope, not only the video's: one the
+	// video lacks is reported below instead of silently left out of the file.
+	for _, pid := range in.periods {
+		if sel.PeriodID == "" || pid == sel.PeriodID {
+			expPeriods = append(expPeriods, pid)
 		}
 	}
 	if len(expPeriods) == 0 {

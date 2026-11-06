@@ -141,10 +141,10 @@ func TestDecryptSegmentErrors(t *testing.T) {
 				// Shrink senc by 16 bytes and fill the gap with a free box,
 				// so the boxes around it still parse.
 				senc := findBox(t, seg, "moof", "traf", "senc")
-				size := senc.end - senc.start
-				putU32(seg, senc.start, uint32(size-16))
-				putU32(seg, senc.end-16, 16)
-				copy(seg[senc.end-12:senc.end-8], "free")
+				size := senc.End - senc.Start
+				putU32(seg, senc.Start, uint32(size-16))
+				putU32(seg, senc.End-16, 16)
+				copy(seg[senc.End-12:senc.End-8], "free")
 			},
 			want: ErrMalformed,
 		},
@@ -161,7 +161,7 @@ func TestDecryptSegmentErrors(t *testing.T) {
 			variant: SchemeCENC,
 			mutate: func(t *testing.T, seg []byte, _ *TrackProtection) {
 				senc := findBox(t, seg, "moof", "traf", "senc")
-				putU32(seg, senc.body+4, 11)
+				putU32(seg, senc.Body+4, 11)
 			},
 			want: ErrMalformed,
 		},
@@ -171,7 +171,7 @@ func TestDecryptSegmentErrors(t *testing.T) {
 			mutate: func(t *testing.T, seg []byte, _ *TrackProtection) {
 				saio := findBox(t, seg, "moof", "traf", "saio")
 				putType(seg, saio, "sgpd")
-				copy(seg[saio.body+4:saio.body+8], "seig")
+				copy(seg[saio.Body+4:saio.Body+8], "seig")
 			},
 			want: ErrUnsupportedScheme,
 		},
@@ -196,7 +196,7 @@ func TestDecryptSegmentErrors(t *testing.T) {
 			variant: SchemeCENC,
 			mutate: func(t *testing.T, seg []byte, _ *TrackProtection) {
 				trun := findBox(t, seg, "moof", "traf", "trun")
-				putU32(seg, trun.body+8, uint32(len(seg))) // data_offset
+				putU32(seg, trun.Body+8, uint32(len(seg))) // data_offset
 			},
 			want: ErrMalformed,
 		},
