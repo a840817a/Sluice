@@ -652,9 +652,18 @@ func TestExportMPEGTSCodecChangeFailsTheJob(t *testing.T) {
 		return b
 	}
 	seedTS(t, dir, "c", "p", tsMuxedRep, tsFix{"h264_aac", "seg-%d.ts", 4}, tsOpts{edit: swap})
+	// The preflight reads the first segment only, so it cannot see the change.
+	if p := Inspect(tsView(t, dir), Selection{}); !p.Eligible {
+		t.Fatalf("preflight refused a change it cannot see: %v", p.Reasons)
+	}
 	j, _ := runExport(t, dir, tsView(t, dir), Selection{})
 	if j.State != StateFailed || j.Error == nil || j.Error.Code != "codec_params_differ" {
 		t.Fatalf("job = %+v %+v", j, j.Error)
+	}
+	// It fails while indexing, before any of the file is written.
+	files, _ := filepath.Glob(filepath.Join(store.ChannelDir(dir, "c"), "exports", "*.mp4*"))
+	if len(files) != 0 {
+		t.Fatalf("a failed job left %v", files)
 	}
 }
 

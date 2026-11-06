@@ -400,6 +400,7 @@
 
         <div class="fsec">
           <p class="hint">不包含字幕。</p>
+          <p class="hint">MPEG-TS 來源只檢查第一個片段的編碼；之後的片段若更換編碼，匯出會在開始寫檔前失敗（codec_params_differ）。</p>
           <p class="hint">第一個與最後一個已知片段之外缺少的內容無法偵測，所以匯出的檔案可能比原始節目短。</p>
         </div>
         <p class="restart-note" id="exportError" role="alert"></p>
