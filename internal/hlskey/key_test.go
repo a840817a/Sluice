@@ -5,8 +5,11 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -251,5 +254,29 @@ func TestKeyID(t *testing.T) {
 	}
 	if bytes.Contains([]byte(a), []byte("example.com")) {
 		t.Error("KeyID leaks the key server URI")
+	}
+}
+
+// A player's key request can outlive the channel's Stop. Once the cache is
+// closed, the key it fetches is still served but never written: the channel's
+// directory may already have been purged.
+func TestClosedCacheServesButDoesNotPersist(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(testKey())
+	}))
+	defer srv.Close()
+
+	path := filepath.Join(t.TempDir(), "gone", "keys.json")
+	c := NewCache(nil, nil, path)
+	c.Close()
+	got, err := c.Get(context.Background(), srv.URL+"/k1.bin")
+	if err != nil || !bytes.Equal(got, testKey()) {
+		t.Fatalf("Get after Close = %q, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Dir(path)); !os.IsNotExist(err) {
+		t.Fatalf("a closed cache wrote under its store path: %v", err)
+	}
+	if err := c.Checkpoint(context.Background(), []string{srv.URL + "/k1.bin"}); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Checkpoint after Close = %v, want ErrClosed", err)
 	}
 }

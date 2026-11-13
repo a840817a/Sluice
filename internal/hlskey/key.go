@@ -71,6 +71,23 @@ type Cache struct {
 	// concurrent persists can each write an older snapshot after the other has
 	// included a newer key, dropping that key from disk.
 	persistMu sync.Mutex
+	// closed stops every later write to storePath. Guarded by persistMu.
+	closed bool
+}
+
+// ErrClosed: the cache was closed and no longer writes its key store.
+var ErrClosed = errors.New("HLS key cache is closed")
+
+// Close stops the cache writing its key store. A player's key request is
+// not part of the channel's lifecycle and can outlive Stop; without Close,
+// its persist could rewrite the key file of a channel that has been deleted
+// and purged, or race the store of the runtime that replaced it. When Close
+// returns, any write in progress has finished and none will follow. Keys
+// already in memory are still served.
+func (c *Cache) Close() {
+	c.persistMu.Lock()
+	c.closed = true
+	c.persistMu.Unlock()
 }
 
 // entry is one in-flight or completed key fetch.
@@ -278,6 +295,9 @@ func (c *Cache) persist() {
 func (c *Cache) writeStore(durable bool) error {
 	c.persistMu.Lock()
 	defer c.persistMu.Unlock()
+	if c.closed {
+		return ErrClosed
+	}
 
 	c.mu.Lock()
 	snapshot := make(map[string]string, len(c.stored)+len(c.entries))

@@ -481,8 +481,19 @@ func (m *Manager) stop(id string) error {
 
 	rt.cancel()
 	rt.wg.Wait()
+	rt.closeKeyStore()
 	slog.Info("channel stopped", "id", id)
 	return nil
+}
+
+// closeKeyStore stops the runtime's key cache writing to disk. It runs after
+// the runtime's goroutines are joined, since a VOD transition they ran may
+// still have needed a durable key checkpoint; a player's key request is not
+// one of them and can still be running.
+func (rt *Runtime) closeKeyStore() {
+	if rt.keys != nil {
+		rt.keys.Close()
+	}
 }
 
 // Get returns the runtime for a channel, or nil if not running.
@@ -524,6 +535,7 @@ func (m *Manager) StopAll() {
 	m.exports.Close()
 	for id, rt := range stopping {
 		rt.wg.Wait()
+		rt.closeKeyStore()
 		slog.Info("channel stopped", "id", id)
 	}
 }
