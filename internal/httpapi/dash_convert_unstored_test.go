@@ -124,10 +124,17 @@ func TestDASHConvertLiveRestartWaitsForTheMPD(t *testing.T) {
 	dataDir := t.TempDir()
 	mgr, h := newCENCChannel(t, o, dataDir, cencVideoKey)
 	audio := cencReps[1]
-	waitFor(t, "audio segment 4", func() bool {
-		code, _ := get(t, h, segmentURL(audio, 4))
-		return code == http.StatusOK
-	})
+	// Every segment of every representation, not just the last of one: the
+	// fetch workers store them in no fixed order, and one still in flight
+	// when the channel stops is not on disk for the restart to serve.
+	for _, rep := range cencReps {
+		for i := 1; i <= rep.segments; i++ {
+			waitFor(t, fmt.Sprintf("%s segment %d", rep.id, i), func() bool {
+				code, _ := get(t, h, segmentURL(rep, i))
+				return code == http.StatusOK
+			})
+		}
+	}
 	if err := mgr.Stop("c"); err != nil {
 		t.Fatal(err)
 	}
