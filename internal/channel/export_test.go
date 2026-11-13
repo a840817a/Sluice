@@ -330,7 +330,7 @@ func TestExportDoesNotDeadlockDeleteOrStopAll(t *testing.T) {
 					defer close(stopped)
 					switch op {
 					case "Delete":
-						_ = m.Delete("c")
+						_ = m.Delete("c", DeleteOptions{})
 					case "Stop":
 						_ = m.Stop("c")
 					default:
@@ -584,7 +584,7 @@ func TestRecreatedChannelDoesNotInheritADeletedChannelsExport(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitJob(t, m, old.ID, export.StateCompleted)
-	if err := m.Delete("c"); err != nil {
+	if err := m.Delete("c", DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := m.startForTest(context.Background(), "c", Config{
@@ -632,7 +632,7 @@ func TestRecreatedChannelDoesNotInheritAfterARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitJob(t, m, old.ID, export.StateCompleted)
-	if err := m.Delete("c"); err != nil {
+	if err := m.Delete("c", DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	m2 := newTestManager(t, gocfgFor(dataDir))
@@ -663,7 +663,7 @@ func TestRecreatedChannelDoesNotInheritAfterRecreateAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitJob(t, m, old.ID, export.StateCompleted)
-	if err := m.Delete("c"); err != nil {
+	if err := m.Delete("c", DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	cfg := Config{MPDURL: "http://127.0.0.1:1/manifest.mpd", Enabled: true, IsVOD: true}
@@ -704,7 +704,7 @@ func TestDeleteWhileExportRunningKeepsTheOrphanMarkAfterRestart(t *testing.T) {
 	}
 	<-g.started
 	deleted := make(chan error, 1)
-	go func() { deleted <- m.Delete("c") }()
+	go func() { deleted <- m.Delete("c", DeleteOptions{}) }()
 	time.Sleep(20 * time.Millisecond)
 	g.open()
 	if err := <-deleted; err != nil {

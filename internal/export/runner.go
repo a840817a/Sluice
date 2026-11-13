@@ -110,8 +110,12 @@ func NewRunner(dataDir string, exec Executor) *Runner {
 // cannot be known.
 func (r *Runner) Free() (uint64, error) { return r.FreeFunc() }
 
+// DirName is the directory inside a channel's directory that holds its
+// Exports.
+const DirName = "exports"
+
 func (r *Runner) dir(channelID string) string {
-	return filepath.Join(store.ChannelDir(r.dataDir, channelID), "exports")
+	return filepath.Join(store.ChannelDir(r.dataDir, channelID), DirName)
 }
 
 func (r *Runner) metaPath(j Job) string { return filepath.Join(r.dir(j.ChannelID), j.ID+".json") }
@@ -659,7 +663,7 @@ func (r *Runner) Recover() error {
 		if !d.IsDir() {
 			continue
 		}
-		dir := filepath.Join(r.dataDir, d.Name(), "exports")
+		dir := filepath.Join(r.dataDir, d.Name(), DirName)
 		files, err := os.ReadDir(dir)
 		if err != nil {
 			continue

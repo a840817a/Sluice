@@ -438,6 +438,40 @@ func TestAdminDeleteChannelRemovesConfigButNotSegments(t *testing.T) {
 	}
 }
 
+// purge=true removes the channel's data as well; a value that is not a bool
+// is refused before anything is deleted.
+func TestAdminDeleteChannelWithPurgeRemovesItsData(t *testing.T) {
+	admin, dataDir := newTestAdminServerIn(t)
+	if w := adminExec(admin, http.MethodPost, "/admin/api/channels", map[string]any{
+		"id":      "gone",
+		"mpd_url": "http://origin/manifest.mpd",
+	}, nil); w.Code != http.StatusCreated {
+		t.Fatalf("create: status %d, body %s", w.Code, w.Body.String())
+	}
+	segDir := filepath.Join(dataDir, "gone")
+	if err := os.MkdirAll(segDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(segDir, "0.m4s"), []byte("segment"), 0o644); err != nil {
+		t.Fatalf("write segment: %v", err)
+	}
+
+	params := map[string]string{"channelID": "gone"}
+	if w := adminExec(admin, http.MethodDelete, "/admin/api/channels/gone?purge=yes-please", nil, params); w.Code != http.StatusBadRequest {
+		t.Fatalf("bad purge value: status %d, body %s", w.Code, w.Body.String())
+	}
+	if _, ok := storeOf(t, admin).Get("gone"); !ok {
+		t.Fatal("a refused delete removed the channel")
+	}
+
+	if w := adminExec(admin, http.MethodDelete, "/admin/api/channels/gone?purge=true", nil, params); w.Code != http.StatusNoContent {
+		t.Fatalf("delete: status %d, body %s", w.Code, w.Body.String())
+	}
+	if _, err := os.Stat(segDir); !os.IsNotExist(err) {
+		t.Errorf("purge left the channel's directory: %v", err)
+	}
+}
+
 func TestAdminDeleteUnknownChannelIs404(t *testing.T) {
 	admin := newTestAdminServer(t)
 

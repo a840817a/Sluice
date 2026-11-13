@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 
 	ch "github.com/a840817a/sluice/internal/channel"
 	"github.com/go-chi/chi/v5"
@@ -188,12 +189,22 @@ func (a *AdminServer) handleRestartChannel(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, updateResponse{ID: id, Restarted: true})
 }
 
-// handleDeleteChannel removes a channel (does not delete disk data).
+// handleDeleteChannel removes a channel. Its data stays on disk unless
+// purge=true asks for it to be removed too; Exports are kept either way.
 //
-// DELETE /admin/api/channels/{channelID}
+// DELETE /admin/api/channels/{channelID}?purge=true
 func (a *AdminServer) handleDeleteChannel(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "channelID")
-	if err := a.manager.Delete(id); err != nil {
+	var opts ch.DeleteOptions
+	if v := r.URL.Query().Get("purge"); v != "" {
+		purge, err := strconv.ParseBool(v)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "purge must be true or false")
+			return
+		}
+		opts.PurgeData = purge
+	}
+	if err := a.manager.Delete(id, opts); err != nil {
 		if errors.Is(err, ch.ErrChannelNotFound) {
 			writeErr(w, http.StatusNotFound, "channel not found")
 		} else {

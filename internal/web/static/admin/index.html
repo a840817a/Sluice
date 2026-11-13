@@ -316,6 +316,37 @@
   </div>
 </div>
 
+<!-- Delete-channel modal -->
+<div class="drawer-overlay" id="deleteOverlay">
+  <div class="drawer" role="dialog" aria-modal="true" aria-labelledby="deleteHeading">
+    <div class="drawer-head">
+      <div>
+        <h2 id="deleteHeading">刪除頻道：<span id="deleteTitle"></span></h2>
+        <p class="hint">頻道會停止，設定會移除。</p>
+      </div>
+      <button type="button" class="btn btn-icon" data-action="close-delete" title="關閉" aria-label="關閉">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <form id="deleteForm" class="drawer-form">
+      <div class="drawer-body">
+        <label class="inline-checkbox top">
+          <input type="checkbox" id="deletePurge">
+          <span>一併刪除磁碟上的資料<br><span class="hint">片段、index、VOD 檔案和金鑰都會移除，無法復原。匯出檔會保留，可在匯出清單另外刪除。不勾選的話資料會留在磁碟上，不會自動清掉。</span></span>
+        </label>
+        <p class="purge-warning" id="deletePurgeWarning" role="alert" hidden>資料將永久刪除，無法復原。</p>
+      </div>
+      <div class="drawer-foot">
+        <span></span>
+        <div class="foot-actions">
+          <button type="button" class="btn" data-action="close-delete">取消</button>
+          <button type="submit" class="btn btn-primary btn-destructive" id="deleteSubmit">刪除</button>
+        </div>
+      </div>
+    </form>
+  </div>
+</div>
+
 <!-- Edit modal -->
 <div class="drawer-overlay" id="editOverlay">
   <div class="drawer" role="dialog" aria-modal="true" aria-labelledby="editHeading">

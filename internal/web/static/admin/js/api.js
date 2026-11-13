@@ -55,8 +55,9 @@ export function updateChannel(id, cfg) {
   return request(`${BASE}/${encodeURIComponent(id)}`, { method: 'PUT', body: cfg });
 }
 
-export function deleteChannel(id) {
-  return request(`${BASE}/${encodeURIComponent(id)}`, { method: 'DELETE' });
+export function deleteChannel(id, { purge = false } = {}) {
+  const query = purge ? '?purge=true' : '';
+  return request(`${BASE}/${encodeURIComponent(id)}${query}`, { method: 'DELETE' });
 }
 
 export function restartChannel(id) {

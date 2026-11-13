@@ -296,7 +296,7 @@ Endpoints that do not apply to a channel return 404 — see [Output formats](#ou
 | `GET` | `/admin/api/channels` | List all channels |
 | `POST` | `/admin/api/channels` | Create channel |
 | `PUT` | `/admin/api/channels/{channelID}` | Update channel config |
-| `DELETE` | `/admin/api/channels/{channelID}` | Stop and remove channel |
+| `DELETE` | `/admin/api/channels/{channelID}` | Stop and remove channel. Its data stays in `{data_dir}/{channelID}/` (a channel later created with the same explicit `id` resumes from it); `?purge=true` removes that data too, except Exports |
 | `GET` | `/admin/api/channels/{channelID}/status` | Real-time ingest progress, per-track breakdown, and representation status |
 | `POST` | `/admin/api/channels/{channelID}/transition-to-vod` | Trigger live→VOD transition |
 | `POST` | `/admin/api/channels/{channelID}/restore-to-live` | Bring a VOD channel back to live ingest |

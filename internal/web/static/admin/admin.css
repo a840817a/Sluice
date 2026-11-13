@@ -173,6 +173,7 @@ input, select { font: inherit; }
 .btn:disabled { opacity: .5; cursor: default; }
 .btn-lg { height: 36px; padding: 0 16px; font-size: 13px; }
 .btn-primary { background: var(--accent); color: var(--on-accent); border-color: transparent; font-weight: 600; }
+.btn-primary.btn-destructive { background: var(--live); }
 .btn-play { color: var(--accent); background: var(--accent-bg); border-color: var(--accent-border); }
 .btn-vod { color: var(--vod); }
 .btn-icon { width: 32px; padding: 0; color: var(--text-faint); background: transparent; border-color: transparent; }
@@ -258,6 +259,11 @@ progress.prog-bar.done::-moz-progress-bar { background: var(--track-fill-done); 
   padding: 10px 12px; border-radius: var(--radius-md);
   background: var(--live-bg); border: 1px solid var(--live-border); color: var(--live-text);
   font-size: 12.5px; overflow-wrap: anywhere;
+}
+.purge-warning {
+  margin-top: 12px; padding: 10px 12px; border-radius: var(--radius-md);
+  background: var(--live-bg); border: 1px solid var(--live-border); color: var(--live-text);
+  font-size: 12.5px; font-weight: 600;
 }
 .ch-keys { font-size: 12.5px; }
 .ch-key-ids { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-faint); margin: 6px 0; }

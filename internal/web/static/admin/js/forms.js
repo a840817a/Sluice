@@ -391,17 +391,56 @@ function initEditModal() {
 
 // ── channel actions ─────────────────────────────────────────────────────────
 
-export async function deleteChannel(id) {
+// The channel the delete modal is open for, or null.
+let deletingID = null;
+let deleting = false;
+
+export function deleteChannel(id) {
   const cfg = configFor(id);
-  const label = (cfg && cfg.title) || id;
-  if (!confirm(`確定刪除 channel「${label}」？`)) return;
-  try {
-    await api.deleteChannel(id);
-    showMsg('已刪除', 'ok');
-    onChanged();
-  } catch (err) {
-    showMsg(err.message, 'err');
-  }
+  deletingID = id;
+  document.getElementById('deleteTitle').textContent = (cfg && cfg.title) || id;
+  document.getElementById('deletePurge').checked = false;
+  refreshPurgeWarning();
+  openDrawer('deleteOverlay');
+}
+
+// Ticking the purge box makes what the button will do impossible to miss.
+function refreshPurgeWarning() {
+  const purge = document.getElementById('deletePurge').checked;
+  document.getElementById('deletePurgeWarning').hidden = !purge;
+  document.getElementById('deleteSubmit').textContent = purge ? '永久刪除頻道和資料' : '刪除';
+}
+
+function closeDelete() {
+  deletingID = null;
+  closeDrawer('deleteOverlay');
+}
+
+function initDeleteModal() {
+  const overlay = document.getElementById('deleteOverlay');
+  overlay.addEventListener('click', e => {
+    if (e.target === e.currentTarget) closeDelete();
+  });
+  document.getElementById('deletePurge').addEventListener('change', refreshPurgeWarning);
+  document.getElementById('deleteForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    if (!deletingID || deleting) return;
+    const id = deletingID;
+    const purge = document.getElementById('deletePurge').checked;
+    deleting = true;
+    try {
+      await api.deleteChannel(id, { purge });
+      closeDelete();
+      showMsg(purge ? '已刪除頻道和它的資料' : '已刪除', 'ok');
+    } catch (err) {
+      // A failed purge still deleted the channel, so the list must refresh
+      // either way.
+      showMsg(err.message, 'err');
+    } finally {
+      deleting = false;
+      onChanged();
+    }
+  });
 }
 
 export async function restartChannel(id) {
@@ -476,6 +515,7 @@ async function submitKeys(form) {
 export function initForms() {
   initAddForm();
   initEditModal();
+  initDeleteModal();
 
   // One delegated handler for every "+ 新增" button, in both the add form and the
   // modal, so no markup needs an inline onclick (which a module cannot provide).
@@ -487,6 +527,7 @@ export function initForms() {
   document.addEventListener('click', e => {
     if (e.target.closest('[data-action="close-edit"]')) closeEdit();
     if (e.target.closest('[data-action="close-add"]')) closeAdd();
+    if (e.target.closest('[data-action="close-delete"]')) closeDelete();
   });
 
   document.addEventListener('submit', e => {
@@ -498,7 +539,8 @@ export function initForms() {
 
   document.addEventListener('keydown', e => {
     if (e.key !== 'Escape') return;
-    if (isOpen('editOverlay')) closeEdit();
+    if (isOpen('deleteOverlay')) closeDelete();
+    else if (isOpen('editOverlay')) closeEdit();
     else if (isOpen('addOverlay')) closeAdd();
   });
 }
