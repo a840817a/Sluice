@@ -5,6 +5,7 @@ import { renderCards, summarize } from './cards.js';
 import * as fmt from './format.js';
 import * as forms from './forms.js';
 import * as exportsUI from './exports.js';
+import { initMenus } from './menu.js';
 
 /** How often the channel list is refreshed while the tab is visible. */
 const POLL_INTERVAL = 2000;
@@ -261,14 +262,21 @@ function applyFilter() {
 
 function initFilters() {
   const chips = document.getElementById('filters');
+  const tile = document.getElementById('degradedTile');
+  const setFilter = name => {
+    activeFilter = name;
+    chips.querySelectorAll('[data-filter]').forEach(b => {
+      b.classList.toggle('on', b.dataset.filter === name);
+    });
+    tile.setAttribute('aria-pressed', String(name === 'degraded'));
+    applyFilter();
+  };
   chips.addEventListener('click', e => {
     const btn = e.target.closest('[data-filter]');
-    if (!btn) return;
-    activeFilter = btn.dataset.filter;
-    chips.querySelectorAll('[data-filter]').forEach(b => {
-      b.classList.toggle('on', b === btn);
-    });
-    applyFilter();
+    if (btn) setFilter(btn.dataset.filter);
+  });
+  tile.addEventListener('click', () => {
+    setFilter(activeFilter === 'degraded' ? 'all' : 'degraded');
   });
 
   const search = document.getElementById('search');
@@ -283,7 +291,7 @@ function setGateway(ok) {
   const state = ok ? 'ok' : 'err';
   if (box.dataset.state !== state) {
     box.dataset.state = state;
-    document.getElementById('gwText').textContent = ok ? 'Gateway 已連線' : 'Gateway 無回應';
+    document.getElementById('gwText').textContent = ok ? '已連線' : '無回應';
   }
 }
 
@@ -330,6 +338,7 @@ forms.initForms();
 exportsUI.configure({ message: showMsg, changed: refreshNow });
 exportsUI.initExports();
 initCardActions();
+initMenus();
 initFilters();
 
 document.addEventListener('visibilitychange', () => {

@@ -312,7 +312,7 @@ export async function deleteExport(id) {
 /** ul element → (export id → { root, refs }). */
 const lists = new WeakMap();
 
-const STATE_TAG = { queued: 'stopped', running: 'ingesting', completed: 'ok', failed: 'live', canceled: 'stopped' };
+const STATE_TAG = { queued: 'stopped', running: 'ingesting', completed: 'ok', failed: 'failed', canceled: 'stopped' };
 
 function newRow(job) {
   const frag = $('exportRowTpl').content.cloneNode(true);

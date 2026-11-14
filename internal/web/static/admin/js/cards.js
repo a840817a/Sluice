@@ -101,6 +101,10 @@ function renderProgress(refs, status) {
     patchText(refs.decryptWarning, `解密警告：${decryptWarnings.map(describeDecryptWarning).join('；')}`);
   }
 
+  const live = mode === 'live' && status.running && !!p;
+  patchHidden(refs.liveStats, !live);
+  patchHidden(refs.progPrimary, live);
+
   if (!status.running || !p) {
     refs.progMain.className = 'prog-idle';
     patchText(refs.progMain, '—');
@@ -151,15 +155,24 @@ function renderProgress(refs, status) {
       ? `/ ${fmt.int(total)} 段`
       : '段');
     patchHidden(refs.progBar, true);
-  } else {
-    // live: a cumulative count, deliberately with no denominator and no bar.
+  } else if (!live) {
+    // An ingest whose total is not known yet: a cumulative count, no bar.
     patchText(refs.progMain, `已處理 ${fmt.int(stored)}`);
     patchText(refs.progUnit, `段 · ${fmt.bytes(p.bytes_stored || 0)}`);
+    patchHidden(refs.progBar, true);
+  } else {
+    // live: no denominator and no bar. The rate leads, because a cumulative
+    // count only ever grows and says nothing about whether the channel is well.
+    patchStat(refs.statRate, refs.statRateU, fmt.segRate(p.segments_per_sec));
+    patchStat(refs.statBw, refs.statBwU, fmt.byteRate(p.bytes_per_sec));
+    patchText(refs.statSegs, fmt.int(stored));
+    patchStat(refs.statBytes, refs.statBytesU, fmt.bytes(p.bytes_stored || 0));
     patchHidden(refs.progBar, true);
   }
 
   // ── secondary line ──
-  const rate = fmt.segRate(p.segments_per_sec);
+  // A live card shows the rate in its stats, so the line leaves it out.
+  const rate = live ? '' : fmt.segRate(p.segments_per_sec);
   const bps = fmt.byteRate(p.bytes_per_sec);
   patchText(refs.metaRate, rate ? (bps ? `${rate}（${bps}）` : rate) : '');
 
@@ -198,6 +211,16 @@ function renderProgress(refs, status) {
     patchText(refs.segError,
       `最後一次分段錯誤（${segErr.stage}${where}）：${segErr.message}`);
   }
+}
+
+/**
+ * Writes a formatted quantity such as "1.3 MiB/秒" as a figure and a smaller
+ * unit. An idle rate formats as '' and shows as a dash.
+ */
+function patchStat(numEl, unitEl, formatted) {
+  const at = formatted.lastIndexOf(' ');
+  patchText(numEl, formatted ? formatted.slice(0, at) : '—');
+  patchText(unitEl, formatted ? formatted.slice(at + 1) : '');
 }
 
 /** Renders the upstream's end-of-stream signal, or '' when it has not said. */
@@ -284,6 +307,20 @@ function renderTracks(card, tracks) {
 
 // ── card rendering ──────────────────────────────────────────────────────────
 
+/**
+ * The one action a channel's state calls for, or null when it is fine as it is.
+ * Restart doubles as "start" on a stopped channel; a failed rebuild retries
+ * with the same stopped ingest and recorded files; only a running VOD channel
+ * has stored segments to export.
+ */
+function primaryAction(running, mode, degraded) {
+  if (!running) return { action: 'restart', label: '啟動' };
+  if (mode === 'vod_failed') return { action: 'vod', label: '重試 VOD' };
+  if (degraded) return { action: 'restart', label: '重啟' };
+  if (mode === 'vod') return { action: 'export', label: '匯出' };
+  return null;
+}
+
 function renderCard(card, id, cfg, status) {
   const refs = card.refs;
 
@@ -312,7 +349,8 @@ function renderCard(card, id, cfg, status) {
   patchVariantClass(refs.modeBadge, 'tag', tagClass);
   patchText(refs.modeBadge, tagText);
 
-  patchHidden(refs.liveDot, !(status.running && mode === 'live'));
+  // The green pulse says "healthy and live", so a degraded channel loses it.
+  patchHidden(refs.liveDot, !(status.running && mode === 'live' && !degraded));
 
   // Filter and search keys, read by main.js without re-parsing the payload.
   const root = card.root;
@@ -327,18 +365,26 @@ function renderCard(card, id, cfg, status) {
 
   patchAttr(refs.playLink, 'href', playerURL(id));
 
-  // Restart doubles as "start" on a stopped channel, and is the headline
-  // action on a degraded one.
-  patchText(refs.restartBtn, status.running ? '重啟' : '啟動');
-  patchVariantClass(refs.restartBtn, 'btn',
-    !status.running ? 'btn-start' : (degraded ? 'btn-warn' : ''));
-
-  // A failed rebuild retries with the same stopped ingest and recorded files.
-  patchText(refs.vodBtn, mode === 'vod_failed' ? '重試 VOD' : '轉 VOD');
-  patchHidden(refs.vodBtn, !(status.running && (mode === 'live' || mode === 'vod_failed')));
-  patchHidden(refs.restoreBtn, !(status.running && mode === 'vod'));
-  // Only a running VOD channel has stored segments to package.
-  patchHidden(refs.exportBtn, !(status.running && mode === 'vod'));
+  // Play and edit are always on the card; the state may add one headline
+  // action, and everything else lives in the "more" menu.
+  const primary = primaryAction(status.running, mode, degraded);
+  patchHidden(refs.primaryBtn, !primary);
+  if (primary) {
+    patchAttr(refs.primaryBtn, 'data-action', primary.action);
+    patchText(refs.primaryBtn, primary.label);
+  }
+  const inMenu = action => action !== (primary && primary.action);
+  const showRestart = status.running && inMenu('restart');
+  const showVod = status.running && mode === 'live' && inMenu('vod');
+  const showRestore = status.running && mode === 'vod';
+  // Export is a VOD channel's headline, unless a source error makes restart
+  // the headline instead; then it must still be reachable here.
+  const showExport = status.running && mode === 'vod' && inMenu('export');
+  patchHidden(refs.menuRestart, !showRestart);
+  patchHidden(refs.menuVod, !showVod);
+  patchHidden(refs.menuRestore, !showRestore);
+  patchHidden(refs.menuExport, !showExport);
+  patchHidden(refs.menuSep, !(showRestart || showVod || showRestore || showExport));
 
   // Keys can be added to a DASH channel that decrypts; the list shows KIDs only.
   const kids = cfg.content_key_ids || [];

@@ -126,6 +126,53 @@ test('superseding a poll is silent and clears its deadline', async () => {
   assert.deepEqual([...h.timers.values()].map(t => t.delay), [2000]);
 });
 
+test('the delete dialog starts on its safe choice and hands focus back on close', () => {
+  const h = formsHarness();
+  const focused = [];
+  const cancel = { focus: () => focused.push('cancel') };
+  const trigger = { isConnected: true, focus: () => focused.push('trigger') };
+  h.node('deleteOverlay').querySelector = sel => (sel === '[data-autofocus]' ? cancel : null);
+  h.ctx.document.activeElement = trigger;
+  h.ctx.deleteChannel('c');
+  assert.deepEqual(focused, ['cancel']);
+  h.ctx.closeDelete();
+  assert.deepEqual(focused, ['cancel', 'trigger']);
+
+  // A trigger that left the page (its card was deleted) is not focused.
+  trigger.isConnected = false;
+  h.ctx.deleteChannel('c');
+  h.ctx.closeDelete();
+  assert.deepEqual(focused, ['cancel', 'trigger', 'cancel']);
+});
+
+test('the 需要處理 tile toggles the 異常 filter and stays in step with the pills', () => {
+  const pills = ['all', 'live', 'degraded'].map(f => Object.assign(fakeEl('button'), { dataset: { filter: f } }));
+  const chips = Object.assign(fakeEl(), { querySelectorAll: () => pills });
+  const tile = fakeEl('button'), search = fakeEl('input');
+  const nodes = { filters: chips, degradedTile: tile, search };
+  const ctx = vm.createContext({ document: { hidden: false, getElementById: id => nodes[id] }, forms: {}, exportsUI: {} });
+  vm.runInContext(source('main').split('// ── boot')[0], ctx);
+  let applied = 0;
+  ctx.applyFilter = () => { applied++; };
+  ctx.initFilters();
+  const on = () => pills.filter(p => p.classList.contains('on')).map(p => p.dataset.filter);
+  const active = () => vm.runInContext('activeFilter', ctx);
+
+  tile.listeners.click();
+  assert.equal(active(), 'degraded');
+  assert.deepEqual(on(), ['degraded']);
+  assert.equal(tile.attrs['aria-pressed'], 'true');
+  tile.listeners.click();
+  assert.equal(active(), 'all', 'a second click goes back to all channels');
+  assert.deepEqual(on(), ['all']);
+  assert.equal(tile.attrs['aria-pressed'], 'false');
+  tile.listeners.click();
+  chips.listeners.click({ target: { closest: () => pills[1] } });
+  assert.equal(active(), 'live');
+  assert.equal(tile.attrs['aria-pressed'], 'false', 'choosing another pill releases the tile');
+  assert.equal(applied, 4);
+});
+
 test('field visibility follows source type and key mode', () => {
   const h = formsHarness();
   const show = (type, mode) => {
@@ -563,9 +610,10 @@ test('the card shows Export only for a running VOD channel, and its progress as 
     ctx.renderCard({ root: fakeEl(), refs, trackRows: new Map() }, 'c', { title: 'T' }, status);
     return refs;
   };
-  assert.equal(render({ running: true, mode: 'vod' }).exportBtn.hidden, false);
-  assert.equal(render({ running: true, mode: 'live' }).exportBtn.hidden, true);
-  assert.equal(render({ running: false, mode: 'vod' }).exportBtn.hidden, true);
+  const exports = refs => !refs.primaryBtn.hidden && refs.primaryBtn.attrs['data-action'] === 'export';
+  assert.equal(exports(render({ running: true, mode: 'vod' })), true);
+  assert.equal(exports(render({ running: true, mode: 'live' })), false);
+  assert.equal(exports(render({ running: false, mode: 'vod' })), false);
   assert.equal(render({ running: true, mode: 'vod' }).exportBox.hidden, true);
 
   const running = render({ running: true, mode: 'vod', export: { state: 'running', progress: { done_bytes: 25, total_bytes: 100 } } });
@@ -579,6 +627,73 @@ test('the card shows Export only for a running VOD channel, and its progress as 
   const failed = render({ running: true, mode: 'vod', export: { state: 'failed', error: { code: 'x', detail: '<img src=x>' } } });
   assert.equal(failed.exportLine.textContent, '匯出失敗：未知錯誤（x）：<img src=x>');
   assert.equal(render({ running: true, mode: 'vod', export: { state: 'completed', size_bytes: 2048 } }).exportLine.textContent, '匯出完成 · 2.0 KiB');
+});
+
+function cardHarness() {
+  const ctx = vm.createContext({ playerURL: () => '' });
+  vm.runInContext('var fmt = globalThis;', ctx);
+  vm.runInContext(source('format'), ctx);
+  vm.runInContext(source('cards'), ctx);
+  const el = () => {
+    const e = Object.assign(fakeEl(), { dataset: {} });
+    e.removeAttribute = k => { delete e.attrs[k]; };
+    return e;
+  };
+  const mk = () => new Proxy({}, { get: (t, k) => t[k] ||= el() });
+  return status => {
+    const refs = mk();
+    ctx.renderCard({ root: fakeEl(), refs, trackRows: new Map() }, 'c', { title: 'T' }, status);
+    return refs;
+  };
+}
+
+test('each state shows at most one headline action and keeps every other action in the menu', () => {
+  const render = cardHarness();
+  const progress = { segments_stored: 1 };
+  const cases = [
+    // status, headline as "action label" or null, menu items shown
+    [{ running: false, mode: 'live' }, 'restart 啟動', []],
+    [{ running: true, mode: 'live', progress }, null, ['restart', 'vod']],
+    [{ running: true, mode: 'live', progress: { ...progress, source_error: { stage: 's', message: 'm' } } }, 'restart 重啟', ['vod']],
+    [{ running: true, mode: 'static_ingesting', progress }, null, ['restart']],
+    [{ running: true, mode: 'transitioning', progress }, null, ['restart']],
+    [{ running: true, mode: 'vod', progress }, 'export 匯出', ['restart', 'restore']],
+    [{ running: true, mode: 'vod', progress: { ...progress, source_error: { stage: 's', message: 'm' } } }, 'restart 重啟', ['restore', 'export']],
+    [{ running: true, mode: 'vod_failed', progress }, 'vod 重試 VOD', ['restart']],
+  ];
+  for (const [status, headline, menu] of cases) {
+    const refs = render(status);
+    const got = refs.primaryBtn.hidden ? null : `${refs.primaryBtn.attrs['data-action']} ${refs.primaryBtn.textContent}`;
+    const name = `${status.running ? status.mode : 'stopped'}${status.progress?.source_error ? ' degraded' : ''}`;
+    assert.equal(got, headline, name);
+    const shown = [['restart', refs.menuRestart], ['vod', refs.menuVod], ['restore', refs.menuRestore], ['export', refs.menuExport]]
+      .filter(([, el]) => !el.hidden).map(([k]) => k);
+    assert.deepEqual(shown, menu, name);
+    assert.equal(refs.menuSep.hidden, menu.length === 0, `${name}: separator`);
+  }
+});
+
+test('a live card leads with its rate; an ingest without a total keeps the cumulative count', () => {
+  const render = cardHarness();
+  const p = { segments_stored: 48213, bytes_stored: 2048, segments_per_sec: 2, bytes_per_sec: 0 };
+
+  const live = render({ running: true, mode: 'live', progress: p });
+  assert.equal(live.liveStats.hidden, false);
+  assert.equal(live.progPrimary.hidden, true);
+  assert.equal(`${live.statRate.textContent} ${live.statRateU.textContent}`, '2.0 段/秒');
+  assert.equal(live.statBw.textContent, '—', 'an idle rate is a dash');
+  assert.equal(live.statSegs.textContent, '48,213');
+  assert.equal(`${live.statBytes.textContent} ${live.statBytesU.textContent}`, '2.0 KiB');
+  assert.equal(live.metaRate.textContent, '', 'the rate is not repeated below');
+
+  const ingest = render({ running: true, mode: 'static_ingesting', progress: p });
+  assert.equal(ingest.liveStats.hidden, true);
+  assert.equal(ingest.progPrimary.hidden, false);
+  assert.equal(ingest.progMain.textContent, '已處理 48,213');
+
+  const stopped = render({ running: false, mode: 'live' });
+  assert.equal(stopped.liveStats.hidden, true);
+  assert.equal(stopped.progPrimary.hidden, false);
 });
 
 test('every failure code the Go side defines reads as text, not as the raw code', () => {

@@ -178,14 +178,25 @@ function bindVisibility(prefix) {
 
 // ── drawers ─────────────────────────────────────────────────────────────────
 
+/** What had focus before a drawer opened, so closing it can hand focus back. */
+let returnFocus = null;
+
 function openDrawer(id) {
-  document.getElementById(id).classList.add('open');
-  const first = document.getElementById(id).querySelector('input:not([type="checkbox"])');
+  const el = document.getElementById(id);
+  returnFocus = document.activeElement || null;
+  el.classList.add('open');
+  // A form starts on its first field; a confirmation marks its safe choice
+  // with data-autofocus. Without either, focus would stay behind the overlay.
+  const first = el.querySelector('[data-autofocus]') || el.querySelector('input:not([type="checkbox"])');
   if (first) first.focus();
 }
 
 function closeDrawer(id) {
   document.getElementById(id).classList.remove('open');
+  const back = returnFocus;
+  returnFocus = null;
+  // The trigger may be gone: a deleted channel's card leaves the page.
+  if (back && back.isConnected && typeof back.focus === 'function') back.focus();
 }
 
 function isOpen(id) {
