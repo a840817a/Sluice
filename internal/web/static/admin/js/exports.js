@@ -54,10 +54,26 @@ function currentSelection() {
   };
 }
 
-function setError(text) {
+/**
+ * Where the drawer's error came from. A preflight answer replaces a preflight
+ * error, but must leave a refused start alone: the refusal is followed by a
+ * re-check at once, and clearing it there wiped the message before anyone
+ * read it.
+ */
+let errorSource = null;
+
+function setError(text, source = 'preflight') {
   const el = $('exportError');
   el.textContent = text || '';
-  el.classList.toggle('on', !!text);
+  el.hidden = !text;
+  errorSource = text ? source : null;
+}
+
+/** A refused start in words. The re-check that follows lists the reasons. */
+function startErrorText(err) {
+  if (err.status === 507) return '磁碟空間不足，無法開始匯出。';
+  if (err.status === 409) return '無法開始匯出：可以匯出的內容已經改變，請看重新檢查的結果。';
+  return `無法開始匯出：${fmt.apiErrorText(err.message).text}`;
 }
 
 function refreshSubmit() {
@@ -132,7 +148,7 @@ async function runPreflight() {
     return;
   }
   if (answer) {
-    setError('');
+    if (errorSource === 'preflight') setError('');
     applyPreflight(answer);
   }
   refreshSubmit();
@@ -260,6 +276,7 @@ async function submitExport() {
   const id = channelId;
   const sel = currentSelection();
   submitting = true;
+  setError('');
   refreshSubmit();
   try {
     await api.startExport(id, sel);
@@ -267,12 +284,12 @@ async function submitExport() {
     if (mine === session) closeExport();
     onChanged();
   } catch (err) {
-    // 409 (no longer exportable) and 507 (disk) come with the server's own words.
-    // They go in the drawer, where the operator is; the toast only when the
-    // drawer has since been closed or reopened.
-    if (mine !== session) showMsg(err.message, 'err');
+    // 409 (no longer exportable) and 507 (disk). The error goes in the drawer,
+    // where the operator is, and survives the re-check below; the toast only
+    // when the drawer has since been closed or reopened.
+    if (mine !== session) showMsg(startErrorText(err), 'err');
     if (mine === session) {
-      setError(err.message);
+      setError(startErrorText(err), 'start');
       submitting = false;
       eligible = false;
       runPreflight();

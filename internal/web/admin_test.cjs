@@ -527,16 +527,30 @@ test('holes offer 仍要匯出 only when overridable, and the box stays once tic
   assert.equal(ok.node('exportAllowHolesRow').hidden, true);
 });
 
-test('a refused start shows the server message and asks again', async () => {
+test('a refused start says why in the drawer, and the re-check that follows keeps it', async () => {
+  const tick = () => new Promise(r => setImmediate(r));
   const h = exportsHarness();
   h.ctx.openExport('ch');
-  h.calls[0].resolve(answer()); await new Promise(r => setImmediate(r));
+  h.calls[0].resolve(answer()); await tick();
   h.submit();
-  h.calls[1].reject(new Error('not enough disk space')); await new Promise(r => setImmediate(r));
-  assert.equal(h.node('exportError').textContent, 'not enough disk space');
+  h.calls[1].reject(Object.assign(new Error('export refused: not enough free space'), { status: 507 })); await tick();
+  const band = h.node('exportError');
+  assert.equal(band.textContent, '磁碟空間不足，無法開始匯出。');
+  assert.equal(band.hidden, false);
   assert.equal(h.node('exportOverlay').classList.contains('open'), true);
   assert.equal(h.calls[2].name, 'preflight');
   assert.equal(h.node('exportSubmit').disabled, true);
+  assert.equal(h.messages.length, 0, 'nothing goes to the toast behind the drawer');
+
+  // The re-check succeeds. It used to clear every error, so the refusal
+  // vanished before anyone read it.
+  h.calls[2].resolve(answer()); await tick();
+  assert.equal(band.hidden, false, 'the re-check does not wipe the refusal');
+  assert.equal(band.textContent, '磁碟空間不足，無法開始匯出。');
+
+  // The next attempt starts clean.
+  h.submit();
+  assert.equal(band.hidden, true);
 });
 
 function exportCard(id) {

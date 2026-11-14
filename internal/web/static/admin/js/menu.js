@@ -54,7 +54,7 @@ function move(delta) {
 
 export function initMenus() {
   // Capture phase: the menu must close before main.js runs the chosen action,
-  // which may open a confirm() dialog or a drawer over it.
+  // which may open the confirmation dialog (dialog.js) or a drawer over it.
   document.addEventListener('click', e => {
     const toggle = e.target.closest('[data-menu-toggle]');
     if (toggle) {
