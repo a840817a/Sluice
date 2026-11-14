@@ -139,7 +139,7 @@ function mountFields(form, prefix, { showRestart, editing = false }) {
     // The key mode is fixed at creation and keys are added from the channel
     // card, so an edit shows the mode read-only (a disabled field is not
     // submitted) and has no key input.
-    frag.querySelector('[data-role="key-mode"]').disabled = true;
+    frag.querySelectorAll('[data-role="key-mode"] input').forEach(el => { el.disabled = true; });
     frag.querySelector('[data-role="key-mode-hint"]').hidden = false;
     frag.querySelector('[data-role="keys-field"]').remove();
   }
@@ -160,8 +160,11 @@ function mountFields(form, prefix, { showRestart, editing = false }) {
  * no licence headers while the section is hidden.
  */
 function applyVisibility(prefix) {
-  const sourceType = document.getElementById(`${prefix}SourceType`).value;
-  const keyMode = document.getElementById(`${prefix}KeyMode`).value;
+  // Read through the form: each is a radio group, whose RadioNodeList value is
+  // the checked option's.
+  const form = document.getElementById(`${prefix}Form`);
+  const sourceType = form.elements['source_type'].value;
+  const keyMode = form.elements['key_mode'].value;
   document.getElementById(`${prefix}SourceURL`).placeholder = sourceType === 'hls'
     ? 'https://cdn.example.com/master.m3u8'
     : 'https://cdn.example.com/stream.mpd';
@@ -174,8 +177,8 @@ function applyVisibility(prefix) {
   if (desc) desc.textContent = KEY_MODE_DESC[keyMode] || '';
 }
 
-// What each key mode does, under the select: the options themselves stay short
-// enough to read in a half-width field.
+// What each key mode does, under its segmented control: the options themselves
+// stay short enough to fit side by side in a half-width field.
 const KEY_MODE_DESC = {
   passthrough: '內容維持加密：HLS 由 gateway 代理金鑰，DASH 由 gateway 代理授權請求。',
   decrypt: '入庫時用 content key 解密，以明文重新發布；需要填 content key。',
@@ -235,11 +238,25 @@ function showFormError(form, err) {
   clearFormError(form);
   box.textContent = text;
   box.hidden = false;
-  const el = field && form.elements[field];
-  if (el && !el.disabled && typeof el.setAttribute === 'function') {
-    el.setAttribute('aria-invalid', 'true');
-    el.focus();
+  const target = fieldTarget(field && form.elements[field]);
+  if (target) {
+    target.mark.setAttribute('aria-invalid', 'true');
+    target.focus.focus();
   }
+}
+
+/**
+ * Where to show that a field is invalid and what to focus. A radio group comes
+ * back from form.elements as a RadioNodeList: the outline goes on its
+ * segmented box and focus on the checked option, as Tab would land there.
+ */
+function fieldTarget(el) {
+  if (!el) return null;
+  if (typeof el.setAttribute === 'function') return el.disabled ? null : { mark: el, focus: el };
+  const radios = el.length != null ? Array.from(el).filter(r => !r.disabled) : [];
+  if (!radios.length) return null;
+  const box = radios[0].closest('.segmented');
+  return box ? { mark: box, focus: radios.find(r => r.checked) || radios[0] } : null;
 }
 
 function clearFormError(form) {

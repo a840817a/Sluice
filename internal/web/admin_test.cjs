@@ -181,7 +181,8 @@ test('the 需要處理 tile toggles the 異常 filter and stays in step with the
 test('field visibility follows source type and key mode', () => {
   const h = formsHarness();
   const show = (type, mode) => {
-    h.node('addSourceType').value = type; h.node('addKeyMode').value = mode;
+    // Radio groups, read through the form as RadioNodeList values.
+    h.node('addForm').elements.source_type.value = type; h.node('addForm').elements.key_mode.value = mode;
     h.ctx.applyVisibility('add');
     return {
       keys: !h.node('addKeysField').hidden, drm: !h.node('addDrmSection').hidden,
@@ -890,4 +891,19 @@ test('the confirm dialog resolves on its buttons, Escape and the overlay, and ha
   answer = ask();
   click(button('cancel'));
   assert.equal(await answer, false);
+});
+
+test('a field error on a radio group marks its segmented box and focuses the checked option', () => {
+  const h = formsHarness();
+  const box = { setAttribute() {} };
+  const radio = (checked, disabled = false) => ({ checked, disabled, closest: sel => (sel === '.segmented' ? box : null), focus() {} });
+  const dash = radio(false), hls = radio(true);
+  const t = h.ctx.fieldTarget([dash, hls]);
+  assert.equal(t.mark, box, 'the outline goes on the whole group');
+  assert.equal(t.focus, hls, 'focus lands on the checked option');
+  assert.equal(h.ctx.fieldTarget([radio(true, true), radio(false, true)]), null, 'a disabled group (key mode in edit) is left alone');
+  const input = { disabled: false, setAttribute() {}, focus() {} };
+  assert.deepEqual(Object.keys(h.ctx.fieldTarget(input)), ['mark', 'focus']);
+  assert.equal(h.ctx.fieldTarget(input).mark, input);
+  assert.equal(h.ctx.fieldTarget(undefined), null);
 });

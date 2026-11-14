@@ -172,22 +172,25 @@
       <input name="title" placeholder="我的直播頻道">
     </div>
     <div class="grid-2">
-      <div class="field">
-        <label>來源類型<span class="tag restart" data-restart hidden>需重啟</span></label>
-        <select name="source_type" data-role="source-type">
-          <option value="dash">DASH (MPD)</option>
-          <option value="hls">HLS (M3U8)</option>
-        </select>
-      </div>
-      <div class="field">
-        <label>加密內容處理</label>
-        <select name="key_mode" data-role="key-mode">
-          <option value="passthrough">維持加密</option>
-          <option value="decrypt">入庫時解密</option>
-        </select>
+      <!-- Two-option fields are radio groups drawn as a segmented control: both
+           choices stay visible and one click switches. The form reads them
+           through form.elements[name].value, as it read the selects. -->
+      <fieldset class="field segmented-field">
+        <legend>來源類型<span class="tag restart" data-restart hidden>需重啟</span></legend>
+        <div class="segmented" data-role="source-type">
+          <label><input type="radio" name="source_type" value="dash" checked><span>DASH (MPD)</span></label>
+          <label><input type="radio" name="source_type" value="hls"><span>HLS (M3U8)</span></label>
+        </div>
+      </fieldset>
+      <fieldset class="field segmented-field">
+        <legend>加密內容處理</legend>
+        <div class="segmented" data-role="key-mode">
+          <label><input type="radio" name="key_mode" value="passthrough" checked><span>維持加密</span></label>
+          <label><input type="radio" name="key_mode" value="decrypt"><span>入庫時解密</span></label>
+        </div>
         <span class="hint" data-role="key-mode-desc"></span>
         <span class="hint" data-role="key-mode-hint" hidden>建立後不可更改。</span>
-      </div>
+      </fieldset>
     </div>
     <div class="field full" data-role="keys-field" hidden>
       <label>Content keys <span class="req">*</span></label>

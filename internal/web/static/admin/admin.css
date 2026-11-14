@@ -433,6 +433,42 @@ table.tracks tr:last-child td { border-bottom: none; }
   background-repeat: no-repeat; background-position: right 10px center; }
 .req { color: var(--danger); margin-left: 4px; }
 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+
+/* ── Segmented choice ──
+ * A radio group for a field with two options, drawn as one box with both
+ * choices visible. The radio stays in the box, invisible but focusable, so the
+ * arrow keys and the form work as for any radio group. Its selectors outrank
+ * `.field input` (0,1,1), which would otherwise size and border the radios. */
+.segmented-field { border: none; margin: 0; padding: 0; min-width: 0; }
+.segmented-field legend {
+  padding: 0; margin-bottom: 6px; display: flex; align-items: center;
+  font-size: var(--fs-md); color: var(--text-muted); font-weight: 500;
+}
+.segmented {
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 2px;
+  padding: 3px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-2);
+}
+.segmented label { position: relative; display: flex; cursor: pointer; }
+.segmented input[type="radio"] {
+  position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0;
+  opacity: 0; cursor: pointer;
+}
+.segmented span {
+  flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center;
+  height: 28px; padding: 0 10px; border-radius: 6px;
+  font-size: var(--fs-md); color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.segmented label:hover span { color: var(--text); }
+.segmented input:checked + span {
+  background: var(--accent-bg); color: var(--accent); font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+.segmented input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 1px; }
+.segmented input:disabled { cursor: default; }
+.segmented:has(input:disabled) { opacity: .6; }
+.segmented:has(input:disabled) label:hover span { color: var(--text-muted); }
+.segmented:has(input:disabled) input:checked + span { color: var(--accent); }
+.segmented[aria-invalid="true"] { border-color: var(--danger); }
 .fsec { display: flex; flex-direction: column; gap: 14px; }
 .sec-label {
   font-size: var(--fs-xs); font-weight: 500; color: var(--text-faint); letter-spacing: .1em;
@@ -638,6 +674,7 @@ table.tracks tr:last-child td { border-bottom: none; }
   .btn, .drawer .btn { min-height: 44px; }
   .btn-icon, .drawer .btn-icon, .btn-remove { width: 44px; height: 44px; }
   .field input, .field select, .header-row input { height: 44px; }
+  .segmented span { height: 36px; }
   .header-row { grid-template-columns: 1fr 1.6fr 44px; }
   .btn-add-header { height: 44px; }
   .inline-checkbox { min-height: 44px; }
