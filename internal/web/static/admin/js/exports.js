@@ -6,6 +6,7 @@
 
 import * as api from './api.js';
 import { configFor, patchHidden, patchText } from './cards.js';
+import { confirmAction } from './dialog.js';
 import * as fmt from './format.js';
 
 let showMsg = () => {};
@@ -66,7 +67,7 @@ function refreshSubmit() {
 
 export function openExport(id) {
   if (!configFor(id)) {
-    showMsg('找不到此 channel，請重新載入', 'err');
+    showMsg('找不到這個頻道，請重新載入頁面。', 'err');
     return;
   }
   session++;
@@ -267,7 +268,9 @@ async function submitExport() {
     onChanged();
   } catch (err) {
     // 409 (no longer exportable) and 507 (disk) come with the server's own words.
-    showMsg(err.message, 'err');
+    // They go in the drawer, where the operator is; the toast only when the
+    // drawer has since been closed or reopened.
+    if (mine !== session) showMsg(err.message, 'err');
     if (mine === session) {
       setError(err.message);
       submitting = false;
@@ -297,7 +300,13 @@ export async function cancelExport(id) {
 
 export async function deleteExport(id) {
   const job = jobs.get(id);
-  if (!confirm(`刪除匯出檔「${(job && job.filename) || id}」？檔案會從磁碟移除，無法復原。`)) return;
+  const ok = await confirmAction({
+    title: '刪除匯出檔？',
+    body: [`「${(job && job.filename) || id}」會從磁碟移除，無法復原。`],
+    confirmLabel: '刪除',
+    destructive: true,
+  });
+  if (!ok) return;
   try {
     await api.deleteExport(id);
     showMsg('已刪除匯出檔', 'ok');
