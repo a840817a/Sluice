@@ -36,6 +36,11 @@ async function request(path, { method = 'GET', body, signal } = {}) {
     }
   }
 
+  // The session expired or was ended elsewhere: go log in again.
+  if (res.status === 401) {
+    window.location.assign('/admin/login');
+  }
+
   if (!res.ok) {
     throw new ApiError((data && data.error) || `HTTP ${res.status}`, res.status);
   }
@@ -113,7 +118,7 @@ export function deleteExport(id) {
   return request(`${EXPORTS}/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
-/** Download URL of a completed Export. A plain link: the page already holds the Basic Auth credentials. */
+/** Download URL of a completed Export. A plain link: the browser sends the session cookie with it. */
 export function exportFileURL(id) {
   return `${EXPORTS}/${encodeURIComponent(id)}/file`;
 }

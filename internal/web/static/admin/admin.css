@@ -104,6 +104,22 @@ input, select { font: inherit; }
 .gw-status[data-state="err"] .gw-dot { background: var(--live); }
 .gw-status[data-state="err"] { border-color: var(--live-border); }
 .gw-sub { font-size: 11.5px; color: var(--text-faint); }
+.logout { margin-top: 4px; }
+.logout-btn { width: 100%; background: none; border: none; cursor: pointer; }
+
+/* ── Login page ── */
+.login-wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px; }
+.login-card {
+  width: 100%; max-width: 360px; padding: 28px;
+  background: var(--surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg);
+  display: flex; flex-direction: column; gap: 16px;
+}
+.login-card .brand { padding: 0; }
+.login-card h1 { font-size: 20px; font-weight: 600; }
+.login-err {
+  padding: 8px 12px; border-radius: var(--radius-md); font-size: 13px;
+  color: var(--live-text); background: var(--live-bg); border: 1px solid var(--live-border);
+}
 
 .content {
   flex: 1; min-width: 0; padding: 28px 36px 40px;

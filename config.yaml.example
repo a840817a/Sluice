@@ -33,7 +33,7 @@ server:
     # key_file:  "/etc/letsencrypt/live/example.com/privkey.pem"
 
 admin:
-  # 後台管理介面的登入帳號密碼（HTTP Basic Auth）
+  # 後台管理介面的登入帳號密碼（登入頁使用；腳本也可用 HTTP Basic Auth）
   username: "admin"
   password: "changeme"
 
