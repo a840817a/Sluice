@@ -100,10 +100,17 @@ func NewRouter(
 		r.Options("/v1/channels/{channelID}/license/widevine", func(w http.ResponseWriter, r *http.Request) {})
 	})
 
-	// --- Admin UI + API (Basic Auth protected) ---
-	authMw := basicAuth(cfg.Admin.Username, cfg.Admin.Password)
+	// --- Admin login: reachable without a session ---
+	auth := newAdminAuth(cfg.Admin.Username, cfg.Admin.Password)
+	r.Get("/admin/login", auth.handleLoginPage)
+	r.Post("/admin/login", auth.handleLogin)
+	r.Post("/admin/logout", auth.handleLogout)
+	// The login page's stylesheet.
+	r.Get("/admin/admin.css", serveAdminUI)
+
+	// --- Admin UI + API (session cookie or Basic Auth) ---
 	r.Group(func(r chi.Router) {
-		r.Use(authMw)
+		r.Use(auth.middleware)
 
 		// Admin SPA
 		r.Get("/admin", http.RedirectHandler("/admin/", http.StatusMovedPermanently).ServeHTTP)

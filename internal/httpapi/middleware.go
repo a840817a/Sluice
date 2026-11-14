@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"crypto/subtle"
 	"log/slog"
 	"net/http"
 	"time"
@@ -36,23 +35,6 @@ func loggingMiddleware(next http.Handler) http.Handler {
 			"remote", r.RemoteAddr,
 		)
 	})
-}
-
-// basicAuth returns a middleware that enforces HTTP Basic Auth.
-func basicAuth(username, password string) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			u, p, ok := r.BasicAuth()
-			if !ok ||
-				subtle.ConstantTimeCompare([]byte(u), []byte(username)) != 1 ||
-				subtle.ConstantTimeCompare([]byte(p), []byte(password)) != 1 {
-				w.Header().Set("WWW-Authenticate", `Basic realm="admin"`)
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
-	}
 }
 
 // corsMiddleware adds CORS headers so browsers (e.g. Shaka Player) can fetch

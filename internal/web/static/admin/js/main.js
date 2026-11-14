@@ -93,7 +93,7 @@ function pollErrorText(err) {
     return '無法連線到 gateway（可能正在重啟或已停止），將持續重試…';
   }
   if (err.status === 401) {
-    return '登入憑證已失效，請重新整理頁面登入。';
+    return '登入已失效，正在前往登入頁…';
   }
   return `無法取得 channel 狀態：${err.message}，將持續重試…`;
 }

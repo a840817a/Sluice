@@ -15,7 +15,7 @@ import (
 
 // Every other test in this package drives handlers directly through
 // executeRequest, which bypasses the router and the middleware chain entirely.
-// These tests are the only ones that exercise NewRouter and basicAuth, so they
+// These tests are the only ones that exercise NewRouter and the admin auth, so they
 // are what stands between a wiring mistake and a gateway that 404s every route
 // (or serves the admin API without authentication) while the suite stays green.
 
@@ -55,7 +55,7 @@ func doReq(t *testing.T, h http.Handler, method, path string, auth bool) *httpte
 	return w
 }
 
-// TestAdminRoutesRequireAuth pins that every admin route sits behind basicAuth.
+// TestAdminRoutesRequireAuth pins that every admin route sits behind the admin auth.
 // Without this, deleting r.Use(authMw) from the admin group leaves the whole
 // admin API — including channel creation and deletion — open, and no other test
 // in the repo notices.
@@ -71,16 +71,24 @@ func TestAdminRoutesRequireAuth(t *testing.T) {
 		{http.MethodDelete, "/admin/api/channels/ch1"},
 		{http.MethodGet, "/admin/api/channels/ch1/status"},
 		{http.MethodPost, "/admin/api/channels/ch1/transition-to-vod"},
-		{http.MethodGet, "/admin/"},
+		{http.MethodGet, "/admin/api/exports/x/file"},
 	}
 	for _, p := range adminPaths {
 		w := doReq(t, r, p.method, p.path, false)
 		if w.Code != http.StatusUnauthorized {
 			t.Errorf("%s %s without credentials: got %d, want 401", p.method, p.path, w.Code)
 		}
-		if got := w.Header().Get("WWW-Authenticate"); got != `Basic realm="admin"` {
-			t.Errorf("%s %s: WWW-Authenticate = %q, want Basic realm=\"admin\"", p.method, p.path, got)
+		// No challenge: it would make the browser pop its own login dialog
+		// over the login page.
+		if got := w.Header().Get("WWW-Authenticate"); got != "" {
+			t.Errorf("%s %s: WWW-Authenticate = %q, want none", p.method, p.path, got)
 		}
+	}
+	// The admin pages send a browser to the login page instead.
+	w := doReq(t, r, http.MethodGet, "/admin/", false)
+	if w.Code != http.StatusFound || w.Header().Get("Location") != "/admin/login" {
+		t.Errorf("GET /admin/ without credentials: got %d Location %q, want 302 to /admin/login",
+			w.Code, w.Header().Get("Location"))
 	}
 }
 
@@ -231,7 +239,7 @@ func TestCORSOnPublicRoutes(t *testing.T) {
 }
 
 // TestNoCORSOnAdminRoutes pins that the admin group is NOT in the CORS group:
-// admin lives behind Basic Auth, and answering cross-origin requests there
+// admin lives behind a login, and answering cross-origin requests there
 // would let any page a logged-in operator visits drive the admin API.
 func TestNoCORSOnAdminRoutes(t *testing.T) {
 	r := newTestRouter(t)

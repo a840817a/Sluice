@@ -233,7 +233,7 @@ server:
   base_url: ""                     # Empty (default) = relative URLs; see note below
 
 admin:
-  username: "admin"                # HTTP Basic Auth for /admin endpoints
+  username: "admin"                # Admin login (login page or HTTP Basic Auth)
   password: "changeme"
 
 upstream:
@@ -288,10 +288,16 @@ Endpoints that do not apply to a channel return 404 — see [Output formats](#ou
 
 `keyID` is the gateway's own identifier for a key server URI (a SHA-256 of it), resolved through a registry of URIs seen in that channel's own playlists. The key server URL is never accepted as a request parameter, which would turn the gateway into an open proxy.
 
-### Admin Endpoints (HTTP Basic Auth required)
+### Admin Endpoints (login required)
+
+A browser logs in at `/admin/login`; the session lasts 7 days and ends when the
+gateway restarts. Scripts can skip the login page and send HTTP Basic
+credentials instead (`curl -u`), as in the examples below.
 
 | Method | Path | Description |
 |--------|------|-------------|
+| `GET` | `/admin/login` | Login page (no login required) |
+| `POST` | `/admin/logout` | End this browser's session |
 | `GET` | `/admin/` | Admin SPA |
 | `GET` | `/admin/api/channels` | List all channels |
 | `POST` | `/admin/api/channels` | Create channel |
@@ -465,7 +471,11 @@ curl -u admin:changeme -X POST \
 
 ## Security
 
-- Admin endpoints are protected with HTTP Basic Auth
+- Admin endpoints require a login: a session cookie from `/admin/login`
+  (HttpOnly, SameSite=Strict, Secure when the gateway serves TLS itself) or
+  HTTP Basic credentials. Admin requests that change state are refused when
+  their `Origin` is another site. A failed login is logged with the client
+  address and answered after a one-second delay
 - The gateway **refuses to start** with the built-in `admin` password on any
   address that is not loopback. Distributing an image means nobody is forced to
   look at `admin.password` before running it, so the check is made at startup

@@ -40,7 +40,7 @@ import order and field alignment unformatted.
 
 ## Looking at the admin UI
 
-The admin UI sits behind basic auth, and an agent's browser must not enter a
+The admin UI sits behind a login page, and an agent's browser must not enter a
 password. Serve `internal/web/static` with a small static server on another
 port that also answers `GET /admin/api/channels` with a hand-written
 `{id: {config, status}}` payload covering every channel mode, plus a
