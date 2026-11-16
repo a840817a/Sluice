@@ -62,18 +62,22 @@ function currentSelection() {
  */
 let errorSource = null;
 
-function setError(text, source = 'preflight') {
+function setError(text, source = 'preflight', detail = '') {
   const el = $('exportError');
-  el.textContent = text || '';
+  fmt.fillError(el, text || '', detail);
   el.hidden = !text;
   errorSource = text ? source : null;
 }
 
-/** A refused start in words. The re-check that follows lists the reasons. */
-function startErrorText(err) {
-  if (err.status === 507) return '磁碟空間不足，無法開始匯出。';
-  if (err.status === 409) return '無法開始匯出：可以匯出的內容已經改變，請看重新檢查的結果。';
-  return `無法開始匯出：${fmt.apiErrorText(err.message).text}`;
+/**
+ * A refused start as { text, detail }. 409 and 507 are explained here; the
+ * re-check that follows lists the reasons. Anything else is a failure like
+ * any other action's.
+ */
+function startFailure(err) {
+  if (err.status === 507) return { text: '磁碟空間不足，無法開始匯出。', detail: '' };
+  if (err.status === 409) return { text: '無法開始匯出：可以匯出的內容已經改變，請看重新檢查的結果。', detail: '' };
+  return fmt.failureText('無法開始匯出', err);
 }
 
 function refreshSubmit() {
@@ -138,7 +142,10 @@ async function runPreflight() {
   try {
     answer = await api.preflightExport(id, sel);
   } catch (err) {
-    if (mine === session) setError(err.message);
+    if (mine === session) {
+      const failure = fmt.failureText('無法檢查可以匯出的內容', err);
+      setError(failure.text, 'preflight', failure.detail);
+    }
   } finally {
     if (mine === session) checking = false;
   }
@@ -287,9 +294,10 @@ async function submitExport() {
     // 409 (no longer exportable) and 507 (disk). The error goes in the drawer,
     // where the operator is, and survives the re-check below; the toast only
     // when the drawer has since been closed or reopened.
-    if (mine !== session) showMsg(startErrorText(err), 'err');
+    const failure = startFailure(err);
+    if (mine !== session) showMsg(failure.text, 'err', { detail: failure.detail });
     if (mine === session) {
-      setError(startErrorText(err), 'start');
+      setError(failure.text, 'start', failure.detail);
       submitting = false;
       eligible = false;
       runPreflight();
@@ -310,7 +318,8 @@ export async function cancelExport(id) {
     await api.cancelExport(id);
     showMsg('已要求取消匯出', 'ok');
   } catch (err) {
-    showMsg(err.message, 'err');
+    const failure = fmt.failureText('無法取消匯出', err);
+    showMsg(failure.text, 'err', { detail: failure.detail });
   }
   onChanged();
 }
@@ -328,7 +337,8 @@ export async function deleteExport(id) {
     await api.deleteExport(id);
     showMsg('已刪除匯出檔', 'ok');
   } catch (err) {
-    showMsg(err.message, 'err');
+    const failure = fmt.failureText('無法刪除匯出檔', err);
+    showMsg(failure.text, 'err', { detail: failure.detail });
   }
   onChanged();
 }

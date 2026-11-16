@@ -40,9 +40,13 @@ let msgTimer = null;
  * that vanished while the operator looked elsewhere would never be read, so it
  * stays until closed or replaced.
  */
-function showMsg(text, type, { sticky = type === 'err' } = {}) {
+function showMsg(text, type, { sticky = type === 'err', detail = '' } = {}) {
   const el = document.getElementById('msg');
   document.getElementById('msgText').textContent = text;
+  // The server's own words, when this page could not translate them.
+  const more = document.getElementById('msgDetail');
+  more.textContent = detail ? `詳細資訊：${detail}` : '';
+  more.hidden = !detail;
   el.className = `toast ${type}`;
   el.setAttribute('aria-live', type === 'err' ? 'assertive' : 'polite');
   el.hidden = false;
@@ -94,17 +98,20 @@ function retryDelay(n) {
  * connection surfaces as the browser's bare "Failed to fetch", which says
  * nothing about which end is at fault.
  */
-function pollErrorText(err) {
-  if (err instanceof TypeError) {
-    return '無法連線到 gateway（可能正在重啟或已停止），將持續重試…';
-  }
-  if (err.status === 401) {
-    return '登入已失效，正在前往登入頁…';
-  }
+function pollErrorText(err, timedOut) {
+  const reason = pollReason(err, timedOut);
+  return err && err.status === 401 ? reason : `${reason}，將持續重試…`;
+}
+
+/** Why a poll failed, in a few words: the cause, without what happens next. */
+function pollReason(err, timedOut) {
+  if (timedOut) return '取得頻道狀態逾時';
+  if (err instanceof TypeError) return '無法連線到 gateway（可能正在重啟或已停止）';
+  if (err.status === 401) return '登入已失效，正在前往登入頁…';
   // A proxy in front of the gateway answers with a bare status and no JSON
   // body, which api.js reports as just "HTTP 502".
-  const detail = /^HTTP \d+$/.test(err.message) ? `gateway 回應異常（${err.message}）` : err.message;
-  return `無法取得頻道狀態：${detail}，將持續重試…`;
+  if (/^HTTP \d+$/.test(err.message)) return `gateway 回應異常（${err.message}）`;
+  return `無法取得頻道狀態：${err.message}`;
 }
 
 /**
@@ -164,10 +171,16 @@ async function poll() {
     // screen until it recovers. Re-announcing every retry made the message
     // re-trigger every few seconds and never settle — the outage is one event,
     // not one per attempt.
+    //
+    // Before anything has loaded, the empty list says it instead: the same
+    // news in a toast as well only repeated it.
     if (pollFailures === 1) {
-      outageText = timedOut ? '取得頻道狀態逾時，將持續重試…' : pollErrorText(err);
-      showMsg(outageText, 'err', { sticky: true });
-      if (!loadedOnce) showLoadFailed();
+      if (loadedOnce) {
+        outageText = pollErrorText(err, timedOut);
+        showMsg(outageText, 'err', { sticky: true });
+      } else {
+        showLoadFailed(pollReason(err, timedOut));
+      }
     }
     setGateway(false);
     schedule(retryDelay(pollFailures));
@@ -182,13 +195,13 @@ async function poll() {
  * has nothing to show, and saying it is loading would be untrue. The first
  * successful render removes it like any .empty placeholder.
  */
-function showLoadFailed() {
+function showLoadFailed(reason) {
   const list = document.getElementById('channelList');
   list.textContent = '';
   const box = document.createElement('div');
   box.className = 'empty empty-state failed';
   const p = document.createElement('p');
-  p.textContent = '還拿不到頻道資料。gateway 恢復後會自動載入。';
+  fmt.fillError(p, '還拿不到頻道資料。gateway 恢復後會自動載入。', reason);
   const retry = document.createElement('button');
   retry.type = 'button';
   retry.className = 'btn';

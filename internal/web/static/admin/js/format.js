@@ -282,15 +282,32 @@ const API_ERRORS = [
 ];
 
 /**
- * Maps an API error message to { text, field }. field is the form control's
- * name, or null. A message this page does not know is shown as the server
- * wrote it, so nothing is hidden.
+ * An action's failure, for a form band or the toast: { text, field, detail }.
+ *
+ * text is always Chinese and starts with what failed (lead), e.g.
+ * 「重啟失敗：找不到這個頻道…」. field is the form control the error is about,
+ * or null. detail is the server's own words when this page cannot translate
+ * them, shown on a second, smaller line rather than run into the sentence,
+ * so nothing is hidden and the main line stays readable.
  */
-export function apiErrorText(message) {
-  const msg = String(message || '').trim();
+export function failureText(lead, err) {
+  const msg = String((err && err.message) || '').trim();
   for (const [re, field, text] of API_ERRORS) {
     const m = msg.match(re);
-    if (m) return { text: text(m), field };
+    if (m) return { text: lead ? `${lead}：${text(m)}` : text(m), field, detail: '' };
   }
-  return { text: msg ? `伺服器回應：${msg}` : '操作失敗，請再試一次。', field: null };
+  return { text: lead ? `${lead}。` : '操作失敗。', field: null, detail: msg };
+}
+
+/**
+ * Writes a failure into an element: the Chinese sentence, then the server's
+ * untranslated words, if any, on a smaller second line. textContent only.
+ */
+export function fillError(el, text, detail = '') {
+  el.textContent = text;
+  if (!detail) return;
+  const d = document.createElement('span');
+  d.className = 'error-detail';
+  d.textContent = `詳細資訊：${detail}`;
+  el.append(d);
 }

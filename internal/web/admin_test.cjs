@@ -31,7 +31,7 @@ function formsHarness({ FormData } = {}) {
   }
   function request(...args) { const d = deferred(); calls.push({ ...d, args }); return d.promise; }
   const ctx = vm.createContext({
-    document: { getElementById: node },
+    document: { getElementById: node, createElement: tag => fakeEl(tag) },
     FormData: FormData || class { entries() { return [['title', 'draft']]; } },
     api: { createChannel: request, updateChannel: request, addKeys: request }, configFor: () => ({}),
     confirmAction: async () => true,
@@ -99,7 +99,7 @@ function pollHarness() {
   ctx.clearMsg = () => {};
   ctx.renderSummary = () => {}; ctx.applyFilter = () => {};
   const loadFailed = [];
-  ctx.showLoadFailed = () => loadFailed.push(true);
+  ctx.showLoadFailed = reason => loadFailed.push(reason);
   return { ctx, timers, requests, gateway, messages, loadFailed };
 }
 
@@ -111,7 +111,8 @@ test('hung poll times out, reports outage, and resumes after retry', async () =>
   h.timers.delete(deadline[0]); deadline[1].fn(); await pending;
   assert.equal(h.requests[0].signal.aborted, true);
   assert.deepEqual(h.gateway, [false]);
-  assert.match(h.messages[0], /逾時/);
+  assert.deepEqual(h.loadFailed, ['取得頻道狀態逾時'], 'the list says why');
+  assert.equal(h.messages.length, 0, 'and the toast does not repeat it');
   const retry = [...h.timers.entries()].find(([, t]) => t.delay === 5000);
   assert.ok(retry);
   h.timers.delete(retry[0]); const recovered = retry[1].fn();
@@ -295,7 +296,7 @@ test('add-keys form posts the lines and shows the server error on the card', asy
   assert.equal(form.button.disabled, true);
   h.calls[0].reject(new Error('content key already exists: KID 00')); await first;
   assert.equal(box.hidden, false);
-  assert.equal(box.textContent, 'KID 00 已經有 key，已存在的 KID 不能更改。', 'the server error, in words');
+  assert.equal(box.textContent, '補 key 失敗：KID 00 已經有 key，已存在的 KID 不能更改。', 'the server error, in words');
   assert.equal(area.value, 'k1:v1\nk2:v2', 'a rejected request keeps the text');
   assert.equal(form.button.disabled, false);
 
@@ -615,7 +616,8 @@ test('deleting an Export asks first and cancel/delete report the server message'
   const del = h.ctx.deleteExport('e1');
   await new Promise(r => setImmediate(r)); // the request follows the awaited answer
   h.calls[0].reject(new Error('export is still running')); await del;
-  assert.deepEqual(h.messages.pop(), ['export is still running', 'err']);
+  assert.deepEqual(plain(h.messages.pop()), ['無法刪除匯出檔。', 'err', { detail: 'export is still running' }],
+    'what failed in Chinese; the untranslated server words go on their own line');
   const cancel = h.ctx.cancelExport('e1');
   assert.equal(h.calls[1].name, 'cancel');
   h.calls[1].resolve({}); await cancel;
@@ -769,28 +771,44 @@ test('API validation errors read as Chinese and name their form field', () => {
   ];
   for (const [msg, phrase, field, text] of rows) {
     assert.ok(go.includes(phrase), `the Go source no longer says "${phrase}"`);
-    assert.deepEqual(plain(ctx.apiErrorText(msg)), { text, field }, msg);
+    assert.deepEqual(plain(ctx.failureText('', { message: msg })), { text, field, detail: '' }, msg);
   }
-  assert.deepEqual(plain(ctx.apiErrorText('disk on fire')), { text: '伺服器回應：disk on fire', field: null },
-    'an unknown error is shown as the server wrote it');
-  assert.equal(ctx.apiErrorText('').text, '操作失敗，請再試一次。');
+  assert.deepEqual(plain(ctx.failureText('重啟失敗', { message: 'disk on fire' })),
+    { text: '重啟失敗。', field: null, detail: 'disk on fire' },
+    'an unknown error: what failed in Chinese, and the server words kept as detail');
+  assert.equal(ctx.failureText('重啟失敗', { message: 'channel not found' }).text, '重啟失敗：找不到這個頻道，可能已經被刪除。');
+  assert.deepEqual(plain(ctx.failureText('', {})), { text: '操作失敗。', field: null, detail: '' });
 });
 
-test('a failed create shows its error in the drawer, on the field it names', async () => {
+test('a failed create shows its error under the field it names, and names the field by the buttons', async () => {
   const h = formsHarness();
   const form = h.node('addForm');
-  const band = { textContent: '', hidden: true };
+  form.id = 'addForm';
+  const band = Object.assign(fakeEl('p'), { hidden: true });
   form.querySelector = sel => (sel === '[data-form-error]' ? band : sel.includes('submit') ? form.button : null);
-  const invalid = [];
-  form.querySelectorAll = () => invalid.map(name => ({ removeAttribute: () => invalid.splice(invalid.indexOf(name), 1) }));
+  // Whatever showFormError added, so clearFormError can be checked.
+  const notes = [], invalid = [], described = [];
+  form.querySelectorAll = sel => ({
+    '.field-error': notes.map(n => ({ remove: () => notes.splice(notes.indexOf(n), 1) })),
+    '[aria-invalid="true"]': invalid.map(n => ({ removeAttribute: () => invalid.splice(invalid.indexOf(n), 1) })),
+    '[aria-describedby]': described.map(n => ({ removeAttribute: () => described.splice(described.indexOf(n), 1) })),
+  }[sel] || []);
   let focused = null;
-  form.elements.mpd_url = { disabled: false, setAttribute: (k, v) => k === 'aria-invalid' && v === 'true' && invalid.push('mpd_url'), focus: () => { focused = 'mpd_url'; } };
+  form.elements.mpd_url = {
+    disabled: false,
+    setAttribute: (k, v) => { if (k === 'aria-invalid' && v === 'true') invalid.push('mpd_url'); if (k === 'aria-describedby') described.push(v); },
+    insertAdjacentElement: (where, el) => { assert.equal(where, 'afterend'); notes.push(el); },
+    focus: () => { focused = 'mpd_url'; },
+  };
   h.ctx.openAdd();
 
   const first = h.submit('addForm');
   h.calls[0].reject(new Error('mpd_url: mpd_url must use http or https scheme')); await first;
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].textContent, '來源 URL 必須以 http:// 或 https:// 開頭。', 'the message sits under the field');
+  assert.deepEqual(described, [notes[0].id], 'and the field is described by it');
   assert.equal(band.hidden, false);
-  assert.equal(band.textContent, '來源 URL 必須以 http:// 或 https:// 開頭。');
+  assert.equal(band.textContent, '無法新增頻道：請修正「來源 URL」。', 'the band by the buttons names the field');
   assert.deepEqual(invalid, ['mpd_url']);
   assert.equal(focused, 'mpd_url');
   assert.equal(h.node('addOverlay').classList.contains('open'), true, 'the drawer stays open');
@@ -798,8 +816,11 @@ test('a failed create shows its error in the drawer, on the field it names', asy
 
   const second = h.submit('addForm');
   assert.equal(band.hidden, true, 'a new attempt clears the old error');
-  assert.deepEqual(invalid, []);
-  h.calls[1].resolve({ id: 'x' }); await second;
+  assert.deepEqual([notes.length, invalid.length, described.length], [0, 0, 0], 'and every mark it left');
+  h.calls[1].reject(new Error('store error: disk full')); await second;
+  assert.equal(band.textContent, '無法新增頻道。', 'an error about no field goes in the band');
+  assert.equal(band.children[0].textContent, '詳細資訊：store error: disk full', 'with the server words on their own line');
+  assert.equal(notes.length, 0);
 });
 
 test('confirmations name the channel by title and warn before a window-only restore', async () => {
@@ -829,15 +850,15 @@ test('the very first failed poll replaces the loading placeholder; later ones do
   const h = pollHarness();
   const first = h.ctx.poll();
   h.requests[0].reject(new Error('HTTP 502')); await first;
-  assert.deepEqual(h.loadFailed, [true]);
-  assert.match(h.messages[0], /gateway 回應異常（HTTP 502）/);
-  assert.doesNotMatch(h.messages[0], /channel/);
+  assert.deepEqual(h.loadFailed, ['gateway 回應異常（HTTP 502）']);
+  assert.equal(h.messages.length, 0, 'before anything loaded, the list alone says it');
 
   const ok = h.ctx.poll();
   h.requests[1].resolve({}); await ok;
   const again = h.ctx.poll();
   h.requests[2].reject(new Error('HTTP 502')); await again;
-  assert.deepEqual(h.loadFailed, [true], 'once something has loaded, the list stays');
+  assert.equal(h.loadFailed.length, 1, 'once something has loaded, the list stays');
+  assert.deepEqual(h.messages, ['gateway 回應異常（HTTP 502），將持續重試…'], 'and the outage goes to the toast');
 });
 
 test('summary colours appear only above zero', () => {
@@ -920,4 +941,91 @@ test('a field error on a radio group marks its segmented box and focuses the che
   assert.deepEqual(Object.keys(h.ctx.fieldTarget(input)), ['mark', 'focus']);
   assert.equal(h.ctx.fieldTarget(input).mark, input);
   assert.equal(h.ctx.fieldTarget(undefined), null);
+});
+
+// main.js with a fake DOM for the toast, real showMsg/clearMsg and a
+// controllable poll, for what pollHarness stubs out.
+function toastHarness() {
+  const els = {};
+  const el = id => (els[id] ||= Object.assign(fakeEl(), { id, dataset: {} }));
+  el('msg').hidden = true;
+  const timers = new Map(), requests = [];
+  let next = 0;
+  const ctx = vm.createContext({
+    AbortController,
+    document: { hidden: false, getElementById: el, createElement: tag => fakeEl(tag), querySelector: () => fakeEl() },
+    forms: {}, exportsUI: { renderExports() {} },
+    api: { listExports: () => Promise.resolve(null), listChannels(signal) {
+      const d = deferred(); requests.push(d);
+      signal.addEventListener('abort', () => d.reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+      return d.promise;
+    } },
+    setTimeout(fn, delay) { timers.set(++next, { fn, delay }); return next; },
+    clearTimeout(id) { timers.delete(id); }, renderCards() {}, summarize: () => ({}),
+  });
+  vm.runInContext('var fmt = globalThis;', ctx);
+  vm.runInContext(source('format'), ctx);
+  vm.runInContext(source('main').split('// ── boot')[0], ctx);
+  ctx.renderSummary = () => {}; ctx.applyFilter = () => {}; ctx.setGateway = () => {};
+  ctx.showLoadFailed = () => {};
+  return { ctx, el, timers, requests };
+}
+
+test('the toast shows untranslated server words on their own line, and errors stay until closed', () => {
+  const h = toastHarness();
+  h.ctx.showMsg('還原直播失敗。', 'err', { detail: 'channel is not in VOD mode' });
+  assert.equal(h.el('msg').hidden, false);
+  assert.equal(h.el('msgText').textContent, '還原直播失敗。');
+  assert.equal(h.el('msgDetail').textContent, '詳細資訊：channel is not in VOD mode');
+  assert.equal(h.el('msgDetail').hidden, false);
+  assert.equal(h.timers.size, 0, 'an error has no timer: it stays until closed');
+
+  h.ctx.showMsg('已重啟', 'ok');
+  assert.equal(h.el('msgDetail').hidden, true, 'a message without detail hides the old detail line');
+  assert.deepEqual([...h.timers.values()].map(t => t.delay), [4000], 'success clears itself');
+});
+
+test('poll failures read as causes, and recovery clears only the outage notice', async () => {
+  const h = toastHarness();
+  const reason = (err, timedOut = false) => h.ctx.pollErrorText(err, timedOut);
+  assert.equal(reason(new Error('x'), true), '取得頻道狀態逾時，將持續重試…');
+  // fetch's TypeError comes from the page's own realm, so build it in the vm.
+  assert.equal(reason(vm.runInContext("new TypeError('Failed to fetch')", h.ctx)), '無法連線到 gateway（可能正在重啟或已停止），將持續重試…');
+  assert.equal(reason(Object.assign(new Error('unauthorized'), { status: 401 })), '登入已失效，正在前往登入頁…',
+    'no "retrying" when the page is leaving for the login page');
+  assert.equal(reason(new Error('HTTP 502')), 'gateway 回應異常（HTTP 502），將持續重試…');
+  assert.equal(reason(new Error('disk on fire')), '無法取得頻道狀態：disk on fire，將持續重試…');
+
+  const tick = () => new Promise(r => setImmediate(r));
+  const loaded = h.ctx.poll(); h.requests[0].resolve({}); await loaded;
+  const down = h.ctx.poll(); h.requests[1].reject(new Error('HTTP 502')); await down;
+  assert.equal(h.el('msgText').textContent, 'gateway 回應異常（HTTP 502），將持續重試…');
+  const back = h.ctx.poll(); h.requests[2].resolve({}); await back; await tick();
+  assert.equal(h.el('msg').hidden, true, 'recovery clears the outage notice');
+
+  const down2 = h.ctx.poll(); h.requests[3].reject(new Error('HTTP 502')); await down2;
+  h.ctx.showMsg('重啟失敗。', 'err', { detail: 'boom' }); // the operator acts meanwhile
+  const back2 = h.ctx.poll(); h.requests[4].resolve({}); await back2;
+  assert.equal(h.el('msg').hidden, false, 'an unrelated error the operator has not read stays');
+  assert.equal(h.el('msgText').textContent, '重啟失敗。');
+});
+
+test('a field error on a radio group goes after its segmented box', async () => {
+  const h = formsHarness();
+  const form = h.node('editForm');
+  form.id = 'editForm';
+  const band = Object.assign(fakeEl('p'), { hidden: true });
+  form.querySelector = sel => (sel === '[data-form-error]' ? band : sel.includes('submit') ? form.button : null);
+  form.querySelectorAll = () => [];
+  const placed = [];
+  const box = { setAttribute() {}, insertAdjacentElement: (where, el) => placed.push([where, el]) };
+  const described = [];
+  const radio = checked => ({ checked, disabled: false, closest: () => box, focus() {}, setAttribute: (k, v) => k === 'aria-describedby' && described.push(v) });
+  form.elements.source_type = [radio(true), radio(false)];
+  h.ctx.showFormError(form, new Error('invalid channel configuration: key_mode and content_keys are fixed when'), '無法儲存');
+  assert.equal(placed.length, 1);
+  assert.equal(placed[0][0], 'afterend', 'under the whole group, not inside it');
+  assert.match(placed[0][1].textContent, /^入庫時解密的頻道不能改來源類型/);
+  assert.deepEqual(described, ['editForm-source_type-error'], 'the checked option is described by it');
+  assert.equal(band.textContent, '無法儲存：請修正「來源類型」。');
 });

@@ -225,24 +225,44 @@ let editSession = 0;
 let adding = false;
 let saving = false;
 
+/** Field names as the form labels them, for the band beside the buttons. */
+const FIELD_LABELS = {
+  mpd_url: '來源 URL',
+  source_type: '來源類型',
+  key_mode: '加密內容處理',
+  content_keys: 'Content keys',
+};
+
 /**
- * Shows a failed submit inside the form that caused it, in the band above its
- * footer, rather than in the toast behind the overlay. When the error names a
- * field, that field is marked invalid and takes focus, which also scrolls it
- * into view.
+ * Shows a failed submit inside the form that caused it, rather than in the
+ * toast behind the overlay. lead names the action (「無法儲存」).
+ *
+ * An error about one field is written under that field, which is marked
+ * invalid and takes focus (scrolling it into view); the band above the footer
+ * then only names the field, for an operator looking at the buttons. Any
+ * other error goes in the band in full.
  */
-function showFormError(form, err) {
-  const { text, field } = fmt.apiErrorText(err && err.message);
+function showFormError(form, err, lead) {
+  const failure = fmt.failureText(lead, err);
   const box = form.querySelector('[data-form-error]');
-  if (!box) { showMsg(text, 'err'); return; }
+  if (!box) { showMsg(failure.text, 'err', { detail: failure.detail }); return; }
   clearFormError(form);
-  box.textContent = text;
-  box.hidden = false;
-  const target = fieldTarget(field && form.elements[field]);
+  const target = fieldTarget(failure.field && form.elements[failure.field]);
   if (target) {
+    const note = document.createElement('p');
+    note.className = 'field-error';
+    note.id = `${form.id}-${failure.field}-error`;
+    note.textContent = fmt.failureText('', err).text;
+    target.mark.insertAdjacentElement('afterend', note);
     target.mark.setAttribute('aria-invalid', 'true');
+    target.focus.setAttribute('aria-describedby', note.id);
+    fmt.fillError(box, `${lead}：請修正「${FIELD_LABELS[failure.field] || failure.field}」。`);
+    box.hidden = false;
     target.focus.focus();
+    return;
   }
+  fmt.fillError(box, failure.text, failure.detail);
+  box.hidden = false;
 }
 
 /**
@@ -262,7 +282,9 @@ function fieldTarget(el) {
 function clearFormError(form) {
   const box = form.querySelector('[data-form-error]');
   if (box) { box.hidden = true; box.textContent = ''; }
+  form.querySelectorAll('.field-error').forEach(el => el.remove());
   form.querySelectorAll('[aria-invalid="true"]').forEach(el => el.removeAttribute('aria-invalid'));
+  form.querySelectorAll('[aria-describedby]').forEach(el => el.removeAttribute('aria-describedby'));
 }
 
 function setSubmitting(form, pending) {
@@ -319,8 +341,8 @@ function initAddForm() {
       }
       onChanged();
     } catch (err) {
-      if (session === addSession) showFormError(form, err);
-      else showMsg(fmt.apiErrorText(err.message).text, 'err');
+      if (session === addSession) showFormError(form, err, '無法新增頻道');
+      else toastFailure('無法新增頻道', err);
     } finally {
       adding = false;
       setSubmitting(form, false);
@@ -452,8 +474,8 @@ function initEditModal() {
       if (session === editSession) closeEdit();
       onChanged();
     } catch (err) {
-      if (session === editSession) showFormError(form, err);
-      else showMsg(fmt.apiErrorText(err.message).text, 'err');
+      if (session === editSession) showFormError(form, err, '無法儲存');
+      else toastFailure('無法儲存', err);
     } finally {
       saving = false;
       setSubmitting(form, false);
@@ -509,12 +531,18 @@ function initDeleteModal() {
     } catch (err) {
       // A failed purge still deleted the channel, so the list must refresh
       // either way. The dialog stays open with the reason in it.
-      showFormError(document.getElementById('deleteForm'), err);
+      showFormError(document.getElementById('deleteForm'), err, '無法刪除頻道');
     } finally {
       deleting = false;
       onChanged();
     }
   });
+}
+
+/** An action's failure in the toast, with any untranslated server words below. */
+function toastFailure(lead, err) {
+  const failure = fmt.failureText(lead, err);
+  showMsg(failure.text, 'err', { detail: failure.detail });
 }
 
 /** A channel as the operator knows it: its title, or its ID when it has none. */
@@ -535,7 +563,7 @@ export async function restartChannel(id) {
     showMsg('已重啟', 'ok');
     onChanged();
   } catch (err) {
-    showMsg(`重啟失敗：${fmt.apiErrorText(err.message).text}`, 'err');
+    toastFailure('重啟失敗', err);
   }
 }
 
@@ -551,7 +579,7 @@ export async function transitionToVOD(id) {
     showMsg('已開始轉成 VOD', 'ok');
     onChanged();
   } catch (err) {
-    showMsg(`轉成 VOD 失敗：${fmt.apiErrorText(err.message).text}`, 'err');
+    toastFailure('轉成 VOD 失敗', err);
   }
 }
 
@@ -575,7 +603,7 @@ export async function restoreToLive(id) {
     showMsg('已還原成直播', 'ok');
     onChanged();
   } catch (err) {
-    showMsg(`還原失敗：${fmt.apiErrorText(err.message).text}`, 'err');
+    toastFailure('還原直播失敗', err);
   }
 }
 
@@ -589,7 +617,7 @@ async function submitKeys(form) {
   const id = card.dataset.channelId;
   const box = form.querySelector('[data-f="keysError"]');
   const keys = parseKeyLines(form.elements['content_keys'].value);
-  const fail = text => { box.textContent = text; box.hidden = false; };
+  const fail = (text, detail) => { fmt.fillError(box, text, detail); box.hidden = false; };
   if (!keys.length) { fail('請輸入至少一組 kid:key'); return; }
 
   box.hidden = true;
@@ -601,7 +629,8 @@ async function submitKeys(form) {
     showMsg(`已新增 ${((d && d.added_kids) || keys).length} 把 key`, 'ok');
     onChanged();
   } catch (err) {
-    fail(fmt.apiErrorText(err.message).text);
+    const failure = fmt.failureText('補 key 失敗', err);
+    fail(failure.text, failure.detail);
   } finally {
     delete form.dataset.busy;
     setSubmitting(form, false);
