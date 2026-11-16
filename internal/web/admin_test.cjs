@@ -31,10 +31,13 @@ function formsHarness({ FormData } = {}) {
   }
   function request(...args) { const d = deferred(); calls.push({ ...d, args }); return d.promise; }
   const ctx = vm.createContext({
-    document: { getElementById: node },
+    document: { getElementById: node, createElement: tag => fakeEl(tag) },
     FormData: FormData || class { entries() { return [['title', 'draft']]; } },
     api: { createChannel: request, updateChannel: request, addKeys: request }, configFor: () => ({}),
+    confirmAction: async () => true,
   });
+  vm.runInContext('var fmt = globalThis;', ctx);
+  vm.runInContext(source('format'), ctx);
   vm.runInContext(source('forms'), ctx);
   // Template mounting is unrelated to request ownership; keep real form handlers.
   vm.runInContext('mountFields = () => {}; bindVisibility = () => {};', ctx);
@@ -95,7 +98,9 @@ function pollHarness() {
   ctx.showMsg = text => messages.push(text);
   ctx.clearMsg = () => {};
   ctx.renderSummary = () => {}; ctx.applyFilter = () => {};
-  return { ctx, timers, requests, gateway, messages };
+  const loadFailed = [];
+  ctx.showLoadFailed = reason => loadFailed.push(reason);
+  return { ctx, timers, requests, gateway, messages, loadFailed };
 }
 
 test('hung poll times out, reports outage, and resumes after retry', async () => {
@@ -106,7 +111,8 @@ test('hung poll times out, reports outage, and resumes after retry', async () =>
   h.timers.delete(deadline[0]); deadline[1].fn(); await pending;
   assert.equal(h.requests[0].signal.aborted, true);
   assert.deepEqual(h.gateway, [false]);
-  assert.match(h.messages[0], /逾時/);
+  assert.deepEqual(h.loadFailed, ['取得頻道狀態逾時'], 'the list says why');
+  assert.equal(h.messages.length, 0, 'and the toast does not repeat it');
   const retry = [...h.timers.entries()].find(([, t]) => t.delay === 5000);
   assert.ok(retry);
   h.timers.delete(retry[0]); const recovered = retry[1].fn();
@@ -126,10 +132,58 @@ test('superseding a poll is silent and clears its deadline', async () => {
   assert.deepEqual([...h.timers.values()].map(t => t.delay), [2000]);
 });
 
+test('the delete dialog starts on its safe choice and hands focus back on close', () => {
+  const h = formsHarness();
+  const focused = [];
+  const cancel = { focus: () => focused.push('cancel') };
+  const trigger = { isConnected: true, focus: () => focused.push('trigger') };
+  h.node('deleteOverlay').querySelector = sel => (sel === '[data-autofocus]' ? cancel : null);
+  h.ctx.document.activeElement = trigger;
+  h.ctx.deleteChannel('c');
+  assert.deepEqual(focused, ['cancel']);
+  h.ctx.closeDelete();
+  assert.deepEqual(focused, ['cancel', 'trigger']);
+
+  // A trigger that left the page (its card was deleted) is not focused.
+  trigger.isConnected = false;
+  h.ctx.deleteChannel('c');
+  h.ctx.closeDelete();
+  assert.deepEqual(focused, ['cancel', 'trigger', 'cancel']);
+});
+
+test('the 需要處理 tile toggles the 異常 filter and stays in step with the pills', () => {
+  const pills = ['all', 'live', 'degraded'].map(f => Object.assign(fakeEl('button'), { dataset: { filter: f } }));
+  const chips = Object.assign(fakeEl(), { querySelectorAll: () => pills });
+  const tile = fakeEl('button'), search = fakeEl('input');
+  const nodes = { filters: chips, degradedTile: tile, search };
+  const ctx = vm.createContext({ document: { hidden: false, getElementById: id => nodes[id] }, forms: {}, exportsUI: {} });
+  vm.runInContext(source('main').split('// ── boot')[0], ctx);
+  let applied = 0;
+  ctx.applyFilter = () => { applied++; };
+  ctx.initFilters();
+  const on = () => pills.filter(p => p.classList.contains('on')).map(p => p.dataset.filter);
+  const active = () => vm.runInContext('activeFilter', ctx);
+
+  tile.listeners.click();
+  assert.equal(active(), 'degraded');
+  assert.deepEqual(on(), ['degraded']);
+  assert.equal(tile.attrs['aria-pressed'], 'true');
+  tile.listeners.click();
+  assert.equal(active(), 'all', 'a second click goes back to all channels');
+  assert.deepEqual(on(), ['all']);
+  assert.equal(tile.attrs['aria-pressed'], 'false');
+  tile.listeners.click();
+  chips.listeners.click({ target: { closest: () => pills[1] } });
+  assert.equal(active(), 'live');
+  assert.equal(tile.attrs['aria-pressed'], 'false', 'choosing another pill releases the tile');
+  assert.equal(applied, 4);
+});
+
 test('field visibility follows source type and key mode', () => {
   const h = formsHarness();
   const show = (type, mode) => {
-    h.node('addSourceType').value = type; h.node('addKeyMode').value = mode;
+    // Radio groups, read through the form as RadioNodeList values.
+    h.node('addForm').elements.source_type.value = type; h.node('addForm').elements.key_mode.value = mode;
     h.ctx.applyVisibility('add');
     return {
       keys: !h.node('addKeysField').hidden, drm: !h.node('addDrmSection').hidden,
@@ -242,7 +296,7 @@ test('add-keys form posts the lines and shows the server error on the card', asy
   assert.equal(form.button.disabled, true);
   h.calls[0].reject(new Error('content key already exists: KID 00')); await first;
   assert.equal(box.hidden, false);
-  assert.match(box.textContent, /already exists/);
+  assert.equal(box.textContent, '補 key 失敗：KID 00 已經有 key，已存在的 KID 不能更改。', 'the server error, in words');
   assert.equal(area.value, 'k1:v1\nk2:v2', 'a rejected request keeps the text');
   assert.equal(form.button.disabled, false);
 
@@ -350,7 +404,7 @@ function exportsHarness() {
       cancelExport: request('cancel'), deleteExport: request('delete'),
       exportFileURL: id => `/admin/api/exports/${id}/file`,
     },
-    configFor: id => ({ title: `<b>${id}</b>` }), confirm: () => true,
+    configFor: id => ({ title: `<b>${id}</b>` }), confirmAction: async () => true,
   });
   vm.runInContext('var fmt = globalThis;', ctx);
   vm.runInContext(source('format'), ctx);
@@ -474,16 +528,30 @@ test('holes offer 仍要匯出 only when overridable, and the box stays once tic
   assert.equal(ok.node('exportAllowHolesRow').hidden, true);
 });
 
-test('a refused start shows the server message and asks again', async () => {
+test('a refused start says why in the drawer, and the re-check that follows keeps it', async () => {
+  const tick = () => new Promise(r => setImmediate(r));
   const h = exportsHarness();
   h.ctx.openExport('ch');
-  h.calls[0].resolve(answer()); await new Promise(r => setImmediate(r));
+  h.calls[0].resolve(answer()); await tick();
   h.submit();
-  h.calls[1].reject(new Error('not enough disk space')); await new Promise(r => setImmediate(r));
-  assert.equal(h.node('exportError').textContent, 'not enough disk space');
+  h.calls[1].reject(Object.assign(new Error('export refused: not enough free space'), { status: 507 })); await tick();
+  const band = h.node('exportError');
+  assert.equal(band.textContent, '磁碟空間不足，無法開始匯出。');
+  assert.equal(band.hidden, false);
   assert.equal(h.node('exportOverlay').classList.contains('open'), true);
   assert.equal(h.calls[2].name, 'preflight');
   assert.equal(h.node('exportSubmit').disabled, true);
+  assert.equal(h.messages.length, 0, 'nothing goes to the toast behind the drawer');
+
+  // The re-check succeeds. It used to clear every error, so the refusal
+  // vanished before anyone read it.
+  h.calls[2].resolve(answer()); await tick();
+  assert.equal(band.hidden, false, 'the re-check does not wipe the refusal');
+  assert.equal(band.textContent, '磁碟空間不足，無法開始匯出。');
+
+  // The next attempt starts clean.
+  h.submit();
+  assert.equal(band.hidden, true);
 });
 
 function exportCard(id) {
@@ -538,15 +606,18 @@ test('Export lists: per-card rows, orphan list, buttons by state, all text', () 
 test('deleting an Export asks first and cancel/delete report the server message', async () => {
   const h = exportsHarness();
   h.ctx.renderExports(plain([job('e1', 'completed')]), { ch: {} });
-  let asked = '';
-  h.ctx.confirm = text => { asked = text; return false; };
+  let asked = null;
+  h.ctx.confirmAction = async o => { asked = o; return false; };
   await h.ctx.deleteExport('e1');
-  assert.match(asked, /<img src=x e1>\.mp4/);
+  assert.match(asked.body.join(''), /<img src=x e1>\.mp4/);
+  assert.equal(asked.destructive, true, 'deleting a file is shown as destructive');
   assert.equal(h.calls.length, 0, 'declining sends nothing');
-  h.ctx.confirm = () => true;
+  h.ctx.confirmAction = async () => true;
   const del = h.ctx.deleteExport('e1');
+  await new Promise(r => setImmediate(r)); // the request follows the awaited answer
   h.calls[0].reject(new Error('export is still running')); await del;
-  assert.deepEqual(h.messages.pop(), ['export is still running', 'err']);
+  assert.deepEqual(plain(h.messages.pop()), ['無法刪除匯出檔。', 'err', { detail: 'export is still running' }],
+    'what failed in Chinese; the untranslated server words go on their own line');
   const cancel = h.ctx.cancelExport('e1');
   assert.equal(h.calls[1].name, 'cancel');
   h.calls[1].resolve({}); await cancel;
@@ -563,9 +634,10 @@ test('the card shows Export only for a running VOD channel, and its progress as 
     ctx.renderCard({ root: fakeEl(), refs, trackRows: new Map() }, 'c', { title: 'T' }, status);
     return refs;
   };
-  assert.equal(render({ running: true, mode: 'vod' }).exportBtn.hidden, false);
-  assert.equal(render({ running: true, mode: 'live' }).exportBtn.hidden, true);
-  assert.equal(render({ running: false, mode: 'vod' }).exportBtn.hidden, true);
+  const exports = refs => !refs.primaryBtn.hidden && refs.primaryBtn.attrs['data-action'] === 'export';
+  assert.equal(exports(render({ running: true, mode: 'vod' })), true);
+  assert.equal(exports(render({ running: true, mode: 'live' })), false);
+  assert.equal(exports(render({ running: false, mode: 'vod' })), false);
   assert.equal(render({ running: true, mode: 'vod' }).exportBox.hidden, true);
 
   const running = render({ running: true, mode: 'vod', export: { state: 'running', progress: { done_bytes: 25, total_bytes: 100 } } });
@@ -579,6 +651,73 @@ test('the card shows Export only for a running VOD channel, and its progress as 
   const failed = render({ running: true, mode: 'vod', export: { state: 'failed', error: { code: 'x', detail: '<img src=x>' } } });
   assert.equal(failed.exportLine.textContent, '匯出失敗：未知錯誤（x）：<img src=x>');
   assert.equal(render({ running: true, mode: 'vod', export: { state: 'completed', size_bytes: 2048 } }).exportLine.textContent, '匯出完成 · 2.0 KiB');
+});
+
+function cardHarness() {
+  const ctx = vm.createContext({ playerURL: () => '' });
+  vm.runInContext('var fmt = globalThis;', ctx);
+  vm.runInContext(source('format'), ctx);
+  vm.runInContext(source('cards'), ctx);
+  const el = () => {
+    const e = Object.assign(fakeEl(), { dataset: {} });
+    e.removeAttribute = k => { delete e.attrs[k]; };
+    return e;
+  };
+  const mk = () => new Proxy({}, { get: (t, k) => t[k] ||= el() });
+  return status => {
+    const refs = mk();
+    ctx.renderCard({ root: fakeEl(), refs, trackRows: new Map() }, 'c', { title: 'T' }, status);
+    return refs;
+  };
+}
+
+test('each state shows at most one headline action and keeps every other action in the menu', () => {
+  const render = cardHarness();
+  const progress = { segments_stored: 1 };
+  const cases = [
+    // status, headline as "action label" or null, menu items shown
+    [{ running: false, mode: 'live' }, 'restart 啟動', []],
+    [{ running: true, mode: 'live', progress }, null, ['restart', 'vod']],
+    [{ running: true, mode: 'live', progress: { ...progress, source_error: { stage: 's', message: 'm' } } }, 'restart 重啟', ['vod']],
+    [{ running: true, mode: 'static_ingesting', progress }, null, ['restart']],
+    [{ running: true, mode: 'transitioning', progress }, null, ['restart']],
+    [{ running: true, mode: 'vod', progress }, 'export 匯出', ['restart', 'restore']],
+    [{ running: true, mode: 'vod', progress: { ...progress, source_error: { stage: 's', message: 'm' } } }, 'restart 重啟', ['restore', 'export']],
+    [{ running: true, mode: 'vod_failed', progress }, 'vod 重試 VOD', ['restart']],
+  ];
+  for (const [status, headline, menu] of cases) {
+    const refs = render(status);
+    const got = refs.primaryBtn.hidden ? null : `${refs.primaryBtn.attrs['data-action']} ${refs.primaryBtn.textContent}`;
+    const name = `${status.running ? status.mode : 'stopped'}${status.progress?.source_error ? ' degraded' : ''}`;
+    assert.equal(got, headline, name);
+    const shown = [['restart', refs.menuRestart], ['vod', refs.menuVod], ['restore', refs.menuRestore], ['export', refs.menuExport]]
+      .filter(([, el]) => !el.hidden).map(([k]) => k);
+    assert.deepEqual(shown, menu, name);
+    assert.equal(refs.menuSep.hidden, menu.length === 0, `${name}: separator`);
+  }
+});
+
+test('a live card leads with its rate; an ingest without a total keeps the cumulative count', () => {
+  const render = cardHarness();
+  const p = { segments_stored: 48213, bytes_stored: 2048, segments_per_sec: 2, bytes_per_sec: 0 };
+
+  const live = render({ running: true, mode: 'live', progress: p });
+  assert.equal(live.liveStats.hidden, false);
+  assert.equal(live.progPrimary.hidden, true);
+  assert.equal(`${live.statRate.textContent} ${live.statRateU.textContent}`, '2.0 段/秒');
+  assert.equal(live.statBw.textContent, '—', 'an idle rate is a dash');
+  assert.equal(live.statSegs.textContent, '48,213');
+  assert.equal(`${live.statBytes.textContent} ${live.statBytesU.textContent}`, '2.0 KiB');
+  assert.equal(live.metaRate.textContent, '', 'the rate is not repeated below');
+
+  const ingest = render({ running: true, mode: 'static_ingesting', progress: p });
+  assert.equal(ingest.liveStats.hidden, true);
+  assert.equal(ingest.progPrimary.hidden, false);
+  assert.equal(ingest.progMain.textContent, '已處理 48,213');
+
+  const stopped = render({ running: false, mode: 'live' });
+  assert.equal(stopped.liveStats.hidden, true);
+  assert.equal(stopped.progPrimary.hidden, false);
 });
 
 test('every failure code the Go side defines reads as text, not as the raw code', () => {
@@ -596,4 +735,297 @@ test('every failure code the Go side defines reads as text, not as the raw code'
   }
   assert.equal(ctx.exportErrorText({ code: 'unsupported_codec', detail: 'hev1' }), '不支援的編碼：hev1');
   assert.equal(ctx.exportErrorText({ code: 'brand_new' }), '未知錯誤（brand_new）');
+});
+
+test('API validation errors read as Chinese and name their form field', () => {
+  const ctx = vm.createContext({});
+  vm.runInContext(source('format'), ctx);
+  const go = ['channel/validate.go', 'channel/content_keys.go', 'channel/config_update.go', 'channel/export.go', 'cenc/key.go']
+    .map(f => fs.readFileSync(`${__dirname}/../${f}`, 'utf8')).join('\n');
+  // Each row: a message exactly as the server words it, the phrase in the Go
+  // source it comes from (so a reworded server string fails here first), and
+  // the field and text the page shows.
+  const rows = [
+    ['mpd_url: mpd_url must use http or https scheme', 'must use http or https scheme', 'mpd_url', '來源 URL 必須以 http:// 或 https:// 開頭。'],
+    ['mpd_url: mpd_url must include a host', 'must include a host', 'mpd_url', '來源 URL 缺少主機名稱。'],
+    ['mpd_url: invalid URL: parse "::": missing protocol scheme', 'invalid URL', 'mpd_url', '來源 URL 的格式不正確。'],
+    ['source_type must be "dash" or "hls"', 'source_type must be', 'source_type', '來源類型只能是 DASH 或 HLS。'],
+    ['key_mode must be "passthrough" or "decrypt"', 'key_mode must be', 'key_mode', '加密內容處理的選項不正確。'],
+    ['key_mode cannot be changed after the channel is created; delete it', 'key_mode cannot be changed', 'key_mode', '加密內容處理在頻道建立後就不能更改。'],
+    ['content_keys are only allowed for a dash source with key_mode decrypt', 'content_keys are only allowed', 'content_keys', '只有 DASH 來源選擇「入庫時解密」時，才能填 content key。'],
+    ['content_keys: a dash source with key_mode decrypt needs at least one key', 'needs at least one key', 'content_keys', '入庫時解密至少需要一組 content key。'],
+    ['content_keys[2]: duplicate KID 0123', 'duplicate KID', 'content_keys', '第 3 組 key 的 KID 和前面重複。'],
+    ['content_keys[0]: content key must be kid:key', 'content key must be kid:key', 'content_keys', '第 1 組 key 格式不正確：每行一組 kid:key，各 32 位十六進位。'],
+    // The add-keys endpoint wraps the same per-key errors (content_keys.go).
+    ['invalid content keys: content_keys[1]: duplicate KID 0123', 'invalid content keys', 'content_keys', '第 2 組 key 的 KID 和前面重複。'],
+    ['invalid content keys: content_keys[0]: content key kid: want 32 hex digits, got 4 characters', 'want 32 hex digits', 'content_keys', '第 1 組 key 格式不正確：每行一組 kid:key，各 32 位十六進位。'],
+    // An edit that would strand a decrypt channel's keys (config_update.go).
+    ['invalid channel configuration: key_mode and content_keys are fixed when the channel is created, so to change the source type of a channel in decrypt mode, delete the channel and create it again (content_keys are only allowed for a dash source with key_mode decrypt)',
+      'key_mode and content_keys are fixed', 'source_type', '入庫時解密的頻道不能改來源類型：加密設定和 key 在建立時就固定了。要換來源類型，請刪除頻道後重新建立。'],
+    ['invalid content keys: no keys given', 'no keys given', 'content_keys', '請輸入至少一組 kid:key。'],
+    ['content key already exists: KID 00ff', 'content key already exists', 'content_keys', 'KID 00ff 已經有 key，已存在的 KID 不能更改。'],
+    ['channel already exists', 'channel already exists', null, '已經有相同 ID 的頻道。'],
+    // An edit that needs a restart is refused while an Export runs (export.go).
+    ['an export is queued or running for this channel', 'an export is queued or running', null, '這個頻道有匯出正在排隊或進行中；需要重啟的修改要等匯出結束才能儲存。'],
+    ['channel not found', 'channel not found', null, '找不到這個頻道，可能已經被刪除。'],
+  ];
+  for (const [msg, phrase, field, text] of rows) {
+    assert.ok(go.includes(phrase), `the Go source no longer says "${phrase}"`);
+    assert.deepEqual(plain(ctx.failureText('', { message: msg })), { text, field, detail: '' }, msg);
+  }
+  assert.deepEqual(plain(ctx.failureText('重啟失敗', { message: 'disk on fire' })),
+    { text: '重啟失敗。', field: null, detail: 'disk on fire' },
+    'an unknown error: what failed in Chinese, and the server words kept as detail');
+  assert.equal(ctx.failureText('重啟失敗', { message: 'channel not found' }).text, '重啟失敗：找不到這個頻道，可能已經被刪除。');
+  assert.deepEqual(plain(ctx.failureText('', {})), { text: '操作失敗。', field: null, detail: '' });
+});
+
+test('a failed create shows its error under the field it names, and names the field by the buttons', async () => {
+  const h = formsHarness();
+  const form = h.node('addForm');
+  form.id = 'addForm';
+  const band = Object.assign(fakeEl('p'), { hidden: true });
+  form.querySelector = sel => (sel === '[data-form-error]' ? band : sel.includes('submit') ? form.button : null);
+  // Whatever showFormError added, so clearFormError can be checked.
+  const notes = [], invalid = [], described = [];
+  form.querySelectorAll = sel => ({
+    '.field-error': notes.map(n => ({ remove: () => notes.splice(notes.indexOf(n), 1) })),
+    '[aria-invalid="true"]': invalid.map(n => ({ removeAttribute: () => invalid.splice(invalid.indexOf(n), 1) })),
+    '[aria-describedby]': described.map(n => ({ removeAttribute: () => described.splice(described.indexOf(n), 1) })),
+  }[sel] || []);
+  let focused = null;
+  form.elements.mpd_url = {
+    disabled: false,
+    setAttribute: (k, v) => { if (k === 'aria-invalid' && v === 'true') invalid.push('mpd_url'); if (k === 'aria-describedby') described.push(v); },
+    insertAdjacentElement: (where, el) => { assert.equal(where, 'afterend'); notes.push(el); },
+    focus: () => { focused = 'mpd_url'; },
+  };
+  h.ctx.openAdd();
+
+  const first = h.submit('addForm');
+  h.calls[0].reject(new Error('mpd_url: mpd_url must use http or https scheme')); await first;
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].textContent, '來源 URL 必須以 http:// 或 https:// 開頭。', 'the message sits under the field');
+  assert.deepEqual(described, [notes[0].id], 'and the field is described by it');
+  assert.equal(band.hidden, false);
+  assert.equal(band.textContent, '無法新增頻道：請修正「來源 URL」。', 'the band by the buttons names the field');
+  assert.deepEqual(invalid, ['mpd_url']);
+  assert.equal(focused, 'mpd_url');
+  assert.equal(h.node('addOverlay').classList.contains('open'), true, 'the drawer stays open');
+  assert.equal(h.messages.length, 0, 'nothing goes to the toast behind the overlay');
+
+  const second = h.submit('addForm');
+  assert.equal(band.hidden, true, 'a new attempt clears the old error');
+  assert.deepEqual([notes.length, invalid.length, described.length], [0, 0, 0], 'and every mark it left');
+  h.calls[1].reject(new Error('store error: disk full')); await second;
+  assert.equal(band.textContent, '無法新增頻道。', 'an error about no field goes in the band');
+  assert.equal(band.children[0].textContent, '詳細資訊：store error: disk full', 'with the server words on their own line');
+  assert.equal(notes.length, 0);
+});
+
+test('confirmations name the channel by title and warn before a window-only restore', async () => {
+  const h = formsHarness();
+  const asked = [];
+  h.ctx.confirmAction = async o => { asked.push(o); return false; };
+  h.ctx.configFor = () => ({ title: '體育台', keep_all_segments: false });
+  let called = 0;
+  h.ctx.api.restartChannel = async () => { called++; };
+  h.ctx.api.restoreToLive = h.ctx.api.restartChannel;
+  h.ctx.api.transitionToVOD = h.ctx.api.restartChannel;
+  await h.ctx.restartChannel('ch1');
+  await h.ctx.restoreToLive('ch1');
+  await h.ctx.transitionToVOD('ch1');
+  assert.equal(called, 0, 'a declined confirmation sends nothing');
+  asked.splice(2);
+  assert.equal(asked[0].title, '重啟「體育台」？');
+  assert.equal(asked[0].confirmLabel, '重啟');
+  assert.match(asked[1].warning, /保留所有片段/);
+  h.ctx.configFor = () => ({ title: '', keep_all_segments: true });
+  await h.ctx.restoreToLive('ch1');
+  assert.equal(asked[2].title, '把「ch1」還原成直播？', 'no title: the ID');
+  assert.equal(asked[2].warning, '', 'a keep-all channel keeps its history');
+});
+
+test('the very first failed poll replaces the loading placeholder; later ones do not', async () => {
+  const h = pollHarness();
+  const first = h.ctx.poll();
+  h.requests[0].reject(new Error('HTTP 502')); await first;
+  assert.deepEqual(h.loadFailed, ['gateway 回應異常（HTTP 502）']);
+  assert.equal(h.messages.length, 0, 'before anything loaded, the list alone says it');
+
+  const ok = h.ctx.poll();
+  h.requests[1].resolve({}); await ok;
+  const again = h.ctx.poll();
+  h.requests[2].reject(new Error('HTTP 502')); await again;
+  assert.equal(h.loadFailed.length, 1, 'once something has loaded, the list stays');
+  assert.deepEqual(h.messages, ['gateway 回應異常（HTTP 502），將持續重試…'], 'and the outage goes to the toast');
+});
+
+test('summary colours appear only above zero', () => {
+  const els = new Map();
+  const el = sel => { if (!els.has(sel)) els.set(sel, Object.assign(fakeEl(), { dataset: {} })); return els.get(sel); };
+  const ctx = vm.createContext({ document: { querySelector: el, getElementById: () => ({}) }, forms: {}, exportsUI: {} });
+  vm.runInContext('var fmt = globalThis;', ctx);
+  vm.runInContext(source('format'), ctx);
+  vm.runInContext(source('main').split('// ── boot')[0], ctx);
+  const sum = (running, degraded) => ctx.renderSummary({
+    total: 2, running, degraded, degradedNames: [], bytesPerSec: 0, segments: 0, bytes: 0,
+    live: 0, ingesting: 0, vod: 0, stopped: 0,
+  });
+  const has = (sel, c) => el(sel).classList.contains(c);
+  sum(0, 0);
+  assert.equal(has('[data-sum="running"]', 'ok'), false);
+  assert.equal(has('[data-sum="degraded"]', 'err'), false);
+  assert.equal(has('[data-filter="degraded"]', 'none'), true);
+  sum(2, 1);
+  assert.equal(has('[data-sum="running"]', 'ok'), true);
+  assert.equal(has('[data-sum="degraded"]', 'err'), true);
+  assert.equal(has('[data-filter="degraded"]', 'none'), false);
+});
+
+test('the confirm dialog resolves on its buttons, Escape and the overlay, and hands focus back', async () => {
+  const els = {};
+  const el = id => (els[id] ||= Object.assign(fakeEl(), { dataset: {}, id }));
+  const cancel = Object.assign(fakeEl('button'), { focused: 0, focus() { this.focused++; } });
+  el('confirmOverlay').querySelector = sel => (sel === '[data-autofocus]' ? cancel : null);
+  const docListeners = {};
+  const trigger = { isConnected: true, focused: 0, focus() { this.focused++; } };
+  const ctx = vm.createContext({
+    document: {
+      getElementById: el, createElement: fakeEl, activeElement: trigger,
+      addEventListener(type, fn) { docListeners[type] = fn; },
+    },
+  });
+  vm.runInContext(source('dialog'), ctx);
+  ctx.initDialog();
+  const click = target => el('confirmOverlay').listeners.click({ target });
+  const button = kind => ({ closest: sel => (sel === '[data-confirm]' ? { dataset: { confirm: kind } } : null) });
+  const ask = () => ctx.confirmAction({ title: 'T', body: ['a', 'b'], warning: 'w', confirmLabel: '重啟', destructive: true });
+
+  let answer = ask();
+  assert.equal(el('confirmOverlay').classList.contains('open'), true);
+  assert.equal(cancel.focused, 1, 'the safe choice takes focus');
+  assert.equal(el('confirmOk').textContent, '重啟');
+  assert.equal(el('confirmOk').classList.contains('btn-destructive'), true);
+  assert.deepEqual(el('confirmBody').children.map(p => p.textContent), ['a', 'b', 'w']);
+  click(button('ok'));
+  assert.equal(await answer, true);
+  assert.equal(el('confirmOverlay').classList.contains('open'), false);
+  assert.equal(trigger.focused, 1, 'focus goes back to what opened it');
+
+  answer = ask();
+  let stopped = false;
+  docListeners.keydown({ key: 'Escape', stopPropagation: () => { stopped = true; } });
+  assert.equal(await answer, false);
+  assert.equal(stopped, true, 'Escape is not also handled by the drawers');
+
+  answer = ask();
+  click(el('confirmOverlay'));
+  assert.equal(await answer, false, 'a click on the backdrop cancels');
+
+  answer = ask();
+  click(button('cancel'));
+  assert.equal(await answer, false);
+});
+
+test('a field error on a radio group marks its segmented box and focuses the checked option', () => {
+  const h = formsHarness();
+  const box = { setAttribute() {} };
+  const radio = (checked, disabled = false) => ({ checked, disabled, closest: sel => (sel === '.segmented' ? box : null), focus() {} });
+  const dash = radio(false), hls = radio(true);
+  const t = h.ctx.fieldTarget([dash, hls]);
+  assert.equal(t.mark, box, 'the outline goes on the whole group');
+  assert.equal(t.focus, hls, 'focus lands on the checked option');
+  assert.equal(h.ctx.fieldTarget([radio(true, true), radio(false, true)]), null, 'a disabled group (key mode in edit) is left alone');
+  const input = { disabled: false, setAttribute() {}, focus() {} };
+  assert.deepEqual(Object.keys(h.ctx.fieldTarget(input)), ['mark', 'focus']);
+  assert.equal(h.ctx.fieldTarget(input).mark, input);
+  assert.equal(h.ctx.fieldTarget(undefined), null);
+});
+
+// main.js with a fake DOM for the toast, real showMsg/clearMsg and a
+// controllable poll, for what pollHarness stubs out.
+function toastHarness() {
+  const els = {};
+  const el = id => (els[id] ||= Object.assign(fakeEl(), { id, dataset: {} }));
+  el('msg').hidden = true;
+  const timers = new Map(), requests = [];
+  let next = 0;
+  const ctx = vm.createContext({
+    AbortController,
+    document: { hidden: false, getElementById: el, createElement: tag => fakeEl(tag), querySelector: () => fakeEl() },
+    forms: {}, exportsUI: { renderExports() {} },
+    api: { listExports: () => Promise.resolve(null), listChannels(signal) {
+      const d = deferred(); requests.push(d);
+      signal.addEventListener('abort', () => d.reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+      return d.promise;
+    } },
+    setTimeout(fn, delay) { timers.set(++next, { fn, delay }); return next; },
+    clearTimeout(id) { timers.delete(id); }, renderCards() {}, summarize: () => ({}),
+  });
+  vm.runInContext('var fmt = globalThis;', ctx);
+  vm.runInContext(source('format'), ctx);
+  vm.runInContext(source('main').split('// ── boot')[0], ctx);
+  ctx.renderSummary = () => {}; ctx.applyFilter = () => {}; ctx.setGateway = () => {};
+  ctx.showLoadFailed = () => {};
+  return { ctx, el, timers, requests };
+}
+
+test('the toast shows untranslated server words on their own line, and errors stay until closed', () => {
+  const h = toastHarness();
+  h.ctx.showMsg('還原直播失敗。', 'err', { detail: 'channel is not in VOD mode' });
+  assert.equal(h.el('msg').hidden, false);
+  assert.equal(h.el('msgText').textContent, '還原直播失敗。');
+  assert.equal(h.el('msgDetail').textContent, '詳細資訊：channel is not in VOD mode');
+  assert.equal(h.el('msgDetail').hidden, false);
+  assert.equal(h.timers.size, 0, 'an error has no timer: it stays until closed');
+
+  h.ctx.showMsg('已重啟', 'ok');
+  assert.equal(h.el('msgDetail').hidden, true, 'a message without detail hides the old detail line');
+  assert.deepEqual([...h.timers.values()].map(t => t.delay), [4000], 'success clears itself');
+});
+
+test('poll failures read as causes, and recovery clears only the outage notice', async () => {
+  const h = toastHarness();
+  const reason = (err, timedOut = false) => h.ctx.pollErrorText(err, timedOut);
+  assert.equal(reason(new Error('x'), true), '取得頻道狀態逾時，將持續重試…');
+  // fetch's TypeError comes from the page's own realm, so build it in the vm.
+  assert.equal(reason(vm.runInContext("new TypeError('Failed to fetch')", h.ctx)), '無法連線到 gateway（可能正在重啟或已停止），將持續重試…');
+  assert.equal(reason(Object.assign(new Error('unauthorized'), { status: 401 })), '登入已失效，正在前往登入頁…',
+    'no "retrying" when the page is leaving for the login page');
+  assert.equal(reason(new Error('HTTP 502')), 'gateway 回應異常（HTTP 502），將持續重試…');
+  assert.equal(reason(new Error('disk on fire')), '無法取得頻道狀態：disk on fire，將持續重試…');
+
+  const tick = () => new Promise(r => setImmediate(r));
+  const loaded = h.ctx.poll(); h.requests[0].resolve({}); await loaded;
+  const down = h.ctx.poll(); h.requests[1].reject(new Error('HTTP 502')); await down;
+  assert.equal(h.el('msgText').textContent, 'gateway 回應異常（HTTP 502），將持續重試…');
+  const back = h.ctx.poll(); h.requests[2].resolve({}); await back; await tick();
+  assert.equal(h.el('msg').hidden, true, 'recovery clears the outage notice');
+
+  const down2 = h.ctx.poll(); h.requests[3].reject(new Error('HTTP 502')); await down2;
+  h.ctx.showMsg('重啟失敗。', 'err', { detail: 'boom' }); // the operator acts meanwhile
+  const back2 = h.ctx.poll(); h.requests[4].resolve({}); await back2;
+  assert.equal(h.el('msg').hidden, false, 'an unrelated error the operator has not read stays');
+  assert.equal(h.el('msgText').textContent, '重啟失敗。');
+});
+
+test('a field error on a radio group goes after its segmented box', async () => {
+  const h = formsHarness();
+  const form = h.node('editForm');
+  form.id = 'editForm';
+  const band = Object.assign(fakeEl('p'), { hidden: true });
+  form.querySelector = sel => (sel === '[data-form-error]' ? band : sel.includes('submit') ? form.button : null);
+  form.querySelectorAll = () => [];
+  const placed = [];
+  const box = { setAttribute() {}, insertAdjacentElement: (where, el) => placed.push([where, el]) };
+  const described = [];
+  const radio = checked => ({ checked, disabled: false, closest: () => box, focus() {}, setAttribute: (k, v) => k === 'aria-describedby' && described.push(v) });
+  form.elements.source_type = [radio(true), radio(false)];
+  h.ctx.showFormError(form, new Error('invalid channel configuration: key_mode and content_keys are fixed when'), '無法儲存');
+  assert.equal(placed.length, 1);
+  assert.equal(placed[0][0], 'afterend', 'under the whole group, not inside it');
+  assert.match(placed[0][1].textContent, /^入庫時解密的頻道不能改來源類型/);
+  assert.deepEqual(described, ['editForm-source_type-error'], 'the checked option is described by it');
+  assert.equal(band.textContent, '無法儲存：請修正「來源類型」。');
 });

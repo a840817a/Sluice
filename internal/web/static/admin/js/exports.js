@@ -6,6 +6,7 @@
 
 import * as api from './api.js';
 import { configFor, patchHidden, patchText } from './cards.js';
+import { confirmAction } from './dialog.js';
 import * as fmt from './format.js';
 
 let showMsg = () => {};
@@ -53,10 +54,30 @@ function currentSelection() {
   };
 }
 
-function setError(text) {
+/**
+ * Where the drawer's error came from. A preflight answer replaces a preflight
+ * error, but must leave a refused start alone: the refusal is followed by a
+ * re-check at once, and clearing it there wiped the message before anyone
+ * read it.
+ */
+let errorSource = null;
+
+function setError(text, source = 'preflight', detail = '') {
   const el = $('exportError');
-  el.textContent = text || '';
-  el.classList.toggle('on', !!text);
+  fmt.fillError(el, text || '', detail);
+  el.hidden = !text;
+  errorSource = text ? source : null;
+}
+
+/**
+ * A refused start as { text, detail }. 409 and 507 are explained here; the
+ * re-check that follows lists the reasons. Anything else is a failure like
+ * any other action's.
+ */
+function startFailure(err) {
+  if (err.status === 507) return { text: '磁碟空間不足，無法開始匯出。', detail: '' };
+  if (err.status === 409) return { text: '無法開始匯出：可以匯出的內容已經改變，請看重新檢查的結果。', detail: '' };
+  return fmt.failureText('無法開始匯出', err);
 }
 
 function refreshSubmit() {
@@ -66,7 +87,7 @@ function refreshSubmit() {
 
 export function openExport(id) {
   if (!configFor(id)) {
-    showMsg('找不到此 channel，請重新載入', 'err');
+    showMsg('找不到這個頻道，請重新載入頁面。', 'err');
     return;
   }
   session++;
@@ -121,7 +142,10 @@ async function runPreflight() {
   try {
     answer = await api.preflightExport(id, sel);
   } catch (err) {
-    if (mine === session) setError(err.message);
+    if (mine === session) {
+      const failure = fmt.failureText('無法檢查可以匯出的內容', err);
+      setError(failure.text, 'preflight', failure.detail);
+    }
   } finally {
     if (mine === session) checking = false;
   }
@@ -131,7 +155,7 @@ async function runPreflight() {
     return;
   }
   if (answer) {
-    setError('');
+    if (errorSource === 'preflight') setError('');
     applyPreflight(answer);
   }
   refreshSubmit();
@@ -259,6 +283,7 @@ async function submitExport() {
   const id = channelId;
   const sel = currentSelection();
   submitting = true;
+  setError('');
   refreshSubmit();
   try {
     await api.startExport(id, sel);
@@ -266,10 +291,13 @@ async function submitExport() {
     if (mine === session) closeExport();
     onChanged();
   } catch (err) {
-    // 409 (no longer exportable) and 507 (disk) come with the server's own words.
-    showMsg(err.message, 'err');
+    // 409 (no longer exportable) and 507 (disk). The error goes in the drawer,
+    // where the operator is, and survives the re-check below; the toast only
+    // when the drawer has since been closed or reopened.
+    const failure = startFailure(err);
+    if (mine !== session) showMsg(failure.text, 'err', { detail: failure.detail });
     if (mine === session) {
-      setError(err.message);
+      setError(failure.text, 'start', failure.detail);
       submitting = false;
       eligible = false;
       runPreflight();
@@ -290,19 +318,27 @@ export async function cancelExport(id) {
     await api.cancelExport(id);
     showMsg('已要求取消匯出', 'ok');
   } catch (err) {
-    showMsg(err.message, 'err');
+    const failure = fmt.failureText('無法取消匯出', err);
+    showMsg(failure.text, 'err', { detail: failure.detail });
   }
   onChanged();
 }
 
 export async function deleteExport(id) {
   const job = jobs.get(id);
-  if (!confirm(`刪除匯出檔「${(job && job.filename) || id}」？檔案會從磁碟移除，無法復原。`)) return;
+  const ok = await confirmAction({
+    title: '刪除匯出檔？',
+    body: [`「${(job && job.filename) || id}」會從磁碟移除，無法復原。`],
+    confirmLabel: '刪除',
+    destructive: true,
+  });
+  if (!ok) return;
   try {
     await api.deleteExport(id);
     showMsg('已刪除匯出檔', 'ok');
   } catch (err) {
-    showMsg(err.message, 'err');
+    const failure = fmt.failureText('無法刪除匯出檔', err);
+    showMsg(failure.text, 'err', { detail: failure.detail });
   }
   onChanged();
 }
@@ -312,7 +348,7 @@ export async function deleteExport(id) {
 /** ul element → (export id → { root, refs }). */
 const lists = new WeakMap();
 
-const STATE_TAG = { queued: 'stopped', running: 'ingesting', completed: 'ok', failed: 'live', canceled: 'stopped' };
+const STATE_TAG = { queued: 'stopped', running: 'ingesting', completed: 'ok', failed: 'failed', canceled: 'stopped' };
 
 function newRow(job) {
   const frag = $('exportRowTpl').content.cloneNode(true);

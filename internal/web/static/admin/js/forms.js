@@ -2,6 +2,8 @@
 
 import * as api from './api.js';
 import { configFor } from './cards.js';
+import { confirmAction } from './dialog.js';
+import * as fmt from './format.js';
 
 // Checkbox fields, which FormData omits entirely when unchecked and so must be
 // read from the elements rather than from the form data.
@@ -122,6 +124,7 @@ function mountFields(form, prefix, { showRestart, editing = false }) {
     'license-headers': `${prefix}LicenseHeaders`,
     'key-mode': `${prefix}KeyMode`,
     'key-mode-hint': `${prefix}KeyModeHint`,
+    'key-mode-desc': `${prefix}KeyModeDesc`,
     'keys-field': `${prefix}KeysField`,
     'drm-section': `${prefix}DrmSection`,
   };
@@ -136,7 +139,7 @@ function mountFields(form, prefix, { showRestart, editing = false }) {
     // The key mode is fixed at creation and keys are added from the channel
     // card, so an edit shows the mode read-only (a disabled field is not
     // submitted) and has no key input.
-    frag.querySelector('[data-role="key-mode"]').disabled = true;
+    frag.querySelectorAll('[data-role="key-mode"] input').forEach(el => { el.disabled = true; });
     frag.querySelector('[data-role="key-mode-hint"]').hidden = false;
     frag.querySelector('[data-role="keys-field"]').remove();
   }
@@ -157,8 +160,11 @@ function mountFields(form, prefix, { showRestart, editing = false }) {
  * no licence headers while the section is hidden.
  */
 function applyVisibility(prefix) {
-  const sourceType = document.getElementById(`${prefix}SourceType`).value;
-  const keyMode = document.getElementById(`${prefix}KeyMode`).value;
+  // Read through the form: each is a radio group, whose RadioNodeList value is
+  // the checked option's.
+  const form = document.getElementById(`${prefix}Form`);
+  const sourceType = form.elements['source_type'].value;
+  const keyMode = form.elements['key_mode'].value;
   document.getElementById(`${prefix}SourceURL`).placeholder = sourceType === 'hls'
     ? 'https://cdn.example.com/master.m3u8'
     : 'https://cdn.example.com/stream.mpd';
@@ -167,7 +173,16 @@ function applyVisibility(prefix) {
   drm.querySelectorAll('input, select, textarea').forEach(el => { el.disabled = drm.hidden; });
   const keysField = document.getElementById(`${prefix}KeysField`);
   if (keysField) keysField.hidden = !(sourceType === 'dash' && keyMode === 'decrypt');
+  const desc = document.getElementById(`${prefix}KeyModeDesc`);
+  if (desc) desc.textContent = KEY_MODE_DESC[keyMode] || '';
 }
+
+// What each key mode does, under its segmented control: the options themselves
+// stay short enough to fit side by side in a half-width field.
+const KEY_MODE_DESC = {
+  passthrough: '內容維持加密：HLS 由 gateway 代理金鑰，DASH 由 gateway 代理授權請求。',
+  decrypt: '入庫時用 content key 解密，以明文重新發布；需要填 content key。',
+};
 
 function bindVisibility(prefix) {
   ['SourceType', 'KeyMode'].forEach(name => {
@@ -178,14 +193,25 @@ function bindVisibility(prefix) {
 
 // ── drawers ─────────────────────────────────────────────────────────────────
 
+/** What had focus before a drawer opened, so closing it can hand focus back. */
+let returnFocus = null;
+
 function openDrawer(id) {
-  document.getElementById(id).classList.add('open');
-  const first = document.getElementById(id).querySelector('input:not([type="checkbox"])');
+  const el = document.getElementById(id);
+  returnFocus = document.activeElement || null;
+  el.classList.add('open');
+  // A form starts on its first field; a confirmation marks its safe choice
+  // with data-autofocus. Without either, focus would stay behind the overlay.
+  const first = el.querySelector('[data-autofocus]') || el.querySelector('input:not([type="checkbox"])');
   if (first) first.focus();
 }
 
 function closeDrawer(id) {
   document.getElementById(id).classList.remove('open');
+  const back = returnFocus;
+  returnFocus = null;
+  // The trigger may be gone: a deleted channel's card leaves the page.
+  if (back && back.isConnected && typeof back.focus === 'function') back.focus();
 }
 
 function isOpen(id) {
@@ -199,6 +225,68 @@ let editSession = 0;
 let adding = false;
 let saving = false;
 
+/** Field names as the form labels them, for the band beside the buttons. */
+const FIELD_LABELS = {
+  mpd_url: '來源 URL',
+  source_type: '來源類型',
+  key_mode: '加密內容處理',
+  content_keys: 'Content keys',
+};
+
+/**
+ * Shows a failed submit inside the form that caused it, rather than in the
+ * toast behind the overlay. lead names the action (「無法儲存」).
+ *
+ * An error about one field is written under that field, which is marked
+ * invalid and takes focus (scrolling it into view); the band above the footer
+ * then only names the field, for an operator looking at the buttons. Any
+ * other error goes in the band in full.
+ */
+function showFormError(form, err, lead) {
+  const failure = fmt.failureText(lead, err);
+  const box = form.querySelector('[data-form-error]');
+  if (!box) { showMsg(failure.text, 'err', { detail: failure.detail }); return; }
+  clearFormError(form);
+  const target = fieldTarget(failure.field && form.elements[failure.field]);
+  if (target) {
+    const note = document.createElement('p');
+    note.className = 'field-error';
+    note.id = `${form.id}-${failure.field}-error`;
+    note.textContent = fmt.failureText('', err).text;
+    target.mark.insertAdjacentElement('afterend', note);
+    target.mark.setAttribute('aria-invalid', 'true');
+    target.focus.setAttribute('aria-describedby', note.id);
+    fmt.fillError(box, `${lead}：請修正「${FIELD_LABELS[failure.field] || failure.field}」。`);
+    box.hidden = false;
+    target.focus.focus();
+    return;
+  }
+  fmt.fillError(box, failure.text, failure.detail);
+  box.hidden = false;
+}
+
+/**
+ * Where to show that a field is invalid and what to focus. A radio group comes
+ * back from form.elements as a RadioNodeList: the outline goes on its
+ * segmented box and focus on the checked option, as Tab would land there.
+ */
+function fieldTarget(el) {
+  if (!el) return null;
+  if (typeof el.setAttribute === 'function') return el.disabled ? null : { mark: el, focus: el };
+  const radios = el.length != null ? Array.from(el).filter(r => !r.disabled) : [];
+  if (!radios.length) return null;
+  const box = radios[0].closest('.segmented');
+  return box ? { mark: box, focus: radios.find(r => r.checked) || radios[0] } : null;
+}
+
+function clearFormError(form) {
+  const box = form.querySelector('[data-form-error]');
+  if (box) { box.hidden = true; box.textContent = ''; }
+  form.querySelectorAll('.field-error').forEach(el => el.remove());
+  form.querySelectorAll('[aria-invalid="true"]').forEach(el => el.removeAttribute('aria-invalid'));
+  form.querySelectorAll('[aria-describedby]').forEach(el => el.removeAttribute('aria-describedby'));
+}
+
 function setSubmitting(form, pending) {
   form.querySelector('button[type="submit"]').disabled = pending;
   form.setAttribute('aria-busy', String(pending));
@@ -208,6 +296,7 @@ function setSubmitting(form, pending) {
 
 export function openAdd() {
   addSession++;
+  clearFormError(document.getElementById('addForm'));
   openDrawer('addOverlay');
 }
 
@@ -238,6 +327,7 @@ function initAddForm() {
     if (licenseHeaders && licenseHeaders.length) body.license_headers = licenseHeaders;
 
     adding = true;
+    clearFormError(form);
     setSubmitting(form, true);
     try {
       const d = await api.createChannel(body);
@@ -251,7 +341,8 @@ function initAddForm() {
       }
       onChanged();
     } catch (err) {
-      showMsg(err.message, 'err');
+      if (session === addSession) showFormError(form, err, '無法新增頻道');
+      else toastFailure('無法新增頻道', err);
     } finally {
       adding = false;
       setSubmitting(form, false);
@@ -304,7 +395,7 @@ function refreshRestartNote() {
 export function openEdit(id) {
   const cfg = configFor(id);
   if (!cfg) {
-    showMsg('找不到此 channel 的設定，請重新載入', 'err');
+    showMsg('找不到這個頻道的設定，請重新載入頁面。', 'err');
     return;
   }
   editSession++;
@@ -328,6 +419,7 @@ export function openEdit(id) {
 
   applyVisibility('edit');
   refreshRestartNote();
+  clearFormError(f);
   openDrawer('editOverlay');
 }
 
@@ -369,6 +461,7 @@ function initEditModal() {
     if (licenseHeaders) body.license_headers = licenseHeaders;
 
     saving = true;
+    clearFormError(form);
     setSubmitting(form, true);
     try {
       const d = await api.updateChannel(id, body);
@@ -381,7 +474,8 @@ function initEditModal() {
       if (session === editSession) closeEdit();
       onChanged();
     } catch (err) {
-      showMsg(err.message, 'err');
+      if (session === editSession) showFormError(form, err, '無法儲存');
+      else toastFailure('無法儲存', err);
     } finally {
       saving = false;
       setSubmitting(form, false);
@@ -401,6 +495,7 @@ export function deleteChannel(id) {
   document.getElementById('deleteTitle').textContent = (cfg && cfg.title) || id;
   document.getElementById('deletePurge').checked = false;
   refreshPurgeWarning();
+  clearFormError(document.getElementById('deleteForm'));
   openDrawer('deleteOverlay');
 }
 
@@ -428,14 +523,15 @@ function initDeleteModal() {
     const id = deletingID;
     const purge = document.getElementById('deletePurge').checked;
     deleting = true;
+    clearFormError(document.getElementById('deleteForm'));
     try {
       await api.deleteChannel(id, { purge });
       closeDelete();
       showMsg(purge ? '已刪除頻道和它的資料' : '已刪除', 'ok');
     } catch (err) {
       // A failed purge still deleted the channel, so the list must refresh
-      // either way.
-      showMsg(err.message, 'err');
+      // either way. The dialog stays open with the reason in it.
+      showFormError(document.getElementById('deleteForm'), err, '無法刪除頻道');
     } finally {
       deleting = false;
       onChanged();
@@ -443,47 +539,77 @@ function initDeleteModal() {
   });
 }
 
+/** An action's failure in the toast, with any untranslated server words below. */
+function toastFailure(lead, err) {
+  const failure = fmt.failureText(lead, err);
+  showMsg(failure.text, 'err', { detail: failure.detail });
+}
+
+/** A channel as the operator knows it: its title, or its ID when it has none. */
+function channelName(id) {
+  const cfg = configFor(id);
+  return (cfg && cfg.title) || id;
+}
+
 export async function restartChannel(id) {
-  if (!confirm(`重啟 channel「${id}」？播放會短暫中斷。`)) return;
+  const ok = await confirmAction({
+    title: `重啟「${channelName(id)}」？`,
+    body: ['播放會短暫中斷，頻道會重新連上來源。'],
+    confirmLabel: '重啟',
+  });
+  if (!ok) return;
   try {
     await api.restartChannel(id);
     showMsg('已重啟', 'ok');
     onChanged();
   } catch (err) {
-    showMsg(err.message || '重啟失敗', 'err');
+    toastFailure('重啟失敗', err);
   }
 }
 
 export async function transitionToVOD(id) {
-  if (!confirm(`將 channel「${id}」手動轉換為 VOD 模式？`)) return;
+  const ok = await confirmAction({
+    title: `把「${channelName(id)}」轉成 VOD？`,
+    body: ['頻道會停止擷取直播，用已錄下的片段建立 VOD。之後可以從「更多」還原直播。'],
+    confirmLabel: '轉成 VOD',
+  });
+  if (!ok) return;
   try {
     await api.transitionToVOD(id);
-    showMsg('已觸發 VOD 轉換', 'ok');
+    showMsg('已開始轉成 VOD', 'ok');
     onChanged();
   } catch (err) {
-    showMsg(err.message || '轉換失敗', 'err');
+    toastFailure('轉成 VOD 失敗', err);
   }
 }
 
 export async function restoreToLive(id) {
-  if (!confirm(
-    `將 channel「${id}」還原為直播模式？\n\n` +
-    '已錄下的片段都會保留。若此頻道未勾選「保留所有片段」，還原後只會留下滑動視窗' +
-    '內的片段，且在 cleanup: on_expire 設定下舊片段會開始被刪除。'
-  )) return;
+  const cfg = configFor(id);
+  // A keep-all channel resumes with its whole history; one that asked for the
+  // sliding window comes back with a window's worth, and the gateway may start
+  // deleting what falls out (channel.Manager.RestoreToLive).
+  const windowOnly = cfg && cfg.keep_all_segments === false;
+  const ok = await confirmAction({
+    title: `把「${channelName(id)}」還原成直播？`,
+    body: ['頻道會重新開始擷取直播，已錄下的片段不會刪除。'],
+    warning: windowOnly
+      ? '這個頻道沒有勾選「保留所有片段」：還原後只會用到最近一段時間的片段；如果 gateway 設定成片段過期就清除（store.cleanup: on_expire），較舊的片段會開始被刪除。'
+      : '',
+    confirmLabel: '還原成直播',
+  });
+  if (!ok) return;
   try {
     await api.restoreToLive(id);
-    showMsg('已還原為直播模式', 'ok');
+    showMsg('已還原成直播', 'ok');
     onChanged();
   } catch (err) {
-    showMsg(err.message || '還原失敗', 'err');
+    toastFailure('還原直播失敗', err);
   }
 }
 
 /**
  * Submits the card's "add keys" form. Failures (a KID already stored is a 409)
- * are shown on the card as well as in the toast, because the toast clears itself
- * and the operator still has the rejected text in front of them.
+ * are shown on the card, next to the rejected text the operator is looking at.
  */
 async function submitKeys(form) {
   const card = form.closest('[data-channel-id]');
@@ -491,7 +617,7 @@ async function submitKeys(form) {
   const id = card.dataset.channelId;
   const box = form.querySelector('[data-f="keysError"]');
   const keys = parseKeyLines(form.elements['content_keys'].value);
-  const fail = text => { box.textContent = text; box.hidden = false; showMsg(text, 'err'); };
+  const fail = (text, detail) => { fmt.fillError(box, text, detail); box.hidden = false; };
   if (!keys.length) { fail('請輸入至少一組 kid:key'); return; }
 
   box.hidden = true;
@@ -503,7 +629,8 @@ async function submitKeys(form) {
     showMsg(`已新增 ${((d && d.added_kids) || keys).length} 把 key`, 'ok');
     onChanged();
   } catch (err) {
-    fail(err.message);
+    const failure = fmt.failureText('補 key 失敗', err);
+    fail(failure.text, failure.detail);
   } finally {
     delete form.dataset.busy;
     setSubmitting(form, false);
@@ -522,6 +649,8 @@ export function initForms() {
   document.addEventListener('click', e => {
     const btn = e.target.closest('[data-add-header]');
     if (btn) addHeaderRow(btn.dataset.addHeader);
+    // The empty channel list offers its own 新增頻道 button.
+    if (e.target.closest('[data-open-add]')) openAdd();
   });
 
   document.addEventListener('click', e => {

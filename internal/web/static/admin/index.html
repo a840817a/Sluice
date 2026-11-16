@@ -38,7 +38,15 @@
     <p class="ch-source-err" data-f="sourceError" hidden></p>
 
     <div class="ch-progress">
-      <div class="prog-primary">
+      <!-- A live channel has no total, so its headline is its health: four
+           figures of equal weight instead of one ever-growing count. -->
+      <dl class="live-stats" data-f="liveStats" hidden>
+        <div class="stat"><dt>擷取速率</dt><dd class="mono"><span data-f="statRate"></span><span class="u" data-f="statRateU"></span></dd></div>
+        <div class="stat"><dt>頻寬</dt><dd class="mono"><span data-f="statBw"></span><span class="u" data-f="statBwU"></span></dd></div>
+        <div class="stat"><dt>已處理</dt><dd class="mono"><span data-f="statSegs"></span><span class="u">段</span></dd></div>
+        <div class="stat"><dt>已存</dt><dd class="mono"><span data-f="statBytes"></span><span class="u" data-f="statBytesU"></span></dd></div>
+      </dl>
+      <div class="prog-primary" data-f="progPrimary">
         <span data-f="progMain"></span>
         <span class="unit" data-f="progUnit"></span>
       </div>
@@ -64,14 +72,25 @@
     <div class="ch-actions">
       <a class="btn btn-play" data-f="playLink" target="_blank" rel="noopener">播放</a>
       <button class="btn" data-action="edit">編輯</button>
-      <button class="btn" data-action="restart" data-f="restartBtn">重啟</button>
-      <button class="btn btn-vod" data-action="vod" data-f="vodBtn" hidden>轉 VOD</button>
-      <button class="btn" data-action="restore-live" data-f="restoreBtn" hidden>還原直播</button>
-      <button class="btn btn-vod" data-action="export" data-f="exportBtn" hidden>匯出</button>
+      <!-- The one action the channel's state calls for, if any: start a stopped
+           channel, restart a degraded one, retry a failed VOD, export a VOD.
+           cards.js sets its data-action and text. -->
+      <button class="btn btn-main" data-f="primaryBtn" hidden></button>
       <span class="spacer"></span>
-      <button class="btn btn-icon btn-danger" data-action="delete" title="刪除" aria-label="刪除">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M6 7l1 13h10l1-13"/><path d="M9 7V4h6v3"/></svg>
-      </button>
+      <div class="menu-wrap">
+        <button type="button" class="btn btn-more" aria-haspopup="menu" aria-expanded="false" aria-label="更多動作" data-menu-toggle>
+          <span class="more-label">更多</span>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+        </button>
+        <div class="menu" role="menu" aria-label="更多動作" data-menu hidden>
+          <button type="button" class="menu-item" role="menuitem" data-action="restart" data-f="menuRestart">重啟</button>
+          <button type="button" class="menu-item" role="menuitem" data-action="vod" data-f="menuVod">轉 VOD</button>
+          <button type="button" class="menu-item" role="menuitem" data-action="restore-live" data-f="menuRestore">還原直播</button>
+          <button type="button" class="menu-item" role="menuitem" data-action="export" data-f="menuExport">匯出</button>
+          <div class="menu-sep" role="separator" data-f="menuSep"></div>
+          <button type="button" class="menu-item danger" role="menuitem" data-action="delete">刪除頻道…</button>
+        </div>
+      </div>
     </div>
 
     <details class="ch-keys" data-f="keysBox" hidden>
@@ -80,7 +99,7 @@
       <form class="ch-keys-form" data-keys-form>
         <textarea name="content_keys" class="mono" rows="2" spellcheck="false" autocomplete="off"
           placeholder="補 key：每行一組 kid:key（各 32 位十六進位）"></textarea>
-        <p class="ch-seg-err" data-f="keysError" role="alert" hidden></p>
+        <p class="ch-seg-err is-error" data-f="keysError" role="alert" hidden></p>
         <button type="submit" class="btn">補上 key</button>
       </form>
     </details>
@@ -120,7 +139,7 @@
       <span data-f="size"></span>
       <span data-f="time"></span>
     </div>
-    <p class="ch-seg-err" data-f="error" hidden></p>
+    <p class="ch-seg-err is-error" data-f="error" hidden></p>
     <div class="export-btns">
       <a class="btn" data-f="download" download hidden>下載</a>
       <button type="button" class="btn" data-action="export-cancel" data-f="cancel" hidden>取消</button>
@@ -153,21 +172,25 @@
       <input name="title" placeholder="我的直播頻道">
     </div>
     <div class="grid-2">
-      <div class="field">
-        <label>來源類型<span class="tag restart" data-restart hidden>需重啟</span></label>
-        <select name="source_type" data-role="source-type">
-          <option value="dash">DASH (MPD)</option>
-          <option value="hls">HLS (M3U8)</option>
-        </select>
-      </div>
-      <div class="field">
-        <label>加密內容處理</label>
-        <select name="key_mode" data-role="key-mode">
-          <option value="passthrough">維持加密（HLS 代理金鑰 / DASH 授權代理）</option>
-          <option value="decrypt">入庫時解密（明文重發）</option>
-        </select>
+      <!-- Two-option fields are radio groups drawn as a segmented control: both
+           choices stay visible and one click switches. The form reads them
+           through form.elements[name].value, as it read the selects. -->
+      <fieldset class="field segmented-field">
+        <legend>來源類型<span class="tag restart" data-restart hidden>需重啟</span></legend>
+        <div class="segmented" data-role="source-type">
+          <label><input type="radio" name="source_type" value="dash" checked><span>DASH (MPD)</span></label>
+          <label><input type="radio" name="source_type" value="hls"><span>HLS (M3U8)</span></label>
+        </div>
+      </fieldset>
+      <fieldset class="field segmented-field">
+        <legend>加密內容處理</legend>
+        <div class="segmented" data-role="key-mode">
+          <label><input type="radio" name="key_mode" value="passthrough" checked><span>維持加密</span></label>
+          <label><input type="radio" name="key_mode" value="decrypt"><span>入庫時解密</span></label>
+        </div>
+        <span class="hint" data-role="key-mode-desc"></span>
         <span class="hint" data-role="key-mode-hint" hidden>建立後不可更改。</span>
-      </div>
+      </fieldset>
     </div>
     <div class="field full" data-role="keys-field" hidden>
       <label>Content keys <span class="req">*</span></label>
@@ -224,31 +247,30 @@
 
 <div class="shell">
 
-  <!-- Sidebar -->
-  <aside class="sidebar">
+  <!-- Top bar. The admin UI has one page, so a sidebar spent 232px of width
+       on a single link; a bar gives the channel grid a third column at 1440. -->
+  <header class="topbar">
     <div class="brand">
       <span class="brand-mark" aria-hidden="true">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M4 8h16"/><path d="M4 16h16"/><path d="M9 4v16"/></svg>
       </span>
       <span class="brand-name">SLUICE</span>
     </div>
-    <nav class="nav">
-      <a class="nav-item on" href="/admin/" aria-current="page">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9l5 3-5 3z"/></svg>
-        頻道
-      </a>
+    <nav class="nav" aria-label="主選單">
+      <a class="nav-item on" href="/admin/" aria-current="page">頻道</a>
     </nav>
+    <span class="spacer"></span>
     <div class="gw-status" id="gwStatus" data-state="ok">
-      <span class="gw-line"><span class="gw-dot"></span><span id="gwText">Gateway 已連線</span></span>
+      <span class="gw-dot"></span><span class="gw-name">Gateway</span><span id="gwText">已連線</span>
       <span class="gw-sub mono">每 2 秒更新</span>
     </div>
     <form class="logout" method="post" action="/admin/logout">
-      <button class="nav-item logout-btn" type="submit">
+      <button class="nav-item logout-btn" type="submit" aria-label="登出">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>
-        登出
+        <span class="logout-label">登出</span>
       </button>
     </form>
-  </aside>
+  </header>
 
   <!-- Content -->
   <main class="content">
@@ -263,12 +285,12 @@
       </button>
     </div>
 
-    <div id="msg" role="status"></div>
-
     <div class="tiles" id="tiles">
       <div class="tile"><span class="k">頻道</span><span class="v mono" data-sum="total">–</span></div>
-      <div class="tile"><span class="k">運行中</span><span class="v mono ok" data-sum="running">–</span></div>
-      <div class="tile" data-sum-tile="degraded"><span class="k">需要處理</span><span class="v mono err" data-sum="degraded">–</span><span class="tile-sub" data-sum="degradedNames"></span></div>
+      <div class="tile"><span class="k">運行中</span><span class="v mono" data-sum="running">–</span></div>
+      <!-- Shows only the channels that need attention (the 異常 filter); a second
+           click goes back to all channels. -->
+      <button type="button" class="tile tile-link" data-sum-tile="degraded" aria-pressed="false" id="degradedTile"><span class="k">需要處理</span><span class="v mono" data-sum="degraded">–</span><span class="tile-sub" data-sum="degradedNames"></span></button>
       <div class="tile"><span class="k">總吞吐</span><span class="v mono" data-sum="throughput">–</span><span class="tile-sub mono" data-sum="stored"></span></div>
     </div>
 
@@ -282,7 +304,7 @@
         <button type="button" class="pill" data-filter="live">直播 <span class="n" data-count="live">0</span></button>
         <button type="button" class="pill" data-filter="ingesting">下載中 <span class="n" data-count="ingesting">0</span></button>
         <button type="button" class="pill" data-filter="vod">VOD <span class="n" data-count="vod">0</span></button>
-        <button type="button" class="pill pill-err" data-filter="degraded">異常 <span class="n" data-count="degraded">0</span></button>
+        <button type="button" class="pill pill-err none" data-filter="degraded">異常 <span class="n" data-count="degraded">0</span></button>
         <button type="button" class="pill" data-filter="stopped">已停止 <span class="n" data-count="stopped">0</span></button>
       </div>
     </div>
@@ -311,6 +333,7 @@
     </div>
     <form id="addForm" class="drawer-form">
       <div class="drawer-body" data-fields></div>
+      <p class="form-error" role="alert" data-form-error hidden></p>
       <div class="drawer-foot">
         <span class="hint">來源類型與 URL 建立後修改需重啟</span>
         <div class="foot-actions">
@@ -323,7 +346,9 @@
 </div>
 
 <!-- Delete-channel modal -->
-<div class="drawer-overlay" id="deleteOverlay">
+<!-- A confirmation, not a form, so a small centred dialog rather than a
+     full-height drawer: the choice sits next to where the eye already is. -->
+<div class="drawer-overlay dialog" id="deleteOverlay">
   <div class="drawer" role="dialog" aria-modal="true" aria-labelledby="deleteHeading">
     <div class="drawer-head">
       <div>
@@ -342,14 +367,36 @@
         </label>
         <p class="purge-warning" id="deletePurgeWarning" role="alert" hidden>資料將永久刪除，無法復原。</p>
       </div>
+      <p class="form-error" role="alert" data-form-error hidden></p>
       <div class="drawer-foot">
         <span></span>
         <div class="foot-actions">
-          <button type="button" class="btn" data-action="close-delete">取消</button>
+          <button type="button" class="btn" data-action="close-delete" data-autofocus>取消</button>
           <button type="submit" class="btn btn-primary btn-destructive" id="deleteSubmit">刪除</button>
         </div>
       </div>
     </form>
+  </div>
+</div>
+
+<!-- Confirmation for restart, convert to VOD, restore live and deleting an
+     Export. dialog.js fills the text and the confirm button's label. -->
+<div class="drawer-overlay dialog" id="confirmOverlay">
+  <div class="drawer" role="alertdialog" aria-modal="true" aria-labelledby="confirmHeading" aria-describedby="confirmBody">
+    <div class="drawer-head">
+      <div><h2 id="confirmHeading"></h2></div>
+      <button type="button" class="btn btn-icon" data-confirm="cancel" title="關閉" aria-label="關閉">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="drawer-body"><div class="confirm-body" id="confirmBody"></div></div>
+    <div class="drawer-foot">
+      <span></span>
+      <div class="foot-actions">
+        <button type="button" class="btn" data-confirm="cancel" data-autofocus>取消</button>
+        <button type="button" class="btn btn-primary" data-confirm="ok" id="confirmOk"></button>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -369,6 +416,7 @@
       <div class="drawer-body" data-fields>
         <p class="restart-note" id="editRestartNote"></p>
       </div>
+      <p class="form-error" role="alert" data-form-error hidden></p>
       <div class="drawer-foot">
         <span></span>
         <div class="foot-actions">
@@ -435,13 +483,16 @@
           <p class="export-size mono" id="exportSize"></p>
         </div>
 
-        <div class="fsec">
-          <p class="hint">不包含字幕。</p>
-          <p class="hint">MPEG-TS 來源只檢查第一個片段的編碼；之後的片段若更換編碼，匯出會在開始寫檔前失敗（codec_params_differ）。</p>
-          <p class="hint">第一個與最後一個已知片段之外缺少的內容無法偵測，所以匯出的檔案可能比原始節目短。</p>
-        </div>
-        <p class="restart-note" id="exportError" role="alert"></p>
+        <details class="export-limits">
+          <summary>匯出限制（3）</summary>
+          <ul class="hint">
+            <li>不包含字幕。</li>
+            <li>MPEG-TS 來源只檢查第一個片段的編碼；之後的片段若更換編碼，匯出會在開始寫檔前失敗。</li>
+            <li>第一個與最後一個已知片段之外缺少的內容無法偵測，所以匯出的檔案可能比原始節目短。</li>
+          </ul>
+        </details>
       </div>
+      <p class="form-error" role="alert" id="exportError" hidden></p>
       <div class="drawer-foot">
         <span class="hint">檔案保存在 gateway 的磁碟上，刪除前不會自動清掉。</span>
         <div class="foot-actions">
@@ -451,6 +502,19 @@
       </div>
     </form>
   </div>
+</div>
+
+<!-- Notifications. Fixed to the viewport, so a result is visible wherever the
+     page is scrolled; above the overlays, so it also shows over a drawer.
+     Success clears itself; an error stays until closed or replaced. -->
+<div class="toast" id="msg" aria-live="polite" hidden>
+  <div class="toast-text">
+    <span id="msgText"></span>
+    <span class="error-detail" id="msgDetail" hidden></span>
+  </div>
+  <button type="button" class="toast-close" id="msgClose" aria-label="關閉通知">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>
+  </button>
 </div>
 
 <script type="module" src="/admin/js/main.js"></script>

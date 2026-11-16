@@ -5,6 +5,8 @@ import { renderCards, summarize } from './cards.js';
 import * as fmt from './format.js';
 import * as forms from './forms.js';
 import * as exportsUI from './exports.js';
+import { initMenus } from './menu.js';
+import { initDialog } from './dialog.js';
 
 /** How often the channel list is refreshed while the tab is visible. */
 const POLL_INTERVAL = 2000;
@@ -29,21 +31,25 @@ const POLL_ERROR_MAX = 15000;
 let msgTimer = null;
 
 /**
- * Shows a message in the status bar.
+ * Shows a notification in the toast, which is fixed to the viewport so it is
+ * seen wherever the page is scrolled.
  *
- * Transient messages clear themselves after a few seconds; the timer handle is
- * kept so a new message cancels the previous countdown, otherwise an older
- * timeout fires and wipes the newer message off the screen.
- *
- * A sticky message has no timer at all. That is for conditions that are still
- * true while they are displayed — a gateway that is not answering — where
- * auto-dismissing would just make the message reappear on the next retry and
- * flash indefinitely.
+ * Success clears itself after a few seconds; the timer handle is kept so a new
+ * message cancels the previous countdown, otherwise an older timeout fires and
+ * wipes the newer message off the screen. An error is sticky by default: one
+ * that vanished while the operator looked elsewhere would never be read, so it
+ * stays until closed or replaced.
  */
-function showMsg(text, type, { sticky = false } = {}) {
+function showMsg(text, type, { sticky = type === 'err', detail = '' } = {}) {
   const el = document.getElementById('msg');
-  el.textContent = text;
-  el.className = type;
+  document.getElementById('msgText').textContent = text;
+  // The server's own words, when this page could not translate them.
+  const more = document.getElementById('msgDetail');
+  more.textContent = detail ? `詳細資訊：${detail}` : '';
+  more.hidden = !detail;
+  el.className = `toast ${type}`;
+  el.setAttribute('aria-live', type === 'err' ? 'assertive' : 'polite');
+  el.hidden = false;
   if (msgTimer) {
     clearTimeout(msgTimer);
     msgTimer = null;
@@ -55,8 +61,8 @@ function showMsg(text, type, { sticky = false } = {}) {
 
 function clearMsg() {
   const el = document.getElementById('msg');
-  el.className = '';
-  el.textContent = '';
+  el.hidden = true;
+  document.getElementById('msgText').textContent = '';
   if (msgTimer) {
     clearTimeout(msgTimer);
     msgTimer = null;
@@ -71,6 +77,10 @@ let stopped = false;
 
 /** Consecutive failed polls. Drives both the message and the retry backoff. */
 let pollFailures = 0;
+/** The outage notice on screen, so recovery clears that one and no other. */
+let outageText = null;
+/** Whether any poll has succeeded; until then a failure replaces 「載入中」. */
+let loadedOnce = false;
 
 function schedule(delay) {
   if (pollTimer) clearTimeout(pollTimer);
@@ -88,14 +98,20 @@ function retryDelay(n) {
  * connection surfaces as the browser's bare "Failed to fetch", which says
  * nothing about which end is at fault.
  */
-function pollErrorText(err) {
-  if (err instanceof TypeError) {
-    return '無法連線到 gateway（可能正在重啟或已停止），將持續重試…';
-  }
-  if (err.status === 401) {
-    return '登入已失效，正在前往登入頁…';
-  }
-  return `無法取得 channel 狀態：${err.message}，將持續重試…`;
+function pollErrorText(err, timedOut) {
+  const reason = pollReason(err, timedOut);
+  return err && err.status === 401 ? reason : `${reason}，將持續重試…`;
+}
+
+/** Why a poll failed, in a few words: the cause, without what happens next. */
+function pollReason(err, timedOut) {
+  if (timedOut) return '取得頻道狀態逾時';
+  if (err instanceof TypeError) return '無法連線到 gateway（可能正在重啟或已停止）';
+  if (err.status === 401) return '登入已失效，正在前往登入頁…';
+  // A proxy in front of the gateway answers with a bare status and no JSON
+  // body, which api.js reports as just "HTTP 502".
+  if (/^HTTP \d+$/.test(err.message)) return `gateway 回應異常（${err.message}）`;
+  return `無法取得頻道狀態：${err.message}`;
 }
 
 /**
@@ -137,8 +153,10 @@ async function poll() {
     // operator does not have to wonder whether it is still current.
     if (pollFailures > 0) {
       pollFailures = 0;
-      clearMsg();
+      if (outageText && document.getElementById('msgText').textContent === outageText) clearMsg();
+      outageText = null;
     }
+    loadedOnce = true;
     renderCards(document.getElementById('channelList'), data || {});
     exportsUI.renderExports(exportList, data || {});
     renderSummary(summarize(data || {}));
@@ -153,8 +171,16 @@ async function poll() {
     // screen until it recovers. Re-announcing every retry made the message
     // re-trigger every few seconds and never settle — the outage is one event,
     // not one per attempt.
+    //
+    // Before anything has loaded, the empty list says it instead: the same
+    // news in a toast as well only repeated it.
     if (pollFailures === 1) {
-      showMsg(timedOut ? '取得 channel 狀態逾時，將持續重試…' : pollErrorText(err), 'err', { sticky: true });
+      if (loadedOnce) {
+        outageText = pollErrorText(err, timedOut);
+        showMsg(outageText, 'err', { sticky: true });
+      } else {
+        showLoadFailed(pollReason(err, timedOut));
+      }
     }
     setGateway(false);
     schedule(retryDelay(pollFailures));
@@ -162,6 +188,27 @@ async function poll() {
     clearTimeout(deadline);
     if (inFlight === controller) inFlight = null;
   }
+}
+
+/**
+ * Replaces the 「載入中…」 placeholder when the very first poll fails: the page
+ * has nothing to show, and saying it is loading would be untrue. The first
+ * successful render removes it like any .empty placeholder.
+ */
+function showLoadFailed(reason) {
+  const list = document.getElementById('channelList');
+  list.textContent = '';
+  const box = document.createElement('div');
+  box.className = 'empty empty-state failed';
+  const p = document.createElement('p');
+  fmt.fillError(p, '還拿不到頻道資料。gateway 恢復後會自動載入。', reason);
+  const retry = document.createElement('button');
+  retry.type = 'button';
+  retry.className = 'btn';
+  retry.textContent = '立即重試';
+  retry.addEventListener('click', refreshNow);
+  box.append(p, retry);
+  list.append(box);
 }
 
 /** Refreshes now, resetting the cadence. Used after a mutating action. */
@@ -189,6 +236,11 @@ function renderSummary(s) {
   setSum('degraded', fmt.int(s.degraded));
   setSum('degradedNames', s.degradedNames.join('、'));
   document.querySelector('[data-sum-tile="degraded"]').classList.toggle('alert', s.degraded > 0);
+  // Colour carries meaning only when there is something to see: a red 0 would
+  // say "act on this" about nothing.
+  document.querySelector('[data-sum="running"]').classList.toggle('ok', s.running > 0);
+  document.querySelector('[data-sum="degraded"]').classList.toggle('err', s.degraded > 0);
+  document.querySelector('[data-filter="degraded"]').classList.toggle('none', s.degraded === 0);
 
   const tp = document.querySelector('[data-sum="throughput"]');
   const rate = s.bytesPerSec > 0 ? fmt.bytes(s.bytesPerSec) : '—';
@@ -261,14 +313,21 @@ function applyFilter() {
 
 function initFilters() {
   const chips = document.getElementById('filters');
+  const tile = document.getElementById('degradedTile');
+  const setFilter = name => {
+    activeFilter = name;
+    chips.querySelectorAll('[data-filter]').forEach(b => {
+      b.classList.toggle('on', b.dataset.filter === name);
+    });
+    tile.setAttribute('aria-pressed', String(name === 'degraded'));
+    applyFilter();
+  };
   chips.addEventListener('click', e => {
     const btn = e.target.closest('[data-filter]');
-    if (!btn) return;
-    activeFilter = btn.dataset.filter;
-    chips.querySelectorAll('[data-filter]').forEach(b => {
-      b.classList.toggle('on', b === btn);
-    });
-    applyFilter();
+    if (btn) setFilter(btn.dataset.filter);
+  });
+  tile.addEventListener('click', () => {
+    setFilter(activeFilter === 'degraded' ? 'all' : 'degraded');
   });
 
   const search = document.getElementById('search');
@@ -283,7 +342,7 @@ function setGateway(ok) {
   const state = ok ? 'ok' : 'err';
   if (box.dataset.state !== state) {
     box.dataset.state = state;
-    document.getElementById('gwText').textContent = ok ? 'Gateway 已連線' : 'Gateway 無回應';
+    document.getElementById('gwText').textContent = ok ? '已連線' : '無回應';
   }
 }
 
@@ -330,6 +389,9 @@ forms.initForms();
 exportsUI.configure({ message: showMsg, changed: refreshNow });
 exportsUI.initExports();
 initCardActions();
+initMenus();
+initDialog();
+document.getElementById('msgClose').addEventListener('click', clearMsg);
 initFilters();
 
 document.addEventListener('visibilitychange', () => {
