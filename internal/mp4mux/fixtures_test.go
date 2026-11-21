@@ -57,11 +57,11 @@ func fixtureTrackOf(t testing.TB, ft fixtureTrack, stretch func(i int) int) Trac
 		if stretch != nil {
 			st = stretch(i)
 		}
-		fs = append(fs, FMP4Segment{Stretch: st, Load: Bytes(s)})
+		fs = append(fs, FMP4Segment{Stretch: st, Load: bytesLoader(s)})
 	}
-	tr, err := NewFMP4Track(init, fs)
+	tr, err := newFMP4Track(init, fs)
 	if err != nil {
-		t.Fatalf("NewFMP4Track: %v", err)
+		t.Fatalf("newFMP4Track: %v", err)
 	}
 	return tr
 }
