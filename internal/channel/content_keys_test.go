@@ -2,7 +2,6 @@ package channel
 
 import (
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -72,81 +71,6 @@ func TestValidateContentKeyRules(t *testing.T) {
 	}
 }
 
-func TestNormalizeKeyAlias(t *testing.T) {
-	cases := []struct {
-		name    string
-		in      Config
-		want    string
-		wantErr bool
-	}{
-		{"nothing", Config{}, "", false},
-		{"new name only", Config{KeyMode: KeyModeDecrypt}, KeyModeDecrypt, false},
-		{"old name only", Config{LegacyHLSKeyMode: KeyModeDecrypt}, KeyModeDecrypt, false},
-		{"both agree", Config{KeyMode: KeyModeDecrypt, LegacyHLSKeyMode: KeyModeDecrypt}, KeyModeDecrypt, false},
-		{"both disagree", Config{KeyMode: KeyModePassthrough, LegacyHLSKeyMode: KeyModeDecrypt}, "", true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := tc.in
-			err := cfg.NormalizeKeyAlias()
-			if (err != nil) != tc.wantErr {
-				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
-			}
-			if err == nil && (cfg.KeyMode != tc.want || cfg.LegacyHLSKeyMode != "") {
-				t.Errorf("got KeyMode=%q legacy=%q, want %q and empty", cfg.KeyMode, cfg.LegacyHLSKeyMode, tc.want)
-			}
-		})
-	}
-}
-
-// A channels.json written before key_mode existed still loads, and the next
-// save writes the new name only.
-func TestStoreLoadsLegacyHLSKeyModeAndSavesNewName(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "channels.json")
-	legacy := `{"old":{"mpd_url":"http://o/m.m3u8","source_type":"hls","hls_key_mode":"decrypt","enabled":true},
-		"plain":{"mpd_url":"http://o/a.mpd","enabled":true}}`
-	if err := os.WriteFile(path, []byte(legacy), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	s, err := NewStore(path)
-	if err != nil {
-		t.Fatalf("NewStore: %v", err)
-	}
-	got, _ := s.Get("old")
-	if got.KeyMode != KeyModeDecrypt || !got.DecryptOnIngest() {
-		t.Errorf("legacy channel KeyMode = %q, want decrypt", got.KeyMode)
-	}
-
-	if _, err := s.Update("plain", func(c *Config) { c.Title = "t" }); err != nil {
-		t.Fatalf("Update: %v", err)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(data), "hls_key_mode") {
-		t.Errorf("saved file still uses the old name:\n%s", data)
-	}
-	var onDisk map[string]map[string]any
-	if err := json.Unmarshal(data, &onDisk); err != nil {
-		t.Fatal(err)
-	}
-	if onDisk["old"]["key_mode"] != "decrypt" {
-		t.Errorf("saved key_mode = %v, want decrypt", onDisk["old"]["key_mode"])
-	}
-}
-
-func TestStoreRejectsConflictingKeyModeNames(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "channels.json")
-	body := `{"x":{"mpd_url":"http://o/a.mpd","key_mode":"passthrough","hls_key_mode":"decrypt"}}`
-	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := NewStore(path); err == nil {
-		t.Fatal("NewStore accepted a file naming two different key modes")
-	}
-}
-
 func TestStoreKeepsContentKeysAndClonesThem(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "channels.json")
 	s, err := NewStore(path)
@@ -180,10 +104,10 @@ func TestStoreKeepsContentKeysAndClonesThem(t *testing.T) {
 func TestMergedOperatorConfigPreservesKeyModeAndKeys(t *testing.T) {
 	current := Config{MPDURL: "http://o/a.mpd", KeyMode: KeyModeDecrypt, ContentKeys: []string{testKeyA}}
 	requested := Config{MPDURL: "http://o/b.mpd", KeyMode: KeyModePassthrough,
-		LegacyHLSKeyMode: "x", ContentKeys: []string{testKeyB}, Title: "new"}
+		ContentKeys: []string{testKeyB}, Title: "new"}
 	got := mergedOperatorConfig(requested, current, false)
-	if got.KeyMode != KeyModeDecrypt || got.LegacyHLSKeyMode != "" {
-		t.Errorf("KeyMode = %q legacy = %q, want decrypt and empty", got.KeyMode, got.LegacyHLSKeyMode)
+	if got.KeyMode != KeyModeDecrypt {
+		t.Errorf("KeyMode = %q, want decrypt", got.KeyMode)
 	}
 	if len(got.ContentKeys) != 1 || got.ContentKeys[0] != testKeyA {
 		t.Errorf("ContentKeys = %v, want the stored key only", got.ContentKeys)

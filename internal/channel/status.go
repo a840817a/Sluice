@@ -108,19 +108,13 @@ type PeriodStats struct {
 	Published int    `json:"published"`
 	Committed int    `json:"committed"`
 	Expired   int    `json:"expired"`
-	// Total is the number of segments the index currently holds, which is always
-	// exactly Published+Committed+Expired — the ring buffer it measures only grows
-	// on commit. It is therefore useless as a download denominator, despite the
-	// name: use ProgressStats.TotalSegments for that. Kept for compatibility.
-	Total int `json:"total"`
 }
 
 // storedSegments counts the segments an index already tracks, in any status.
 //
-// This is the sum PeriodStats.Total reports, and the only correct use for it: as
-// the count of what is on disk right now. It was never a meaningful denominator
-// for a download bar, because the ring buffer it measures only grows when a
-// segment is committed — so it always equalled the number already stored.
+// It is the count of what is on disk right now, not a denominator for a download
+// bar: the ring buffer only grows when a segment is committed, so it always
+// equals the number already stored.
 func storedSegments(ci *index.ChannelIndex) uint64 {
 	var n uint64
 	ci.ForEachRep(func(_ index.RepRef, rep *index.RepresentationState) {
@@ -166,7 +160,6 @@ func buildStatus(rt *Runtime) ChannelStatus {
 				ps.Expired += rep.Expired
 			}
 		}
-		ps.Total = ps.Published + ps.Committed + ps.Expired
 		stats[pl.ID] = ps
 	}
 

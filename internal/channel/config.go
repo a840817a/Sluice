@@ -1,8 +1,6 @@
 package channel
 
 import (
-	"fmt"
-
 	"github.com/a840817a/sluice/internal/cenc"
 )
 
@@ -46,10 +44,6 @@ type Config struct {
 	// republishes in the clear. It is set when the channel is created and never
 	// changes afterwards.
 	KeyMode string `json:"key_mode,omitempty"`
-	// LegacyHLSKeyMode is the old JSON name of KeyMode, still accepted when
-	// loading channels.json and in admin requests. NormalizeKeyAlias folds it
-	// into KeyMode and empties it, so nothing is ever written under the old name.
-	LegacyHLSKeyMode string `json:"hls_key_mode,omitempty"`
 	// ContentKeys are "kid:key" pairs (32 hex digits each) for decrypting a DASH
 	// source. Only DASH channels in decrypt mode carry them. They are secrets:
 	// responses show ContentKeyIDs instead (see PublicConfig).
@@ -123,22 +117,6 @@ func (c Config) canonicalKeyMode() string {
 		return KeyModePassthrough
 	}
 	return c.KeyMode
-}
-
-// NormalizeKeyAlias folds the legacy "hls_key_mode" name into KeyMode. Both
-// names given with different values is an error. It is a method rather than a
-// custom UnmarshalJSON because the admin's create request embeds Config, and a
-// promoted UnmarshalJSON would swallow the request's own fields.
-func (c *Config) NormalizeKeyAlias() error {
-	if c.LegacyHLSKeyMode == "" {
-		return nil
-	}
-	if c.KeyMode != "" && c.KeyMode != c.LegacyHLSKeyMode {
-		return fmt.Errorf("key_mode %q conflicts with hls_key_mode %q", c.KeyMode, c.LegacyHLSKeyMode)
-	}
-	c.KeyMode = c.LegacyHLSKeyMode
-	c.LegacyHLSKeyMode = ""
-	return nil
 }
 
 // DecryptOnIngest reports whether encrypted segments should be decrypted

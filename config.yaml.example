@@ -54,8 +54,6 @@ worker:
   fetch_workers: 4
   # 分段下載失敗後的最大重試次數（live 與 static 來源皆適用）
   max_retries_static: 5
-  # 保留欄位：目前 live 分段會依上游 DVR window 盡量抓取
-  live_usefulness_ttl: "30s"
   # 單一分段的最大位元組數。這是防止異常 origin 撐爆記憶體的上限，不是調校參數：
   # 正常情況由回應自己的 Content-Length 決定。留空/0 = 128 MiB。
   # 若合法分段被擋，log 會出現 "exceeds the size limit"，屆時再調高即可。

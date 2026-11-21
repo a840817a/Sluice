@@ -94,11 +94,11 @@ func TestBuildStatusCountsEveryPeriodAndRepresentation(t *testing.T) {
 
 	// p0 aggregates both AdaptationSets: video 2 published + 1 committed,
 	// audio 2 published + 1 expired.
-	if p := got["p0"]; p.Published != 4 || p.Committed != 1 || p.Expired != 1 || p.Total != 6 {
-		t.Errorf("p0 = %+v, want published=4 committed=1 expired=1 total=6", p)
+	if p := got["p0"]; p.Published != 4 || p.Committed != 1 || p.Expired != 1 {
+		t.Errorf("p0 = %+v, want published=4 committed=1 expired=1", p)
 	}
-	if p := got["p1"]; p.Published != 0 || p.Committed != 1 || p.Expired != 0 || p.Total != 1 {
-		t.Errorf("p1 = %+v, want published=0 committed=1 expired=0 total=1", p)
+	if p := got["p1"]; p.Published != 0 || p.Committed != 1 || p.Expired != 0 {
+		t.Errorf("p1 = %+v, want published=0 committed=1 expired=0", p)
 	}
 }
 
@@ -180,7 +180,7 @@ func TestBuildStatusIncludesPeriodsWithNoAdaptationSets(t *testing.T) {
 	}
 	if p, ok := got["p-empty"]; !ok {
 		t.Error("period with no AdaptationSets was dropped from the status")
-	} else if p.Published != 0 || p.Committed != 0 || p.Expired != 0 || p.Total != 0 {
+	} else if p.Published != 0 || p.Committed != 0 || p.Expired != 0 {
 		t.Errorf("p-empty = %+v, want all zeroes", p)
 	}
 }

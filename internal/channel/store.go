@@ -145,12 +145,6 @@ func (s *Store) load() error {
 	if err := json.Unmarshal(data, &s.channels); err != nil {
 		return err
 	}
-	// Files written before key_mode existed name it hls_key_mode.
-	for id, cfg := range s.channels {
-		if err := cfg.NormalizeKeyAlias(); err != nil {
-			return fmt.Errorf("channel store: channel %q: %w", id, err)
-		}
-	}
 	return nil
 }
 

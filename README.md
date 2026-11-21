@@ -244,7 +244,6 @@ upstream:
 worker:
   fetch_workers: 4                 # Parallel download workers per channel
   max_retries_static: 5            # Max fetch retries (live and static alike)
-  live_usefulness_ttl: "30s"       # Reserved; live fetches follow the origin's DVR window
   max_segment_bytes: 134217728     # Per-segment memory ceiling; 0 = 128 MiB default
 
 store:
@@ -354,7 +353,7 @@ Optional fields:
 |-------|-------------|
 | `title` | Display name in the admin UI |
 | `source_type` | `dash` (default) or `hls` |
-| `key_mode` | `passthrough` (default) or `decrypt`. Set at creation only; an edit that names a different mode is rejected with 400. The old name `hls_key_mode` is still accepted and is rewritten to `key_mode` on the next save. For DASH, see [DASH decrypt mode](#dash-decrypt-mode) |
+| `key_mode` | `passthrough` (default) or `decrypt`. Set at creation only; an edit that names a different mode is rejected with 400. For DASH, see [DASH decrypt mode](#dash-decrypt-mode) |
 | `content_keys` | `["<32 hex KID>:<32 hex key>", …]`; DASH with `key_mode` `decrypt` only, at least one, one per KID. Admin responses show `content_key_ids` instead of the keys. An edit never changes them; add more with `POST /admin/api/channels/{id}/keys` and `{"content_keys":[…]}` (409 if a KID is already stored, nothing is added) |
 | `playready_license_url`, `widevine_license_url` | License servers |
 | `enable_playready`, `enable_widevine` | Both default to true |

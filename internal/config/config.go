@@ -64,9 +64,6 @@ type WorkerConfig struct {
 	// 分段下載失敗後的最多重試次數。名稱沿用歷史，實際上 live 與 static
 	// 兩種來源的 requeue 都套用這個上限。
 	MaxRetriesStatic int `yaml:"max_retries_static"`
-	// Reserved/deprecated: live fetches currently follow the origin's DVR
-	// window so segments are retried while they are still advertised.
-	LiveUsefulnessTTL time.Duration `yaml:"live_usefulness_ttl"`
 	// 單一分段允許的最大位元組數。每個 worker 會把整個分段讀進記憶體，所以這是
 	// 防止異常 origin 撐爆記憶體的上限，而不是調校參數；正常情況由回應自己的
 	// Content-Length 決定。0 表示採用 fetch.DefaultMaxSegmentBytes（128 MiB）。
@@ -148,9 +145,6 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Worker.MaxRetriesStatic <= 0 {
 		c.Worker.MaxRetriesStatic = 5
-	}
-	if c.Worker.LiveUsefulnessTTL <= 0 {
-		c.Worker.LiveUsefulnessTTL = 30 * time.Second
 	}
 	if c.Worker.SegmentTimeout <= 0 {
 		c.Worker.SegmentTimeout = 30 * time.Second

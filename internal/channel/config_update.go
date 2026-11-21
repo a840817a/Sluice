@@ -54,7 +54,6 @@ func mergedOperatorConfig(requested, current Config, restoreLive bool) Config {
 	next := cloneConfig(requested)
 	next.Enabled = true
 	next.KeyMode = current.KeyMode
-	next.LegacyHLSKeyMode = ""
 	next.ContentKeys = slices.Clone(current.ContentKeys)
 	if !restoreLive {
 		next.IsVOD = current.IsVOD

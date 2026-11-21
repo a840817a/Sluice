@@ -102,25 +102,11 @@ func TestAdminListNeverShowsKeyValues(t *testing.T) {
 	}
 }
 
-func TestAdminCreateAcceptsLegacyHLSKeyMode(t *testing.T) {
+func TestAdminCreateRejectsContentKeysOnHLS(t *testing.T) {
 	admin := newTestAdminServer(t)
 	t.Cleanup(admin.manager.StopAll)
 
-	w := adminExec(admin, http.MethodPost, "/admin/api/channels", map[string]any{
-		"id": "legacy", "mpd_url": "http://127.0.0.1:1/m.m3u8", "source_type": "hls", "hls_key_mode": "decrypt",
-	}, nil)
-	if w.Code != http.StatusCreated {
-		t.Fatalf("create with the old name: %d %s", w.Code, w.Body.String())
-	}
-	got, _ := storeOf(t, admin).Get("legacy")
-	if got.KeyMode != ch.KeyModeDecrypt || got.LegacyHLSKeyMode != "" {
-		t.Errorf("stored KeyMode = %q legacy = %q, want decrypt and empty", got.KeyMode, got.LegacyHLSKeyMode)
-	}
-
 	for name, body := range map[string]map[string]any{
-		"names disagree": {"id": "bad", "mpd_url": "http://127.0.0.1:1/m.m3u8", "source_type": "hls",
-			"hls_key_mode": "decrypt", "key_mode": "passthrough"},
-		"unknown value": {"id": "bad", "mpd_url": "http://127.0.0.1:1/m.m3u8", "hls_key_mode": "sample-aes"},
 		"keys on an hls channel": {"id": "bad", "mpd_url": "http://127.0.0.1:1/m.m3u8", "source_type": "hls",
 			"content_keys": []string{keyA}},
 	} {
@@ -194,9 +180,7 @@ func TestAdminUpdateKeyModeIsImmutable(t *testing.T) {
 	}
 
 	for name, extra := range map[string]map[string]any{
-		"to passthrough":     {"key_mode": "passthrough"},
-		"old name":           {"hls_key_mode": "passthrough"},
-		"cannot be unlocked": {"key_mode": "decrypt", "hls_key_mode": "passthrough"},
+		"to passthrough": {"key_mode": "passthrough"},
 	} {
 		if w := put(extra); w.Code != http.StatusBadRequest {
 			t.Errorf("%s: got %d %s, want 400", name, w.Code, w.Body.String())
