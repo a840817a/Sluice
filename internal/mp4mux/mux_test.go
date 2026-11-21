@@ -3,6 +3,7 @@ package mp4mux
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"math"
 	"testing"
@@ -500,6 +501,8 @@ func TestCodecParamsDiffer(t *testing.T) {
 		})
 	}
 }
+
+func be32(v uint32) []byte { return binary.BigEndian.AppendUint32(nil, v) }
 
 func rawBox(typ, body string) []byte {
 	return append(be32(uint32(8+len(body))), append([]byte(typ), body...)...)
