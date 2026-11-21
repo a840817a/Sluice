@@ -12,9 +12,7 @@ import (
 //
 // These are domain invariants, not HTTP concerns: what counts as a usable
 // source type, key mode, or source URL is a property of a channel, and the
-// admin API is only one caller. The error strings are nevertheless part of that
-// API's response contract — clients key on the "mpd_url: " prefix — so they are
-// reproduced verbatim rather than reworded.
+// admin API is only one caller.
 func (c Config) Validate() error {
 	if err := c.ValidateUpdate(); err != nil {
 		return err
