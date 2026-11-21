@@ -380,7 +380,7 @@ func (m *Manager) awaitStaticOrigin(ctx context.Context, rt *Runtime) {
 			}
 			if _, ok := rt.modes.PromoteStatic(); ok {
 				rt.setStaticIngestStart(time.Now())
-				slog.Info("upstream is a finished asset, ingesting", "channel", rt.ID)
+				slog.Info("origin is a finished asset, ingesting", "channel", rt.ID)
 			}
 			return
 		}
@@ -419,7 +419,7 @@ func (m *Manager) superviseSource(ctx context.Context, rt *Runtime, cfg Config) 
 			// does come back is picked up (and lifts the suppression) instead
 			// of the restore being undone within seconds.
 			if !rt.autoVODAllowed() {
-				slog.Info("source completed while auto-VOD is suppressed, waiting for upstream to resume",
+				slog.Info("source completed while auto-VOD is suppressed, waiting for origin to resume",
 					"channel", rt.ID, "backoff", backoff)
 				select {
 				case <-ctx.Done():

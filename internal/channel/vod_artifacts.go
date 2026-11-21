@@ -146,7 +146,7 @@ func (a vodArtifacts) persistDASHManifests() []string {
 		warnings = append(warnings, fmt.Sprintf("write served manifest: %v", err))
 	}
 	if err := store.WriteDurable(filepath.Join(a.dir, vodOriginFile), a.rawMPD, 0o644); err != nil {
-		warnings = append(warnings, fmt.Sprintf("write upstream MPD: %v", err))
+		warnings = append(warnings, fmt.Sprintf("write origin MPD: %v", err))
 	}
 	if len(warnings) == 0 {
 		slog.Info("VOD artifacts saved", "channel", a.id, "dir", a.dir)

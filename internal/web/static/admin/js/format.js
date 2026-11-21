@@ -95,7 +95,7 @@ export function modeClass(mode) {
 }
 
 /**
- * Upstream protocol label. An absent source_type means DASH, which is what every
+ * Origin protocol label. An absent source_type means DASH, which is what every
  * channel created before HLS support has.
  */
 export function sourceLabel(sourceType) {

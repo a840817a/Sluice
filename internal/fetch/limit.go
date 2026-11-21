@@ -8,7 +8,7 @@ import (
 
 // ErrTooLarge reports that an origin response exceeded the size the caller was
 // willing to hold in memory.
-var ErrTooLarge = errors.New("upstream response too large")
+var ErrTooLarge = errors.New("origin response too large")
 
 const (
 	// DefaultMaxSegmentBytes bounds a single media segment held in memory. Every

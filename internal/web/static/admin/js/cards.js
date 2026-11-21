@@ -184,7 +184,7 @@ function renderProgress(refs, status) {
   const up = fmt.since(p.started_at);
   patchText(refs.metaUptime, up ? `已運行 ${up}` : '');
 
-  // Why the channel has or has not settled into VOD: the upstream's own
+  // Why the channel has or has not settled into VOD: the origin's own
   // end-of-stream signal. A single playlist that never reaches ENDLIST holds
   // the whole channel in live, and this line is what names it.
   patchText(refs.metaSource, sourceLabel(status.source_status));
@@ -223,7 +223,7 @@ function patchStat(numEl, unitEl, formatted) {
   patchText(unitEl, formatted ? formatted.slice(at + 1) : '');
 }
 
-/** Renders the upstream's end-of-stream signal, or '' when it has not said. */
+/** Renders the origin's end-of-stream signal, or '' when it has not said. */
 function sourceLabel(src) {
   if (!src) return '';
   if (src.upstream_type) return `上游 ${src.upstream_type}`;

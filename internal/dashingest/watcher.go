@@ -149,7 +149,7 @@ func (w *Watcher) Run(ctx context.Context) error {
 			// whole timeline, so any tail segments the last dynamic MPD had
 			// already rolled out of its window get enqueued before we stop.
 			if p.Type == imdp.PresentationStatic {
-				slog.Info("upstream stream ended", "channel", w.channelID)
+				slog.Info("origin stream ended", "channel", w.channelID)
 				return nil
 			}
 			// Adjust interval if the MPD changed it.
@@ -274,7 +274,7 @@ func (w *Watcher) SetParsedMPD(p *imdp.ParsedMPD, raw []byte) {
 func (w *Watcher) fetchMPD(ctx context.Context) (*imdp.ParsedMPD, error) {
 	data, err := w.origin.Get(ctx, w.client, w.cfg.Origin.SourceURL, fetch.MaxManifestBytes)
 	if se := (*fetch.StatusError)(nil); errors.As(err, &se) {
-		return nil, fmt.Errorf("upstream MPD status %d", se.Code)
+		return nil, fmt.Errorf("origin MPD status %d", se.Code)
 	}
 	if err != nil {
 		return nil, err

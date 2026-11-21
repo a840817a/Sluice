@@ -680,7 +680,7 @@ func (w *Watcher) enqueueNew(ctx context.Context, v variant, st *variantState, m
 		if acrossRestart {
 			previous, prevValue = "highest_held", st.lastSeq
 		}
-		slog.Warn("upstream media sequence went backwards; treating as a stream reset",
+		slog.Warn("origin media sequence went backwards; treating as a stream reset",
 			"channel", w.channelID,
 			"rep", v.RepID,
 			previous, prevValue,
@@ -716,7 +716,7 @@ func (w *Watcher) enqueueNew(ctx context.Context, v variant, st *variantState, m
 			// A new segment at the live edge: place it on the accumulating
 			// timeline and advance.
 			if st.seen && seg.SeqNo > st.lastSeq+1 {
-				slog.Warn("HLS segments missed, upstream window advanced past the gateway",
+				slog.Warn("HLS segments missed, origin window advanced past the gateway",
 					"channel", w.channelID,
 					"rep", v.RepID,
 					"missed", seg.SeqNo-st.lastSeq-1,
@@ -899,7 +899,7 @@ func (w *Watcher) fetchMedia(ctx context.Context, playlistURL string) (*hlssrc.M
 func (w *Watcher) fetch(ctx context.Context, rawURL string) ([]byte, error) {
 	data, err := w.origin.Get(ctx, w.client, rawURL, fetch.MaxManifestBytes)
 	if se := (*fetch.StatusError)(nil); errors.As(err, &se) {
-		return nil, fmt.Errorf("upstream playlist status %d for %s", se.Code, rawURL)
+		return nil, fmt.Errorf("origin playlist status %d for %s", se.Code, rawURL)
 	}
 	return data, err
 }

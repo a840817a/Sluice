@@ -4,7 +4,7 @@
 # Local scratch: built binaries, ad-hoc configs, capture dumps.
 /tmp/
 
-# Real config carries admin credentials and upstream URLs; only the example
+# Real config carries admin credentials and origin URLs; only the example
 # belongs in the repo. The same applies to .env, which holds the container's
 # admin password and host-specific values.
 /config.yaml

@@ -66,7 +66,7 @@ CMD ["-config", "/etc/sluice/config.yaml"]
 
 # --- runtime: the default target -----------------------------------------
 #
-# distroless/static ships a CA bundle (needed: the gateway fetches upstream over
+# distroless/static ships a CA bundle (needed: the gateway fetches the origin over
 # HTTPS) and tzdata, runs as uid 65532, and contains no shell or package
 # manager. Must remain the last stage so a plain `docker build` selects it.
 FROM gcr.io/distroless/static-debian12:nonroot AS runtime
