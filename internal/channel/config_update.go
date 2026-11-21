@@ -100,7 +100,7 @@ func (m *Manager) RestoreToLive(ctx context.Context, id string) error {
 		return ErrChannelNotFound
 	}
 	if !cfg.IsVOD {
-		return fmt.Errorf("channel %q is not in VOD mode", id)
+		return fmt.Errorf("%w: channel %q is not VOD", ErrWrongMode, id)
 	}
 	if err := m.errIfExportActive(id); err != nil {
 		return err

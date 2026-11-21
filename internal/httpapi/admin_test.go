@@ -532,7 +532,7 @@ func TestAdminTransitionToVODRejectsAChannelThatIsNotRunning(t *testing.T) {
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400 (body %s)", w.Code, w.Body.String())
 	}
-	if body := w.Body.String(); !strings.Contains(body, "not running") {
+	if body := w.Body.String(); !strings.Contains(body, "not found") {
 		t.Errorf("body = %q, want it to say why the transition was refused", body)
 	}
 }

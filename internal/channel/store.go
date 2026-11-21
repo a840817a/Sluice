@@ -89,7 +89,7 @@ func (s *Store) update(id string, fn func(*Config)) (merged Config, syncErr, err
 	defer s.mu.Unlock()
 	cfg, ok := s.channels[id]
 	if !ok {
-		return Config{}, nil, fmt.Errorf("channel %q not found", id)
+		return Config{}, nil, fmt.Errorf("%w: %q", ErrChannelNotFound, id)
 	}
 	updated := cloneConfig(*cfg)
 	fn(&updated)
@@ -109,7 +109,7 @@ func (s *Store) Delete(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.channels[id]; !ok {
-		return fmt.Errorf("channel %q not found", id)
+		return fmt.Errorf("%w: %q", ErrChannelNotFound, id)
 	}
 	next := maps.Clone(s.channels)
 	delete(next, id)

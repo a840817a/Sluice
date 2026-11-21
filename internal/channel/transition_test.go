@@ -2,6 +2,7 @@ package channel
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -56,7 +57,7 @@ func TestTransitionToVODRefusesWhatItCannotTransition(t *testing.T) {
 		{
 			name:    "channel not running",
 			setup:   func(*testing.T, *Manager) {},
-			wantErr: "not running",
+			wantErr: "not found",
 		},
 		{
 			// Already finished. Transitioning again would rebuild the index and
@@ -65,7 +66,7 @@ func TestTransitionToVODRefusesWhatItCannotTransition(t *testing.T) {
 			setup: func(t *testing.T, m *Manager) {
 				registerRuntime(t, m, "c", ModeVOD)
 			},
-			wantErr: "not in live or static-ingesting mode",
+			wantErr: "wrong mode",
 		},
 		{
 			// A transition is already under way; a second one would race it.
@@ -73,7 +74,7 @@ func TestTransitionToVODRefusesWhatItCannotTransition(t *testing.T) {
 			setup: func(t *testing.T, m *Manager) {
 				registerRuntime(t, m, "c", ModeTransitioning)
 			},
-			wantErr: "not in live or static-ingesting mode",
+			wantErr: "wrong mode",
 		},
 	}
 
@@ -88,6 +89,33 @@ func TestTransitionToVODRefusesWhatItCannotTransition(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tc.wantErr) {
 				t.Errorf("error = %q, want it to mention %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// TestTransitionToVODRefusals pins how each refusal classifies itself, because
+// the HTTP API reports the class and nothing else.
+func TestTransitionToVODRefusals(t *testing.T) {
+	m := managerForTransition(t)
+	if err := m.store.Put("stored", Config{}); err != nil {
+		t.Fatal(err)
+	}
+	registerRuntime(t, m, "vod", ModeVOD)
+
+	for _, tc := range []struct {
+		name string
+		id   string
+		want error
+	}{
+		{"unknown id", "nosuch", ErrChannelNotFound},
+		{"stored but not running", "stored", ErrChannelNotRunning},
+		{"already VOD", "vod", ErrWrongMode},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := m.TransitionToVOD(tc.id)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("TransitionToVOD(%q) = %v, want it to wrap %v", tc.id, err, tc.want)
 			}
 		})
 	}
