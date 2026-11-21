@@ -64,7 +64,7 @@ func gatedFinishChannel(t *testing.T, finished bool) (*Manager, *Runtime, *Store
 	t.Cleanup(m.StopAll)
 	done := make(chan struct{})
 	m.SetOnVODReady(func(rt *Runtime) { close(done) })
-	cc := Config{SourceType: SourceHLS, MPDURL: origin.URL + "/master.m3u8", Enabled: true}
+	cc := Config{SourceType: SourceHLS, SourceURL: origin.URL + "/master.m3u8", Enabled: true}
 	if err := st.Put("finish", cc); err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +277,7 @@ func TestVODCompletionWaitsForPassthroughKey(t *testing.T) {
 			t.Cleanup(m.StopAll)
 			done := make(chan struct{})
 			m.SetOnVODReady(func(*Runtime) { close(done) })
-			rt, err := m.startForTest(context.Background(), "keys", Config{SourceType: SourceHLS, KeyMode: KeyModePassthrough, MPDURL: origin.URL + "/master.m3u8", Enabled: true})
+			rt, err := m.startForTest(context.Background(), "keys", Config{SourceType: SourceHLS, KeyMode: KeyModePassthrough, SourceURL: origin.URL + "/master.m3u8", Enabled: true})
 			if err != nil {
 				t.Fatal(err)
 			}

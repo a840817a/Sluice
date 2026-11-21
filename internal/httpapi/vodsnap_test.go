@@ -29,8 +29,8 @@ func TestVODTransitionSnapshotsManifestToDisk(t *testing.T) {
 	t.Cleanup(func() { _ = mgr.Stop("vodsnap") })
 
 	if _, err := createChannel(mgr, context.Background(), "vodsnap", ch.Config{
-		MPDURL:  origin.URL + "/manifest.mpd",
-		Enabled: true,
+		SourceURL: origin.URL + "/manifest.mpd",
+		Enabled:   true,
 	}); err != nil {
 		t.Fatalf("start: %v", err)
 	}

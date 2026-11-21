@@ -24,8 +24,8 @@ func (c Config) Validate() error {
 // carries key material (the stored keys are kept), so those rules apply to
 // creation and to the stored config, not to the request.
 func (c Config) ValidateUpdate() error {
-	if err := validateSourceURL(c.MPDURL); err != nil {
-		return fmt.Errorf("mpd_url: %w", err)
+	if err := validateSourceURL(c.SourceURL); err != nil {
+		return fmt.Errorf("source_url: %w", err)
 	}
 	if err := validateSourceType(c.SourceType); err != nil {
 		return err
@@ -99,10 +99,10 @@ func validateSourceURL(rawURL string) error {
 		return fmt.Errorf("invalid URL: %w", err)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf("mpd_url must use http or https scheme")
+		return fmt.Errorf("source_url must use http or https scheme")
 	}
 	if u.Host == "" {
-		return fmt.Errorf("mpd_url must include a host")
+		return fmt.Errorf("source_url must include a host")
 	}
 	return nil
 }

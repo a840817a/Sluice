@@ -40,7 +40,7 @@ func TestConfigEditPreservesVODCompletedDuringRequest(t *testing.T) {
 	t.Cleanup(admin.manager.StopAll)
 	cfg := liveChannel()
 	origin := startEmptyLiveHLSOrigin(t)
-	cfg.MPDURL = origin.URL + "/master.m3u8"
+	cfg.SourceURL = origin.URL + "/master.m3u8"
 	completed := make(chan struct{})
 	admin.manager.SetOnVODReady(func(*ch.Runtime) { close(completed) })
 	rt, err := createChannel(admin.manager, context.Background(), "edit", cfg)
@@ -150,7 +150,7 @@ func TestConfigEditPersistenceFailureKeepsCommittedSettings(t *testing.T) {
 			next.Title = "must not become visible"
 			next.FetchHeaders = []ch.Header{{Name: "X-Token", Value: "must not rotate"}}
 			if restart {
-				next.MPDURL = "http://127.0.0.1:2/new.m3u8"
+				next.SourceURL = "http://127.0.0.1:2/new.m3u8"
 			}
 			response := adminExec(admin, http.MethodPut, "/admin/api/channels/edit", next,
 				map[string]string{"channelID": "edit"})

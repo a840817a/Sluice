@@ -60,7 +60,7 @@ func newEndOfStreamWatcher(t *testing.T, mpdURL string) *Watcher {
 	t.Helper()
 	cfg := config.Config{
 		Store:    config.StoreConfig{DataDir: t.TempDir()},
-		Upstream: config.UpstreamConfig{MPDURL: mpdURL, PollInterval: 100 * time.Millisecond},
+		Upstream: config.UpstreamConfig{SourceURL: mpdURL, PollInterval: 100 * time.Millisecond},
 		Worker:   config.WorkerConfig{FetchWorkers: 1, MaxRetriesStatic: 1},
 		Window:   config.WindowConfig{Depth: time.Hour},
 	}

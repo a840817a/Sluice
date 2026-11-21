@@ -5,34 +5,34 @@ import "testing"
 // Config.Validate is shared by the admin API's create and update handlers,
 // and its error strings reach clients verbatim. httpapi's own tests only ever
 // print response bodies inside failure messages, so without this the text —
-// including the "mpd_url: " prefix clients key on — is free to drift.
+// including the "source_url: " prefix clients key on — is free to drift.
 func TestConfigValidate(t *testing.T) {
 	cases := []struct {
 		name    string
 		cfg     Config
 		wantErr string // "" means the config must be accepted
 	}{
-		{"valid dash", Config{MPDURL: "http://example.com/live.mpd"}, ""},
+		{"valid dash", Config{SourceURL: "http://example.com/live.mpd"}, ""},
 		{"valid hls passthrough", Config{
-			MPDURL:     "https://example.com/index.m3u8",
+			SourceURL:  "https://example.com/index.m3u8",
 			SourceType: SourceHLS,
 			KeyMode:    KeyModePassthrough,
 		}, ""},
 		{"empty source type and key mode default", Config{
-			MPDURL: "http://example.com/live.mpd",
+			SourceURL: "http://example.com/live.mpd",
 		}, ""},
 
-		{"bad scheme keeps the mpd_url prefix", Config{MPDURL: "file:///etc/passwd"},
-			"mpd_url: mpd_url must use http or https scheme"},
-		{"empty url keeps the mpd_url prefix", Config{MPDURL: ""},
-			"mpd_url: mpd_url must use http or https scheme"},
+		{"bad scheme keeps the source_url prefix", Config{SourceURL: "file:///etc/passwd"},
+			"source_url: source_url must use http or https scheme"},
+		{"empty url keeps the source_url prefix", Config{SourceURL: ""},
+			"source_url: source_url must use http or https scheme"},
 		{"bad source type", Config{
-			MPDURL:     "http://example.com/live.mpd",
+			SourceURL:  "http://example.com/live.mpd",
 			SourceType: "rtmp",
 		}, `source_type must be "dash" or "hls"`},
 		{"bad key mode", Config{
-			MPDURL:  "http://example.com/live.mpd",
-			KeyMode: "sample-aes",
+			SourceURL: "http://example.com/live.mpd",
+			KeyMode:   "sample-aes",
 		}, `key_mode must be "passthrough" or "decrypt"`},
 	}
 

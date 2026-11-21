@@ -130,7 +130,7 @@ func (w *Watcher) Run(ctx context.Context) error {
 			if err != nil {
 				slog.Warn("MPD poll failed",
 					"channel", w.channelID,
-					"url", w.cfg.Upstream.MPDURL,
+					"url", w.cfg.Upstream.SourceURL,
 					"err", err,
 				)
 				// A failing origin is a live condition, not a historical event:
@@ -272,7 +272,7 @@ func (w *Watcher) SetParsedMPD(p *imdp.ParsedMPD, raw []byte) {
 }
 
 func (w *Watcher) fetchMPD(ctx context.Context) (*imdp.ParsedMPD, error) {
-	data, err := w.origin.Get(ctx, w.client, w.cfg.Upstream.MPDURL, fetch.MaxManifestBytes)
+	data, err := w.origin.Get(ctx, w.client, w.cfg.Upstream.SourceURL, fetch.MaxManifestBytes)
 	if se := (*fetch.StatusError)(nil); errors.As(err, &se) {
 		return nil, fmt.Errorf("upstream MPD status %d", se.Code)
 	}
@@ -354,7 +354,7 @@ func (w *Watcher) processMPD(ctx context.Context, p *imdp.ParsedMPD) {
 // segments as DiscoverTasks describes.
 func (w *Watcher) discoverTasks(ctx context.Context, p *imdp.ParsedMPD, lastKnown, presentMax map[string]uint64, knownSegs map[string]map[uint64]struct{}) ([]*queue.SegmentTask, bool) {
 	// Prefer MPD-level BaseURL over computed directory URL.
-	baseURL := mpdDirURL(w.cfg.Upstream.MPDURL)
+	baseURL := mpdDirURL(w.cfg.Upstream.SourceURL)
 	if p.BaseURL != "" {
 		baseURL = resolveBaseURL(baseURL, p.BaseURL)
 	}

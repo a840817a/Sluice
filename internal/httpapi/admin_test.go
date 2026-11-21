@@ -121,7 +121,7 @@ func decodeUpdate(t *testing.T, w *httptest.ResponseRecorder) updateResponse {
 // run but no origin is contacted. Mirrors channel.deadChannel.
 func liveChannel() ch.Config {
 	return ch.Config{
-		MPDURL:     "http://127.0.0.1:1/index.m3u8",
+		SourceURL:  "http://127.0.0.1:1/index.m3u8",
 		SourceType: ch.SourceHLS,
 		Enabled:    true,
 	}
@@ -136,7 +136,7 @@ func TestHandleUpdateChannel_HotAppliesWithoutRestart(t *testing.T) {
 	t.Cleanup(admin.manager.StopAll)
 
 	body := map[string]interface{}{
-		"mpd_url":               liveChannel().MPDURL, // unchanged
+		"source_url":            liveChannel().SourceURL, // unchanged
 		"source_type":           "hls",
 		"title":                 "renamed",
 		"playready_license_url": "http://drm.example.com/pr",
@@ -173,7 +173,7 @@ func TestHandleUpdateChannel_RestartsOnFrozenField(t *testing.T) {
 	t.Cleanup(admin.manager.StopAll)
 
 	body := map[string]interface{}{
-		"mpd_url":     "http://127.0.0.1:2/other.m3u8",
+		"source_url":  "http://127.0.0.1:2/other.m3u8",
 		"source_type": "hls",
 	}
 	w := adminExec(admin, http.MethodPut, "/admin/api/channels/ch1", body,
@@ -184,10 +184,10 @@ func TestHandleUpdateChannel_RestartsOnFrozenField(t *testing.T) {
 
 	got := decodeUpdate(t, w)
 	if !got.Restarted {
-		t.Error("restarted = false after changing mpd_url, want true")
+		t.Error("restarted = false after changing source_url, want true")
 	}
-	if len(got.RestartFields) != 1 || got.RestartFields[0] != "mpd_url" {
-		t.Errorf("restart_fields = %v, want [mpd_url]", got.RestartFields)
+	if len(got.RestartFields) != 1 || got.RestartFields[0] != "source_url" {
+		t.Errorf("restart_fields = %v, want [source_url]", got.RestartFields)
 	}
 	if now := admin.manager.Get("ch1"); now == rt {
 		t.Error("runtime unchanged; the channel was not actually restarted")
@@ -206,7 +206,7 @@ func TestHandleUpdateChannel_StartsStoppedChannel(t *testing.T) {
 	if admin.manager.Get("ch1") != nil {
 		t.Fatal("channel should not be running yet")
 	}
-	body := map[string]interface{}{"mpd_url": liveChannel().MPDURL, "source_type": "hls", "title": "x"}
+	body := map[string]interface{}{"source_url": liveChannel().SourceURL, "source_type": "hls", "title": "x"}
 	w := adminExec(admin, http.MethodPut, "/admin/api/channels/ch1", body,
 		map[string]string{"channelID": "ch1"})
 	if w.Code != http.StatusOK {
@@ -268,7 +268,7 @@ func TestHandleRestartChannel_NotFound(t *testing.T) {
 func TestHandleCreateChannel_InvalidChannelID(t *testing.T) {
 	admin := newTestAdminServer(t)
 	w := adminExec(admin, http.MethodPost, "/admin/api/channels",
-		map[string]interface{}{"id": "bad id!", "mpd_url": "http://example.com/stream.mpd"}, nil)
+		map[string]interface{}{"id": "bad id!", "source_url": "http://example.com/stream.mpd"}, nil)
 	if w.Code != http.StatusBadRequest {
 		t.Errorf("expected 400 for invalid channel ID, got %d: %s", w.Code, w.Body.String())
 	}
@@ -277,7 +277,7 @@ func TestHandleCreateChannel_InvalidChannelID(t *testing.T) {
 func TestHandleCreateChannel_InvalidURLScheme(t *testing.T) {
 	admin := newTestAdminServer(t)
 	w := adminExec(admin, http.MethodPost, "/admin/api/channels",
-		map[string]interface{}{"id": "testch", "mpd_url": "file:///etc/passwd"}, nil)
+		map[string]interface{}{"id": "testch", "source_url": "file:///etc/passwd"}, nil)
 	if w.Code != http.StatusBadRequest {
 		t.Errorf("expected 400 for file:// scheme, got %d: %s", w.Code, w.Body.String())
 	}
@@ -286,9 +286,9 @@ func TestHandleCreateChannel_InvalidURLScheme(t *testing.T) {
 func TestHandleCreateChannel_EmptyURL(t *testing.T) {
 	admin := newTestAdminServer(t)
 	w := adminExec(admin, http.MethodPost, "/admin/api/channels",
-		map[string]interface{}{"id": "testch", "mpd_url": ""}, nil)
+		map[string]interface{}{"id": "testch", "source_url": ""}, nil)
 	if w.Code != http.StatusBadRequest {
-		t.Errorf("expected 400 for empty mpd_url, got %d: %s", w.Code, w.Body.String())
+		t.Errorf("expected 400 for empty source_url, got %d: %s", w.Code, w.Body.String())
 	}
 }
 
@@ -298,12 +298,12 @@ func TestHandleCreateChannel_DuplicateID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store init: %v", err)
 	}
-	_ = store.Put("dup", ch.Config{MPDURL: "http://example.com/a.mpd", Enabled: true})
+	_ = store.Put("dup", ch.Config{SourceURL: "http://example.com/a.mpd", Enabled: true})
 	mgr := ch.NewManager(config.Config{Store: config.StoreConfig{DataDir: dir}}, store)
 	admin := NewAdminServer(context.Background(), mgr)
 
 	w := adminExec(admin, http.MethodPost, "/admin/api/channels",
-		map[string]interface{}{"id": "dup", "mpd_url": "http://example.com/b.mpd"}, nil)
+		map[string]interface{}{"id": "dup", "source_url": "http://example.com/b.mpd"}, nil)
 	if w.Code != http.StatusConflict {
 		t.Errorf("expected 409 for duplicate channel, got %d: %s", w.Code, w.Body.String())
 	}
@@ -331,9 +331,9 @@ func TestHandleChannelStatus_NotFound(t *testing.T) {
 // the channel is looked up before the body is judged.
 func TestHandleUpdateChannel_NotFound(t *testing.T) {
 	for name, body := range map[string]string{
-		"valid config":   `{"mpd_url":"http://example.com/x.mpd"}`,
+		"valid config":   `{"source_url":"http://example.com/x.mpd"}`,
 		"invalid JSON":   `{`,
-		"invalid config": `{"mpd_url":""}`,
+		"invalid config": `{"source_url":""}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			admin := newTestAdminServer(t)
@@ -362,7 +362,7 @@ func TestHandleUpdateChannel_PreservesInternalVODState(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldCfg := ch.Config{
-		MPDURL:              "http://example.com/original.mpd",
+		SourceURL:           "http://example.com/original.mpd",
 		PlayReadyLicenseURL: "http://example.com/pr",
 		WidevineLicenseURL:  "http://example.com/wv",
 		Enabled:             true,
@@ -373,7 +373,7 @@ func TestHandleUpdateChannel_PreservesInternalVODState(t *testing.T) {
 	}
 
 	body := map[string]interface{}{
-		"mpd_url":               "http://example.com/updated.mpd",
+		"source_url":            "http://example.com/updated.mpd",
 		"playready_license_url": "http://example.com/pr2",
 		"widevine_license_url":  "http://example.com/wv2",
 		"enable_playready":      false,
@@ -414,8 +414,8 @@ func TestAdminDeleteChannelRemovesConfigButNotSegments(t *testing.T) {
 	admin, dataDir := newTestAdminServerIn(t)
 
 	if w := adminExec(admin, http.MethodPost, "/admin/api/channels", map[string]any{
-		"id":      "gone",
-		"mpd_url": "http://origin/manifest.mpd",
+		"id":         "gone",
+		"source_url": "http://origin/manifest.mpd",
 	}, nil); w.Code != http.StatusCreated {
 		t.Fatalf("create: status %d, body %s", w.Code, w.Body.String())
 	}
@@ -452,8 +452,8 @@ func TestAdminDeleteChannelRemovesConfigButNotSegments(t *testing.T) {
 func TestAdminDeleteChannelWithPurgeRemovesItsData(t *testing.T) {
 	admin, dataDir := newTestAdminServerIn(t)
 	if w := adminExec(admin, http.MethodPost, "/admin/api/channels", map[string]any{
-		"id":      "gone",
-		"mpd_url": "http://origin/manifest.mpd",
+		"id":         "gone",
+		"source_url": "http://origin/manifest.mpd",
 	}, nil); w.Code != http.StatusCreated {
 		t.Fatalf("create: status %d, body %s", w.Code, w.Body.String())
 	}
@@ -499,9 +499,9 @@ func TestAdminDeleteStopsARunningChannel(t *testing.T) {
 	admin := newTestAdminServer(t)
 
 	if w := adminExec(admin, http.MethodPost, "/admin/api/channels", map[string]any{
-		"id":      "running",
-		"mpd_url": origin.URL + "/manifest.mpd",
-		"enabled": true,
+		"id":         "running",
+		"source_url": origin.URL + "/manifest.mpd",
+		"enabled":    true,
 	}, nil); w.Code != http.StatusCreated {
 		t.Fatalf("create: status %d, body %s", w.Code, w.Body.String())
 	}
@@ -542,9 +542,9 @@ func TestAdminTransitionToVODAcceptsARunningChannel(t *testing.T) {
 	admin := newTestAdminServer(t)
 
 	if w := adminExec(admin, http.MethodPost, "/admin/api/channels", map[string]any{
-		"id":      "live",
-		"mpd_url": origin.URL + "/manifest.mpd",
-		"enabled": true,
+		"id":         "live",
+		"source_url": origin.URL + "/manifest.mpd",
+		"enabled":    true,
 	}, nil); w.Code != http.StatusCreated {
 		t.Fatalf("create: status %d, body %s", w.Code, w.Body.String())
 	}

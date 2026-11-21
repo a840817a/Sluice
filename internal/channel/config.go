@@ -48,10 +48,9 @@ type Config struct {
 	// source. Only DASH channels in decrypt mode carry them. They are secrets:
 	// responses show ContentKeyIDs instead (see PublicConfig).
 	ContentKeys []string `json:"content_keys,omitempty"`
-	// MPDURL is the source URL. Despite the name it holds the HLS
-	// playlist URL for HLS channels too; the field keeps its original name and
-	// JSON tag so existing stored configs and the admin UI stay valid.
-	MPDURL              string `json:"mpd_url"`
+	// SourceURL is the source URL: the MPD URL for DASH channels, the
+	// playlist URL for HLS channels.
+	SourceURL           string `json:"source_url"`
 	PlayReadyLicenseURL string `json:"playready_license_url"`
 	WidevineLicenseURL  string `json:"widevine_license_url"`
 	// EnablePlayReady and EnableWidevine are pointers so older channel configs

@@ -78,7 +78,7 @@ func TestDASHOriginRestartStartsANewPeriod(t *testing.T) {
 		Window:   config.WindowConfig{Depth: time.Hour},
 	}
 	mgr := newTestManager(t, cfg)
-	if _, err := createChannel(mgr, context.Background(), "dr", ch.Config{MPDURL: origin.URL + "/manifest.mpd", Enabled: true}); err != nil {
+	if _, err := createChannel(mgr, context.Background(), "dr", ch.Config{SourceURL: origin.URL + "/manifest.mpd", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = mgr.Stop("dr") })

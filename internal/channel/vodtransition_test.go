@@ -105,7 +105,7 @@ func TestOriginEndTransitionsToVOD(t *testing.T) {
 	origin := startEndedHLSOrigin(t, 3)
 	m, store, _ := managerWithStore(t)
 
-	cfg := Config{MPDURL: origin.URL + "/master.m3u8", SourceType: SourceHLS, Enabled: true}
+	cfg := Config{SourceURL: origin.URL + "/master.m3u8", SourceType: SourceHLS, Enabled: true}
 	if err := store.Put("ch", cfg); err != nil {
 		t.Fatalf("put: %v", err)
 	}
@@ -134,7 +134,7 @@ func TestWindowModeChannelStillTransitions(t *testing.T) {
 	m, store, _ := managerWithStore(t)
 
 	cfg := Config{
-		MPDURL:          origin.URL + "/master.m3u8",
+		SourceURL:       origin.URL + "/master.m3u8",
 		SourceType:      SourceHLS,
 		Enabled:         true,
 		KeepAllSegments: BoolPtr(false),
@@ -166,7 +166,7 @@ func TestRestoreToLiveSuppressesImmediateRetransition(t *testing.T) {
 	origin := startEndedHLSOrigin(t, 3)
 	m, store, dataDir := managerWithStore(t)
 
-	cfg := Config{MPDURL: origin.URL + "/master.m3u8", SourceType: SourceHLS, Enabled: true}
+	cfg := Config{SourceURL: origin.URL + "/master.m3u8", SourceType: SourceHLS, Enabled: true}
 	if err := store.Put("ch", cfg); err != nil {
 		t.Fatalf("put: %v", err)
 	}

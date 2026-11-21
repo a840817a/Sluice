@@ -252,15 +252,15 @@ export function includedText(t) {
 /**
  * The admin API's validation errors, as text an operator can read and the form
  * field each one is about. The server's strings are a documented contract
- * (internal/channel/validate.go: clients key on prefixes such as "mpd_url: "),
+ * (internal/channel/validate.go: clients key on prefixes such as "source_url: "),
  * so matching on them is stable. content_keys[i] counts keys from 0, not text
  * lines (blank lines are dropped before sending), hence 「第 N 組」. The add-keys
  * endpoint prefixes the same per-key errors with "invalid content keys: ".
  */
 const API_ERRORS = [
-  [/^mpd_url: .*must use http or https/, 'mpd_url', () => '來源 URL 必須以 http:// 或 https:// 開頭。'],
-  [/^mpd_url: .*must include a host/, 'mpd_url', () => '來源 URL 缺少主機名稱。'],
-  [/^mpd_url: /, 'mpd_url', () => '來源 URL 的格式不正確。'],
+  [/^source_url: .*must use http or https/, 'source_url', () => '來源 URL 必須以 http:// 或 https:// 開頭。'],
+  [/^source_url: .*must include a host/, 'source_url', () => '來源 URL 缺少主機名稱。'],
+  [/^source_url: /, 'source_url', () => '來源 URL 的格式不正確。'],
   [/^source_type must be/, 'source_type', () => '來源類型只能是 DASH 或 HLS。'],
   [/^key_mode cannot be changed/, 'key_mode', () => '加密內容處理在頻道建立後就不能更改。'],
   [/^key_mode /, 'key_mode', () => '加密內容處理的選項不正確。'],

@@ -80,7 +80,7 @@ func TestVODTransitionWritesResolvableLocalPlaylists(t *testing.T) {
 
 	if _, err := createChannel(mgr, context.Background(), "hlslocal", ch.Config{
 		SourceType: ch.SourceHLS,
-		MPDURL:     origin.URL + "/master.m3u8",
+		SourceURL:  origin.URL + "/master.m3u8",
 		Enabled:    true,
 	}); err != nil {
 		t.Fatalf("start: %v", err)

@@ -262,7 +262,7 @@ reverse proxy simultaneously — nothing to change when the address does. Set it
 only for a proxy that mounts the gateway under a sub-path (`/sluice/`), where a
 root-relative `/v1/...` would escape the prefix.
 
-The source URL is **not** a gateway-level setting — it is per channel (`mpd_url`), set through the Admin API. Per-channel config is persisted in `{data_dir}/channels.json`.
+The source URL is **not** a gateway-level setting — it is per channel (`source_url`), set through the Admin API. Per-channel config is persisted in `{data_dir}/channels.json`.
 
 ## API
 
@@ -340,12 +340,12 @@ curl -u admin:changeme -X POST http://localhost:8080/admin/api/channels \
   -H "Content-Type: application/json" \
   -d '{
     "id": "my-channel",
-    "mpd_url": "https://origin.example.com/live/stream.mpd",
+    "source_url": "https://origin.example.com/live/stream.mpd",
     "enabled": true
   }'
 ```
 
-`mpd_url` holds the source URL for both protocols — for an HLS channel it is the playlist URL. The field keeps its original name so existing `channels.json` files stay valid.
+`source_url` holds the source URL for both protocols — for an HLS channel it is the playlist URL.
 
 Optional fields:
 
@@ -479,7 +479,7 @@ curl -u admin:changeme -X POST \
   address that is not loopback. Distributing an image means nobody is forced to
   look at `admin.password` before running it, so the check is made at startup
   instead. Loopback is exempt, so local development is unaffected
-- `mpd_url` is validated to allow only `http://` and `https://` schemes
+- `source_url` is validated to allow only `http://` and `https://` schemes
 - DRM license requests are forwarded with configurable auth headers; client IP forwarding is opt-in
 - The AES-128 key proxy resolves only key URIs seen in the channel's own playlists, never a URL supplied by the caller
 - In passthrough mode the content key is cached on the gateway disk (`keys.json`, mode 0600) so playback survives the key server going away. Content stays encrypted over the wire and to the CDN, but is no longer protected at rest on the gateway — use `decrypt` mode only where storing cleartext is acceptable

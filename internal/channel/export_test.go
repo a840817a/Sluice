@@ -143,7 +143,7 @@ func TestExportRefusesWhatIsNotVOD(t *testing.T) {
 	dataDir := t.TempDir()
 	m := newTestManager(t, gocfgFor(dataDir))
 	t.Cleanup(m.StopAll)
-	if _, err := m.startForTest(context.Background(), "live", Config{MPDURL: "http://127.0.0.1:1/m.mpd", Enabled: true}); err != nil {
+	if _, err := m.startForTest(context.Background(), "live", Config{SourceURL: "http://127.0.0.1:1/m.mpd", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	_, err := m.StartExport("live", fullSel)
@@ -152,7 +152,7 @@ func TestExportRefusesWhatIsNotVOD(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 	// A configured channel that is not running.
-	if err := m.store.Put("off", Config{MPDURL: "http://127.0.0.1:1/m.mpd"}); err != nil {
+	if err := m.store.Put("off", Config{SourceURL: "http://127.0.0.1:1/m.mpd"}); err != nil {
 		t.Fatal(err)
 	}
 	_, err = m.StartExport("off", fullSel)
@@ -588,7 +588,7 @@ func TestRecreatedChannelDoesNotInheritADeletedChannelsExport(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := m.startForTest(context.Background(), "c", Config{
-		MPDURL: "http://127.0.0.1:1/manifest.mpd", Enabled: true, IsVOD: true,
+		SourceURL: "http://127.0.0.1:1/manifest.mpd", Enabled: true, IsVOD: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -641,7 +641,7 @@ func TestRecreatedChannelDoesNotInheritAfterARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := m2.startForTest(context.Background(), "c", Config{
-		MPDURL: "http://127.0.0.1:1/manifest.mpd", Enabled: true, IsVOD: true,
+		SourceURL: "http://127.0.0.1:1/manifest.mpd", Enabled: true, IsVOD: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -666,7 +666,7 @@ func TestRecreatedChannelDoesNotInheritAfterRecreateAndRestart(t *testing.T) {
 	if err := m.Delete("c", DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	cfg := Config{MPDURL: "http://127.0.0.1:1/manifest.mpd", Enabled: true, IsVOD: true}
+	cfg := Config{SourceURL: "http://127.0.0.1:1/manifest.mpd", Enabled: true, IsVOD: true}
 	// The restarted gateway's store holds the re-created channel.
 	m2 := newTestManager(t, gocfgFor(dataDir))
 	t.Cleanup(m2.StopAll)
@@ -717,7 +717,7 @@ func TestDeleteWhileExportRunningKeepsTheOrphanMarkAfterRestart(t *testing.T) {
 	m.exports.Close() // the metadata is final once the worker is done
 	m2 := newTestManager(t, gocfgFor(dataDir))
 	t.Cleanup(m2.StopAll)
-	if err := m2.store.Put("c", Config{MPDURL: "http://127.0.0.1:1/manifest.mpd", Enabled: true, IsVOD: true}); err != nil {
+	if err := m2.store.Put("c", Config{SourceURL: "http://127.0.0.1:1/manifest.mpd", Enabled: true, IsVOD: true}); err != nil {
 		t.Fatal(err)
 	}
 	if err := m2.RecoverExports(); err != nil {

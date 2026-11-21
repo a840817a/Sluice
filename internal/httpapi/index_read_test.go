@@ -17,7 +17,7 @@ func TestMediaHandlersHonorIndexPublicationRules(t *testing.T) {
 	cfg := config.Config{Store: config.StoreConfig{DataDir: t.TempDir()}}
 	mgr := newTestManager(t, cfg)
 	t.Cleanup(mgr.StopAll)
-	rt, err := createChannel(mgr, context.Background(), "c", ch.Config{MPDURL: "http://origin.invalid/a.mpd", IsVOD: true})
+	rt, err := createChannel(mgr, context.Background(), "c", ch.Config{SourceURL: "http://origin.invalid/a.mpd", IsVOD: true})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -13,7 +13,7 @@ func storeWith(t *testing.T, ids ...string) (*Store, string) {
 		t.Fatalf("NewStore: %v", err)
 	}
 	for _, id := range ids {
-		if err := s.Put(id, Config{MPDURL: "http://origin/" + id + ".mpd", Enabled: true}); err != nil {
+		if err := s.Put(id, Config{SourceURL: "http://origin/" + id + ".mpd", Enabled: true}); err != nil {
 			t.Fatalf("Put %s: %v", id, err)
 		}
 	}

@@ -62,7 +62,7 @@ func TestExportDecryptsCiphertextWhoseKeyArrivedAfterVOD(t *testing.T) {
 	}
 	mgr := newTestManager(t, cfg)
 	if _, err := createChannel(mgr, context.Background(), "c", ch.Config{
-		MPDURL: o.srv.URL + "/manifest.mpd", KeyMode: ch.KeyModeDecrypt,
+		SourceURL: o.srv.URL + "/manifest.mpd", KeyMode: ch.KeyModeDecrypt,
 		ContentKeys: []string{cencVideoKey}, Enabled: true,
 	}); err != nil {
 		t.Fatal(err)

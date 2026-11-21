@@ -103,7 +103,7 @@ func startHLSChannel(t *testing.T, originURL string) (*Server, config.Config) {
 	mgr := newTestManager(t, cfg)
 	if _, err := createChannel(mgr, context.Background(), "hls1", ch.Config{
 		SourceType: ch.SourceHLS,
-		MPDURL:     originURL + "/master.m3u8",
+		SourceURL:  originURL + "/master.m3u8",
 		Enabled:    true,
 	}); err != nil {
 		t.Fatalf("start HLS channel: %v", err)
@@ -326,8 +326,8 @@ func TestDASHChannelHLSNotReadyBeforeMPD(t *testing.T) {
 	cfg := config.Config{Store: config.StoreConfig{DataDir: t.TempDir()}}
 	mgr := newTestManager(t, cfg)
 	if _, err := createChannel(mgr, context.Background(), "dash1", ch.Config{
-		MPDURL:  "http://127.0.0.1:0/live.mpd", // unreachable: never becomes ready
-		Enabled: true,
+		SourceURL: "http://127.0.0.1:0/live.mpd", // unreachable: never becomes ready
+		Enabled:   true,
 	}); err != nil {
 		t.Fatalf("start channel: %v", err)
 	}

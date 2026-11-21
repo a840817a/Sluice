@@ -73,15 +73,15 @@ func TestBuildStatusCountsEveryPeriodAndRepresentation(t *testing.T) {
 		ID:    "ch1",
 		Index: statusIndex(t),
 	}
-	rt.setConfig(Config{MPDURL: "http://example.com/live.mpd"})
+	rt.setConfig(Config{SourceURL: "http://example.com/live.mpd"})
 
 	s := buildStatus(rt)
 
 	if s.ID != "ch1" {
 		t.Errorf("ID = %q, want ch1", s.ID)
 	}
-	if s.MPDURL != "http://example.com/live.mpd" {
-		t.Errorf("MPDURL = %q", s.MPDURL)
+	if s.SourceURL != "http://example.com/live.mpd" {
+		t.Errorf("SourceURL = %q", s.SourceURL)
 	}
 	if !s.Running {
 		t.Error("Running = false, want true")
@@ -205,14 +205,14 @@ func TestManagerChannelsListsEveryConfiguredChannel(t *testing.T) {
 	}
 
 	for id, url := range map[string]string{"ch1": "u1", "ch2": "u2", "ch3": "u3"} {
-		if err := m.store.Put(id, Config{MPDURL: url}); err != nil {
+		if err := m.store.Put(id, Config{SourceURL: url}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	rt1 := &Runtime{ID: "ch1", Index: statusIndex(t)}
-	rt1.setConfig(Config{MPDURL: "u1"})
+	rt1.setConfig(Config{SourceURL: "u1"})
 	rt2 := &Runtime{ID: "ch2", Index: index.NewChannelIndex(index.PublishAVBarrier)}
-	rt2.setConfig(Config{MPDURL: "u2"})
+	rt2.setConfig(Config{SourceURL: "u2"})
 
 	m.mu.Lock()
 	m.runtimes["ch1"] = rt1
@@ -223,13 +223,13 @@ func TestManagerChannelsListsEveryConfiguredChannel(t *testing.T) {
 	if len(got) != 3 {
 		t.Fatalf("got %d channels, want 3", len(got))
 	}
-	if c, ok := got["ch1"]; !ok || !c.Status.Running || c.Status.MPDURL != "u1" || len(c.Status.Periods) != 2 {
+	if c, ok := got["ch1"]; !ok || !c.Status.Running || c.Status.SourceURL != "u1" || len(c.Status.Periods) != 2 {
 		t.Errorf("ch1 = %+v", c)
 	}
-	if c, ok := got["ch2"]; !ok || !c.Status.Running || c.Status.MPDURL != "u2" || len(c.Status.Periods) != 0 {
+	if c, ok := got["ch2"]; !ok || !c.Status.Running || c.Status.SourceURL != "u2" || len(c.Status.Periods) != 0 {
 		t.Errorf("ch2 = %+v", c)
 	}
-	if c, ok := got["ch3"]; !ok || c.Status.Running || c.Status.ID != "ch3" || c.Status.MPDURL != "u3" || c.Config.MPDURL != "u3" {
+	if c, ok := got["ch3"]; !ok || c.Status.Running || c.Status.ID != "ch3" || c.Status.SourceURL != "u3" || c.Config.SourceURL != "u3" {
 		t.Errorf("ch3, configured but stopped = %+v", c)
 	}
 }

@@ -41,13 +41,12 @@ type TLSConfig struct {
 }
 
 type UpstreamConfig struct {
-	// MPDURL 是 per-channel only：channel manager 會用 channel config 覆寫它
+	// SourceURL 是 per-channel only：channel manager 會用 channel config 覆寫它
 	// （見 channel.Manager.Start），所以放在 config.yaml 沒有作用，標成
 	// yaml:"-" 以免誤導。
 	//
-	// MPDURL 是 origin 的 URL；HLS channel 放的是 playlist URL，欄位名沿用
-	// 歷史名稱以維持既有 channels.json 相容。
-	MPDURL string `yaml:"-"`
+	// SourceURL 是 origin 的 URL；HLS channel 放的是 playlist URL。
+	SourceURL string `yaml:"-"`
 	// origin 認證 header，例如 "Authorization: Bearer <token>"。每個取得影片
 	// 的請求都會帶（fetch.Origin，ADR-0009），license 請求不帶。
 	AuthHeader string `yaml:"auth_header"`

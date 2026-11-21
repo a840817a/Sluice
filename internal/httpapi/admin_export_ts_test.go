@@ -101,7 +101,7 @@ func tsHarness(t *testing.T, o *tsOrigin, keyMode string) *exportHarness {
 	}
 	mgr := newTestManager(t, cfg)
 	if _, err := createChannel(mgr, context.Background(), "c", ch.Config{
-		SourceType: ch.SourceHLS, KeyMode: keyMode, MPDURL: o.srv.URL + "/master.m3u8", Enabled: true,
+		SourceType: ch.SourceHLS, KeyMode: keyMode, SourceURL: o.srv.URL + "/master.m3u8", Enabled: true,
 	}); err != nil {
 		t.Fatal(err)
 	}

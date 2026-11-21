@@ -19,7 +19,7 @@ const CHECKBOXES = [
 // so it warns conservatively and the server decides.
 const RESTART_FIELDS = {
   source_type: '來源類型',
-  mpd_url: '來源 URL',
+  source_url: '來源 URL',
   keep_all_segments: '保留所有片段',
 };
 
@@ -227,7 +227,7 @@ let saving = false;
 
 /** Field names as the form labels them, for the band beside the buttons. */
 const FIELD_LABELS = {
-  mpd_url: '來源 URL',
+  source_url: '來源 URL',
   source_type: '來源類型',
   key_mode: '加密內容處理',
   content_keys: 'Content keys',
@@ -362,7 +362,7 @@ function currentEditValues() {
   const f = document.getElementById('editForm');
   return {
     source_type: f.elements['source_type'].value,
-    mpd_url: f.elements['mpd_url'].value,
+    source_url: f.elements['source_url'].value,
     keep_all_segments: f.elements['keep_all_segments'].checked,
   };
 }
@@ -372,7 +372,7 @@ function refreshRestartNote() {
   const now = currentEditValues();
   const orig = {
     source_type: editingCfg.source_type || 'dash',
-    mpd_url: editingCfg.mpd_url || '',
+    source_url: editingCfg.source_url || '',
     // Absent means "keep": the same default the gateway applies, so merely
     // opening the modal must not read as a change.
     keep_all_segments: editingCfg.keep_all_segments !== false,
@@ -404,7 +404,7 @@ export function openEdit(id) {
 
   document.getElementById('editTitle').textContent = cfg.title || id;
   const f = document.getElementById('editForm');
-  ['title', 'mpd_url', 'playready_license_url', 'widevine_license_url'].forEach(k => {
+  ['title', 'source_url', 'playready_license_url', 'widevine_license_url'].forEach(k => {
     if (f.elements[k]) f.elements[k].value = cfg[k] || '';
   });
   // Configs written before HLS support have no source_type and mean DASH.

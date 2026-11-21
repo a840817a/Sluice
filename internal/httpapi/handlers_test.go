@@ -78,7 +78,7 @@ func TestHandleLicense_DisabledDRM(t *testing.T) {
 	cfg := config.Config{Store: config.StoreConfig{DataDir: dir}}
 	mgr := newTestManager(t, cfg)
 	if _, err := createChannel(mgr, context.Background(), "ch1", ch.Config{
-		MPDURL:              "http://example.com/live.mpd",
+		SourceURL:           "http://example.com/live.mpd",
 		PlayReadyLicenseURL: "http://example.com/pr",
 		EnablePlayReady:     ch.BoolPtr(false),
 		Enabled:             true,

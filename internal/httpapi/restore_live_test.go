@@ -44,7 +44,7 @@ func restoreExec(admin *AdminServer, id string) *httptest.ResponseRecorder {
 // all this test needs the runtime to do.
 func deadVODChannel() ch.Config {
 	return ch.Config{
-		MPDURL:     "http://127.0.0.1:1/index.m3u8",
+		SourceURL:  "http://127.0.0.1:1/index.m3u8",
 		SourceType: ch.SourceHLS,
 		Enabled:    true,
 		IsVOD:      true,
@@ -119,7 +119,7 @@ func TestRestoreToLiveOutlivesTheRequest(t *testing.T) {
 	t.Cleanup(func() { admin.manager.StopAll() })
 
 	cfg := ch.Config{
-		MPDURL:     origin.URL + "/index.m3u8",
+		SourceURL:  origin.URL + "/index.m3u8",
 		SourceType: ch.SourceHLS,
 		Enabled:    true,
 		IsVOD:      true,

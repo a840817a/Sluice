@@ -32,7 +32,7 @@ func dirNames(t *testing.T, dir string) []string {
 func recreate(t *testing.T, m *Manager) uint64 {
 	t.Helper()
 	rt, err := m.startForTest(context.Background(), "c", Config{
-		MPDURL: "http://127.0.0.1:1/manifest.mpd", Enabled: true, IsVOD: true,
+		SourceURL: "http://127.0.0.1:1/manifest.mpd", Enabled: true, IsVOD: true,
 	})
 	if err != nil {
 		t.Fatal(err)

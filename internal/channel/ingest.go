@@ -61,7 +61,7 @@ type ingestPipeline struct {
 // instead of a config plus a scattering of overrides.
 func channelGatewayConfig(gwCfg gocfg.Config, cfg Config) gocfg.Config {
 	chGwCfg := gwCfg
-	chGwCfg.Upstream.MPDURL = cfg.MPDURL
+	chGwCfg.Upstream.SourceURL = cfg.SourceURL
 	chGwCfg.Store.KeepAllSegments = cfg.KeepsAllSegments()
 	return chGwCfg
 }
@@ -173,7 +173,7 @@ func (p *ingestPipeline) attachSource(id string, cfg Config, chGwCfg gocfg.Confi
 		return
 	}
 
-	hw := hlsingest.NewWatcher(chGwCfg, id, cfg.MPDURL, p.origin, cfg.DecryptOnIngest(),
+	hw := hlsingest.NewWatcher(chGwCfg, id, cfg.SourceURL, p.origin, cfg.DecryptOnIngest(),
 		hlsingest.SourceStatePath(chGwCfg.Store.DataDir, id), p.index, p.broker)
 	hw.SetProgress(p.progress)
 	p.hls = hw

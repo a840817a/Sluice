@@ -55,7 +55,7 @@ func TestAdminVODRetryAfterRebuildFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := adminExec(admin, http.MethodPost, "/admin/api/channels", map[string]any{
-		"id": "retry", "mpd_url": origin.URL + "/master.m3u8", "source_type": "hls",
+		"id": "retry", "source_url": origin.URL + "/master.m3u8", "source_type": "hls",
 	}, nil)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("create: %d %s", w.Code, w.Body.String())

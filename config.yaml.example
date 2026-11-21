@@ -46,7 +46,7 @@ upstream:
   # auth_header: "Authorization"
   # auth_value: "Bearer <token>"
   #
-  # 註：來源 URL 是 per-channel 設定（建立 channel 時的 mpd_url），
+  # 註：來源 URL 是 per-channel 設定（建立 channel 時的 source_url），
   #     不在這裡設定。
 
 worker:

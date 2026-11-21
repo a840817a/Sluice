@@ -111,8 +111,8 @@ func TestDASHFetchHeadersReachManifestAndSegments(t *testing.T) {
 	}
 	mgr := newTestManager(t, cfg)
 	if _, err := createChannel(mgr, context.Background(), "hdr", ch.Config{
-		MPDURL:  origin.URL + "/manifest.mpd",
-		Enabled: true,
+		SourceURL: origin.URL + "/manifest.mpd",
+		Enabled:   true,
 		FetchHeaders: []ch.Header{
 			{Name: "X-Origin-Token", Value: "s3cret"},
 			{Name: "X-Tenant", Value: "acme"},
@@ -167,7 +167,7 @@ func TestGatewayAuthHeaderReachesEveryVideoRequest(t *testing.T) {
 	}
 	mgr := newTestManager(t, cfg)
 	if _, err := createChannel(mgr, context.Background(), "hdr2", ch.Config{
-		MPDURL:       origin.URL + "/manifest.mpd",
+		SourceURL:    origin.URL + "/manifest.mpd",
 		Enabled:      true,
 		FetchHeaders: []ch.Header{{Name: "Authorization", Value: "Bearer channel"}},
 	}); err != nil {

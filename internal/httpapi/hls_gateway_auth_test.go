@@ -44,7 +44,7 @@ func TestGatewayAuthHeaderReachesHLSKeyAndSegments(t *testing.T) {
 	if _, err := createChannel(mgr, context.Background(), "enc", ch.Config{
 		SourceType: ch.SourceHLS,
 		KeyMode:    ch.KeyModeDecrypt,
-		MPDURL:     front.URL + "/master.m3u8",
+		SourceURL:  front.URL + "/master.m3u8",
 		Enabled:    true,
 	}); err != nil {
 		t.Fatalf("start channel: %v", err)

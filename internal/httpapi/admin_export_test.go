@@ -42,7 +42,7 @@ func newExportHarness(t *testing.T) *exportHarness {
 		Window: config.WindowConfig{Depth: time.Hour},
 	}
 	mgr := newTestManager(t, cfg)
-	if _, err := createChannel(mgr, context.Background(), "c", ch.Config{MPDURL: o.srv.URL + "/manifest.mpd", Enabled: true}); err != nil {
+	if _, err := createChannel(mgr, context.Background(), "c", ch.Config{SourceURL: o.srv.URL + "/manifest.mpd", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(mgr.StopAll)

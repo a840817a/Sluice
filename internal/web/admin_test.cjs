@@ -220,7 +220,7 @@ function licenceHarness() {
     h.nodes.set(`${prefix}SourceType`, f.source_type);
     h.node(`${prefix}DrmSection`).querySelectorAll = () => drm.map(name => f[name]);
     h.node(`${prefix}LicenseHeaders`).querySelectorAll = () => [licenceRow];
-    f.mpd_url.value = 'https://origin.example/x';
+    f.source_url.value = 'https://origin.example/x';
     f.playready_license_url.value = 'https://pr.example'; f.widevine_license_url.value = 'https://wv.example';
     ['enable_playready', 'enable_widevine', 'forward_client_ip'].forEach(name => { f[name].type = 'checkbox'; f[name].checked = true; });
     if (prefix === 'add') {
@@ -746,9 +746,9 @@ test('API validation errors read as Chinese and name their form field', () => {
   // source it comes from (so a reworded server string fails here first), and
   // the field and text the page shows.
   const rows = [
-    ['mpd_url: mpd_url must use http or https scheme', 'must use http or https scheme', 'mpd_url', '來源 URL 必須以 http:// 或 https:// 開頭。'],
-    ['mpd_url: mpd_url must include a host', 'must include a host', 'mpd_url', '來源 URL 缺少主機名稱。'],
-    ['mpd_url: invalid URL: parse "::": missing protocol scheme', 'invalid URL', 'mpd_url', '來源 URL 的格式不正確。'],
+    ['source_url: source_url must use http or https scheme', 'must use http or https scheme', 'source_url', '來源 URL 必須以 http:// 或 https:// 開頭。'],
+    ['source_url: source_url must include a host', 'must include a host', 'source_url', '來源 URL 缺少主機名稱。'],
+    ['source_url: invalid URL: parse "::": missing protocol scheme', 'invalid URL', 'source_url', '來源 URL 的格式不正確。'],
     ['source_type must be "dash" or "hls"', 'source_type must be', 'source_type', '來源類型只能是 DASH 或 HLS。'],
     ['key_mode must be "passthrough" or "decrypt"', 'key_mode must be', 'key_mode', '加密內容處理的選項不正確。'],
     ['key_mode cannot be changed after the channel is created; delete it', 'key_mode cannot be changed', 'key_mode', '加密內容處理在頻道建立後就不能更改。'],
@@ -794,23 +794,23 @@ test('a failed create shows its error under the field it names, and names the fi
     '[aria-describedby]': described.map(n => ({ removeAttribute: () => described.splice(described.indexOf(n), 1) })),
   }[sel] || []);
   let focused = null;
-  form.elements.mpd_url = {
+  form.elements.source_url = {
     disabled: false,
-    setAttribute: (k, v) => { if (k === 'aria-invalid' && v === 'true') invalid.push('mpd_url'); if (k === 'aria-describedby') described.push(v); },
+    setAttribute: (k, v) => { if (k === 'aria-invalid' && v === 'true') invalid.push('source_url'); if (k === 'aria-describedby') described.push(v); },
     insertAdjacentElement: (where, el) => { assert.equal(where, 'afterend'); notes.push(el); },
-    focus: () => { focused = 'mpd_url'; },
+    focus: () => { focused = 'source_url'; },
   };
   h.ctx.openAdd();
 
   const first = h.submit('addForm');
-  h.calls[0].reject(new Error('mpd_url: mpd_url must use http or https scheme')); await first;
+  h.calls[0].reject(new Error('source_url: source_url must use http or https scheme')); await first;
   assert.equal(notes.length, 1);
   assert.equal(notes[0].textContent, '來源 URL 必須以 http:// 或 https:// 開頭。', 'the message sits under the field');
   assert.deepEqual(described, [notes[0].id], 'and the field is described by it');
   assert.equal(band.hidden, false);
   assert.equal(band.textContent, '無法新增頻道：請修正「來源 URL」。', 'the band by the buttons names the field');
-  assert.deepEqual(invalid, ['mpd_url']);
-  assert.equal(focused, 'mpd_url');
+  assert.deepEqual(invalid, ['source_url']);
+  assert.equal(focused, 'source_url');
   assert.equal(h.node('addOverlay').classList.contains('open'), true, 'the drawer stays open');
   assert.equal(h.messages.length, 0, 'nothing goes to the toast behind the overlay');
 

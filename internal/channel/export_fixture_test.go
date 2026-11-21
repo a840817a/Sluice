@@ -97,7 +97,7 @@ func vodChannel(t *testing.T, id string, seed func(dataDir string)) (*Manager, *
 	})
 	t.Cleanup(m.StopAll)
 	rt, err := m.startForTest(context.Background(), id, Config{
-		MPDURL: "http://127.0.0.1:1/manifest.mpd", Enabled: true, IsVOD: true,
+		SourceURL: "http://127.0.0.1:1/manifest.mpd", Enabled: true, IsVOD: true,
 	})
 	if err != nil {
 		t.Fatal(err)

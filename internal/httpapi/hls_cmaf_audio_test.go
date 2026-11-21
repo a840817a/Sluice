@@ -68,7 +68,7 @@ func TestDemuxedCMAFManifestHasAudioAS(t *testing.T) {
 	}
 	mgr := newTestManager(t, cfg)
 	if _, err := createChannel(mgr, context.Background(), "ca", ch.Config{
-		SourceType: ch.SourceHLS, MPDURL: origin.URL + "/master.m3u8", Enabled: true,
+		SourceType: ch.SourceHLS, SourceURL: origin.URL + "/master.m3u8", Enabled: true,
 	}); err != nil {
 		t.Fatalf("start: %v", err)
 	}

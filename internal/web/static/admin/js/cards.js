@@ -325,8 +325,8 @@ function renderCard(card, id, cfg, status) {
   const refs = card.refs;
 
   patchText(refs.title, cfg.title || id);
-  patchText(refs.url, cfg.mpd_url || '');
-  patchAttr(refs.url, 'title', cfg.mpd_url || '');
+  patchText(refs.url, cfg.source_url || '');
+  patchAttr(refs.url, 'title', cfg.source_url || '');
   patchText(refs.id, id);
 
   patchVariantClass(refs.sourceBadge, 'tag src', fmt.sourceClass(cfg.source_type));
@@ -358,7 +358,7 @@ function renderCard(card, id, cfg, status) {
   if (root.dataset.mode !== state) root.dataset.mode = state;
   const deg = degraded ? '1' : '';
   if (root.dataset.degraded !== deg) root.dataset.degraded = deg;
-  const key = `${cfg.title || ''} ${cfg.mpd_url || ''} ${id}`.toLowerCase();
+  const key = `${cfg.title || ''} ${cfg.source_url || ''} ${id}`.toLowerCase();
   if (root.dataset.search !== key) root.dataset.search = key;
   root.classList.toggle('degraded', degraded);
   root.classList.toggle('stopped', !status.running);

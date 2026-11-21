@@ -59,18 +59,18 @@ func (m *Manager) Channel(id string) (ChannelInfo, bool) {
 // when rt is nil.
 func channelStatus(id string, cfg Config, rt *Runtime) ChannelStatus {
 	if rt == nil {
-		return ChannelStatus{ID: id, MPDURL: cfg.MPDURL, Running: false}
+		return ChannelStatus{ID: id, SourceURL: cfg.SourceURL, Running: false}
 	}
 	return buildStatus(rt)
 }
 
 // ChannelStatus is a JSON-serialisable snapshot of a channel.
 type ChannelStatus struct {
-	ID      string        `json:"id"`
-	MPDURL  string        `json:"mpd_url"`
-	Running bool          `json:"running"`
-	Mode    string        `json:"mode"`
-	Periods []PeriodStats `json:"periods"`
+	ID        string        `json:"id"`
+	SourceURL string        `json:"source_url"`
+	Running   bool          `json:"running"`
+	Mode      string        `json:"mode"`
+	Periods   []PeriodStats `json:"periods"`
 	// Progress is what the channel has ingested since it was last started.
 	// Absent for a channel that is not running.
 	Progress *ProgressStats `json:"progress,omitempty"`
@@ -140,11 +140,11 @@ func buildStatus(rt *Runtime) ChannelStatus {
 	sv := rt.Serving()
 
 	s := ChannelStatus{
-		ID:      rt.ID,
-		MPDURL:  sv.Config.MPDURL,
-		Running: true,
-		Mode:    sv.Mode.String(),
-		Source:  sourceStatus(rt),
+		ID:        rt.ID,
+		SourceURL: sv.Config.SourceURL,
+		Running:   true,
+		Mode:      sv.Mode.String(),
+		Source:    sourceStatus(rt),
 	}
 	ci := sv.Index
 	// Layout includes a period with no AdaptationSets yet — serving a manifest

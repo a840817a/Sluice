@@ -186,7 +186,7 @@ func TestStartFailsWhenStagingUnrecoverable(t *testing.T) {
 	}
 	m := newTestManager(t, gocfg.Config{Store: gocfg.StoreConfig{DataDir: dataDir}})
 	rt, err := m.startForTest(context.Background(), "c", Config{
-		MPDURL: "http://127.0.0.1:1/manifest.mpd", KeyMode: KeyModeDecrypt,
+		SourceURL: "http://127.0.0.1:1/manifest.mpd", KeyMode: KeyModeDecrypt,
 		ContentKeys: []string{"10101010101010101010101010101010:00112233445566778899aabbccddeeff"}, Enabled: true,
 	})
 	if err == nil || rt != nil || m.Get("c") != nil {

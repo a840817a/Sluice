@@ -104,7 +104,7 @@ func startChannelWithKeyMode(t *testing.T, originURL, keyMode string) *Server {
 	if _, err := createChannel(mgr, context.Background(), "enc", ch.Config{
 		SourceType: ch.SourceHLS,
 		KeyMode:    keyMode,
-		MPDURL:     originURL + "/master.m3u8",
+		SourceURL:  originURL + "/master.m3u8",
 		Enabled:    true,
 	}); err != nil {
 		t.Fatalf("start channel: %v", err)
@@ -303,7 +303,7 @@ func encChannelConfig(originURL string) ch.Config {
 	return ch.Config{
 		SourceType: ch.SourceHLS,
 		KeyMode:    ch.KeyModePassthrough,
-		MPDURL:     originURL + "/master.m3u8",
+		SourceURL:  originURL + "/master.m3u8",
 		Enabled:    true,
 	}
 }

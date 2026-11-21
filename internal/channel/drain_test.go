@@ -135,7 +135,7 @@ func TestStopLeavesNoWritesBehind(t *testing.T) {
 
 	if _, err := m.startForTest(context.Background(), "ch1", Config{
 		SourceType: SourceHLS,
-		MPDURL:     origin.URL + "/master.m3u8",
+		SourceURL:  origin.URL + "/master.m3u8",
 		Enabled:    true,
 	}); err != nil {
 		t.Fatalf("start: %v", err)
@@ -258,7 +258,7 @@ func TestStopCancelsInFlightKeyFetch(t *testing.T) {
 
 	if _, err := m.startForTest(context.Background(), "ch1", Config{
 		SourceType: SourceHLS,
-		MPDURL:     origin.URL + "/master.m3u8",
+		SourceURL:  origin.URL + "/master.m3u8",
 		KeyMode:    KeyModePassthrough,
 		Enabled:    true,
 	}); err != nil {
