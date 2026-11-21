@@ -1,9 +1,9 @@
 package channel
 
-// VOD artifacts are the files that make a completed channel usable after the
-// gateway restarts: the served DASH manifest, the raw origin MPD it was
-// generated from, and optional filesystem-relative playlists. They belong to
-// the channel lifecycle because their inputs are the final runtime state and
+// VOD artifacts are the files a completed channel writes: the raw origin MPD
+// a restart serves it from, the served DASH manifest for an operator to take
+// as it is, and optional filesystem-relative playlists. They belong to the
+// channel lifecycle because their inputs are the final runtime state and
 // their consumer is VOD restore, not HTTP request handling.
 
 import (
