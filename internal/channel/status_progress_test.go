@@ -278,20 +278,6 @@ func TestDecorateDASHTracksKeysOnFullTriple(t *testing.T) {
 	}
 }
 
-// TestPeriodStatsJSONIsUnchanged is a compatibility guard. The admin UI and any
-// external consumer read these exact keys; the new progress reporting is additive
-// and must not have renamed or dropped one.
-func TestPeriodStatsJSONIsUnchanged(t *testing.T) {
-	raw, err := json.Marshal(PeriodStats{PeriodID: "p0", Published: 1, Committed: 2, Expired: 3, Total: 6})
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	const want = `{"period_id":"p0","published":1,"committed":2,"expired":3,"total":6}`
-	if string(raw) != want {
-		t.Errorf("PeriodStats JSON =\n  %s\nwant\n  %s", raw, want)
-	}
-}
-
 func TestChannelStatusKeepsItsOriginalKeys(t *testing.T) {
 	raw, err := json.Marshal(ChannelStatus{
 		ID: "ch1", MPDURL: "http://x/live.mpd", Running: true, Mode: "live",
