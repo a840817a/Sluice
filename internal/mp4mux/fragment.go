@@ -3,16 +3,13 @@ package mp4mux
 import (
 	"encoding/binary"
 	"math"
+
+	"github.com/a840817a/sluice/internal/mp4frag"
 )
 
 // Trex is a track's mvex defaults, the last fallback of every per-sample
 // field.
-type Trex struct {
-	SampleDescriptionIndex uint32
-	Duration               uint32
-	Size                   uint32
-	Flags                  uint32
-}
+type Trex = mp4frag.Trex
 
 // Init is a parsed init segment's description of one track.
 type Init struct {
@@ -23,6 +20,9 @@ type Init struct {
 	// parseFragment renumbers a lone track's traf only when it is 1 (or 0,
 	// an Init built by hand).
 	Tracks int
+	// trexes is the trex of every track of the init segment, by track ID,
+	// for the implicit base of a traf that follows another track's.
+	trexes map[uint32]Trex
 }
 
 // parseInit reads an init segment of one track. mvex, pssh, udta and every
@@ -67,7 +67,7 @@ func ParseInits(data []byte) ([]*Init, error) {
 			}
 			r := newReader(data, b.Body+4, b.End)
 			id := r.U32()
-			t := Trex{r.U32(), r.U32(), r.U32(), r.U32()}
+			t := Trex{SampleDescriptionIndex: r.U32(), Duration: r.U32(), Size: r.U32(), Flags: r.U32()}
 			if r.Err != nil {
 				return nil, r.Err
 			}
@@ -84,6 +84,7 @@ func ParseInits(data []byte) ([]*Init, error) {
 			return nil, err
 		}
 		in.Trex = trex[in.TrackID]
+		in.trexes = trex
 		out = append(out, in)
 	}
 	if len(out) == 0 {
@@ -245,52 +246,6 @@ func readMediaTime(data []byte, edts box) (int64, error) {
 	return 0, nil
 }
 
-type tfhd struct {
-	trackID uint32
-	flags   uint32
-	base    uint64
-	sdi     uint32
-	dur     uint32
-	size    uint32
-	sflags  uint32
-}
-
-func readTfhd(data []byte, b box) (tfhd, error) {
-	var h tfhd
-	_, flags, err := fullHeader(data, b)
-	if err != nil {
-		return h, err
-	}
-	h.flags = flags
-	r := newReader(data, b.Body+4, b.End)
-	h.trackID = r.U32()
-	if flags&0x1 != 0 {
-		h.base = r.U64()
-	}
-	if flags&0x2 != 0 {
-		h.sdi = r.U32()
-	}
-	if flags&0x8 != 0 {
-		h.dur = r.U32()
-	}
-	if flags&0x10 != 0 {
-		h.size = r.U32()
-	}
-	if flags&0x20 != 0 {
-		h.sflags = r.U32()
-	}
-	return h, r.Err
-}
-
-// trafInfo is one traf found in a first pass over the segment.
-type trafInfo struct {
-	moof   box
-	kids   []box
-	h      tfhd
-	first  bool // first traf of its moof
-	prevID int  // index of the previous traf in the same moof, or -1
-}
-
 // parseFragment reads a media segment: every moof and mdat in data, for the
 // track of in; the other tracks of a muxed segment are skipped (call it once
 // per track). A segment whose trafs all carry one other track ID is read
@@ -298,55 +253,22 @@ type trafInfo struct {
 // init a track with no traf in the segment yields an empty Fragment. With withData the
 // Fragment keeps data for Sample.Off to point into.
 //
-// Per-sample fields come from trun, then tfhd, then trex; the sample flags
-// from trun, then the first-sample flags, then tfhd, then trex. A traf's
-// data starts at its explicit base_data_offset, else the moof start (when
-// default-base-is-moof is set or it is the moof's first traf), else where the
-// previous traf ended. A trun without data_offset continues where the
-// previous trun ended. free, senc, saiz, saio, sgpd, sbgp, uuid, styp, sidx,
-// emsg and every other box are skipped.
+// The samples are mp4frag.Read's, each traf read with its own track's trex
+// (Init.trex). free, senc, saiz, saio, sgpd, sbgp, uuid, styp, sidx, emsg
+// and every other box are skipped.
 func parseFragment(data []byte, in *Init, withData bool) (Fragment, error) {
 	var f Fragment
-	top, err := parseBoxes(data, 0, len(data))
+	seg, err := mp4frag.Read(data, in.trex)
 	if err != nil {
 		return f, err
 	}
-	var trafs []trafInfo
-	var mdats [][2]int
 	seen := map[uint32]bool{}
-	for _, b := range top {
-		switch b.Type {
-		case "mdat":
-			mdats = append(mdats, [2]int{b.Body, b.End})
-		case "moof":
-			kids, err := children(data, b, 0)
-			if err != nil {
-				return f, err
-			}
-			first := true
-			for _, k := range kids {
-				if k.Type != "traf" {
-					continue
-				}
-				tk, err := children(data, k, 0)
-				if err != nil {
-					return f, err
-				}
-				hb, ok := child(tk, "tfhd")
-				if !ok {
-					return f, malformed("traf without tfhd")
-				}
-				h, err := readTfhd(data, hb)
-				if err != nil {
-					return f, err
-				}
-				seen[h.trackID] = true
-				trafs = append(trafs, trafInfo{moof: b, kids: tk, h: h, first: first})
-				first = false
-			}
+	for _, m := range seg.Moofs {
+		for _, t := range m.Trafs {
+			seen[t.TrackID] = true
 		}
 	}
-	if len(trafs) == 0 {
+	if len(seen) == 0 {
 		return f, malformed("segment without a traf")
 	}
 	want := in.TrackID
@@ -363,119 +285,68 @@ func parseFragment(data []byte, in *Init, withData bool) (Fragment, error) {
 		}
 	}
 
-	var prevMoof box
-	prevEnd := 0
 	have := false // a traf with samples has set BaseDTS
 	var dts int64 // decode time after the last sample
-	for _, t := range trafs {
-		if t.moof != prevMoof {
-			prevMoof = t.moof
-			prevEnd = 0
-		}
-		ours := t.h.trackID == want
-		var base int
-		switch {
-		case t.h.flags&0x1 != 0:
-			if t.h.base > uint64(len(data)) {
-				return f, malformed("base_data_offset %d past segment end", t.h.base)
+	for _, m := range seg.Moofs {
+		for _, t := range m.Trafs {
+			if t.TrackID != want || t.DurationIsEmpty() || len(t.Samples) == 0 {
+				continue // another track, or an empty fragment
 			}
-			base = int(t.h.base)
-		case t.h.flags&0x20000 != 0 || t.first:
-			base = t.moof.Start
-		default:
-			base = prevEnd
-		}
-		def := runDefaults{}
-		sdi := uint32(1)
-		if ours {
-			def = runDefaults{in.Trex.Duration, in.Trex.Size, in.Trex.Flags}
-			if in.Trex.SampleDescriptionIndex != 0 {
-				sdi = in.Trex.SampleDescriptionIndex
+			for _, s := range t.Samples {
+				if !seg.InMdat(s.Off, int(s.Size)) {
+					return f, malformed("sample at %d (%d bytes) is outside mdat", s.Off, s.Size)
+				}
+			}
+			tfdt, ok := child(t.Kids, "tfdt")
+			var base64 int64
+			if ok {
+				ver, _, err := fullHeader(data, tfdt)
+				if err != nil {
+					return f, err
+				}
+				r := newReader(data, tfdt.Body+4, tfdt.End)
+				var v uint64
+				if ver == 1 {
+					v = r.U64()
+				} else {
+					v = uint64(r.U32())
+				}
+				if r.Err != nil {
+					return f, r.Err
+				}
+				if v > math.MaxInt64 {
+					return f, malformed("tfdt %d out of range", v)
+				}
+				base64 = int64(v)
+			}
+			switch {
+			case !have:
+				if !ok {
+					return f, malformed("traf without tfdt")
+				}
+				have = true
+				f.BaseDTS, dts = base64, base64
+			case ok && base64 != dts:
+				// A later moof of the same segment: a gap lengthens the last
+				// sample, a one-sample overlap shortens it.
+				last := &f.Samples[len(f.Samples)-1]
+				lastStart := dts - int64(last.Dur)
+				if base64 < lastStart {
+					return f, newError(CodeTimelineRegression, "tfdt %d is before the previous sample's start %d", base64, lastStart)
+				}
+				nd := base64 - lastStart
+				if nd > math.MaxUint32 {
+					return f, malformed("gap of %d ticks between fragments", nd)
+				}
+				last.Dur = uint32(nd)
+				dts = base64
+			}
+			for _, s := range t.Samples {
+				f.Samples = append(f.Samples, Sample{Size: s.Size, Dur: s.Dur, CTS: s.CTS, Sync: s.Flags&0x10000 == 0,
+					Desc: t.SampleDescriptionIndex, Off: s.Off})
+				dts += int64(s.Dur)
 			}
 		}
-		if t.h.flags&0x8 != 0 {
-			def.dur = t.h.dur
-		}
-		if t.h.flags&0x10 != 0 {
-			def.size = t.h.size
-		}
-		if t.h.flags&0x20 != 0 {
-			def.flags = t.h.sflags
-		}
-		if t.h.flags&0x2 != 0 {
-			sdi = t.h.sdi
-		}
-		if sdi == 0 {
-			sdi = 1
-		}
-
-		var samples []Sample
-		pos := base
-		for _, b := range t.kids {
-			if b.Type != "trun" {
-				continue
-			}
-			if pos, err = readTrun(data, b, base, pos, def, sdi, &samples); err != nil {
-				return f, err
-			}
-		}
-		prevEnd = pos
-		if !ours || t.h.flags&0x10000 != 0 || len(samples) == 0 {
-			continue // another track, or an empty fragment
-		}
-		for _, s := range samples {
-			if !inside(mdats, s.Off, int(s.Size)) {
-				return f, malformed("sample at %d (%d bytes) is outside mdat", s.Off, s.Size)
-			}
-		}
-		tfdt, ok := child(t.kids, "tfdt")
-		var base64 int64
-		if ok {
-			ver, _, err := fullHeader(data, tfdt)
-			if err != nil {
-				return f, err
-			}
-			r := newReader(data, tfdt.Body+4, tfdt.End)
-			var v uint64
-			if ver == 1 {
-				v = r.U64()
-			} else {
-				v = uint64(r.U32())
-			}
-			if r.Err != nil {
-				return f, r.Err
-			}
-			if v > math.MaxInt64 {
-				return f, malformed("tfdt %d out of range", v)
-			}
-			base64 = int64(v)
-		}
-		switch {
-		case !have:
-			if !ok {
-				return f, malformed("traf without tfdt")
-			}
-			have = true
-			f.BaseDTS, dts = base64, base64
-		case ok && base64 != dts:
-			// A later moof of the same segment: a gap lengthens the last
-			// sample, a one-sample overlap shortens it.
-			last := &f.Samples[len(f.Samples)-1]
-			lastStart := dts - int64(last.Dur)
-			if base64 < lastStart {
-				return f, newError(CodeTimelineRegression, "tfdt %d is before the previous sample's start %d", base64, lastStart)
-			}
-			nd := base64 - lastStart
-			if nd > math.MaxUint32 {
-				return f, malformed("gap of %d ticks between fragments", nd)
-			}
-			last.Dur = uint32(nd)
-			dts = base64
-		}
-		for _, s := range samples {
-			dts += int64(s.Dur)
-		}
-		f.Samples = append(f.Samples, samples...)
 	}
 	if withData {
 		f.Data = data
@@ -483,78 +354,15 @@ func parseFragment(data []byte, in *Init, withData bool) (Fragment, error) {
 	return f, nil
 }
 
-type runDefaults struct{ dur, size, flags uint32 }
-
-// inside reports whether [off, off+size) lies in one mdat payload.
-func inside(mdats [][2]int, off, size int) bool {
-	for _, m := range mdats {
-		if off >= m[0] && size >= 0 && off <= m[1] && size <= m[1]-off {
-			return true
-		}
+// trex is the trex parseFragment reads a traf of track id with: the init
+// segment's entry for it, else, for an init of one track (which a segment
+// may renumber), in's own; else none.
+func (in *Init) trex(id uint32) Trex {
+	if t, ok := in.trexes[id]; ok {
+		return t
 	}
-	return false
-}
-
-// readTrun appends a trun's samples. pos is where the previous trun's data
-// ended; it is used when this trun has no data_offset.
-func readTrun(data []byte, b box, base, pos int, def runDefaults, sdi uint32, out *[]Sample) (int, error) {
-	ver, flags, err := fullHeader(data, b)
-	if err != nil {
-		return 0, err
+	if in.Tracks <= 1 {
+		return in.Trex
 	}
-	r := newReader(data, b.Body+4, b.End)
-	count := r.U32()
-	if flags&0x1 != 0 {
-		pos = base + int(int32(r.U32()))
-	}
-	var first uint32
-	if flags&0x4 != 0 {
-		first = r.U32()
-	}
-	if r.Err != nil {
-		return 0, r.Err
-	}
-	per := 0
-	for _, f := range []uint32{0x100, 0x200, 0x400, 0x800} {
-		if flags&f != 0 {
-			per += 4
-		}
-	}
-	if per == 0 && count > 1<<20 || per > 0 && uint64(count)*uint64(per) > uint64(r.End-r.Off) {
-		return 0, malformed("trun sample count %d runs past the box", count)
-	}
-	for i := range count {
-		s := Sample{Dur: def.dur, Size: def.size, Desc: sdi, Off: pos}
-		if flags&0x100 != 0 {
-			s.Dur = r.U32()
-		}
-		if flags&0x200 != 0 {
-			s.Size = r.U32()
-		}
-		sf := def.flags
-		switch {
-		case flags&0x400 != 0:
-			sf = r.U32()
-		case i == 0 && flags&0x4 != 0:
-			sf = first
-		}
-		s.Sync = sf&0x10000 == 0
-		if flags&0x800 != 0 {
-			v := r.U32()
-			if ver == 0 {
-				s.CTS = int64(v)
-			} else {
-				s.CTS = int64(int32(v))
-			}
-		}
-		if r.Err != nil {
-			return 0, r.Err
-		}
-		if pos < 0 || uint64(s.Size) > uint64(len(data)) || pos > len(data)-int(s.Size) {
-			return 0, malformed("sample of %d bytes at %d runs past the segment", s.Size, pos)
-		}
-		*out = append(*out, s)
-		pos += int(s.Size)
-	}
-	return pos, r.Err
+	return Trex{}
 }

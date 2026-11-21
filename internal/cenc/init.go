@@ -39,6 +39,10 @@ type TrackProtection struct {
 	// apply to fragments whose tfhd does not override them.
 	DefaultSampleDescriptionIndex uint32 `json:"default_sample_description_index"`
 	DefaultSampleSize             uint32 `json:"default_sample_size"`
+	// OtherSampleSizes is the trex default sample size of every other
+	// track of the init that has one, by track ID: a traf of that track
+	// sized by trex moves the implicit base of the traf after it.
+	OtherSampleSizes map[uint32]uint32 `json:"other_sample_sizes,omitempty"`
 	// SeigGroups are the entries of the init's seig sample group (key
 	// rotation), which a fragment's sbgp refers to by 1-based index.
 	// SeigDefault is the 1-based entry for samples no sbgp maps, 0 for none.
@@ -297,6 +301,14 @@ func ReadInitProtection(init []byte) ([]TrackProtection, error) {
 		tp.DefaultSampleDescriptionIndex, tp.DefaultSampleSize = 1, 0
 		if d, ok := trex[ti.trackID]; ok {
 			tp.DefaultSampleDescriptionIndex, tp.DefaultSampleSize = d[0], d[1]
+		}
+		for id, d := range trex {
+			if id != ti.trackID && d[1] != 0 {
+				if tp.OtherSampleSizes == nil {
+					tp.OtherSampleSizes = map[uint32]uint32{}
+				}
+				tp.OtherSampleSizes[id] = d[1]
+			}
 		}
 		out = append(out, *tp)
 	}
