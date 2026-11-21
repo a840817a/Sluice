@@ -262,8 +262,8 @@ func (r *Registry) key(kid cenc.KID) ([16]byte, bool) {
 	return k, ok
 }
 
-// ASLock serializes the decisions about as. It returns the unlock function.
-func (r *Registry) ASLock(as ASKey) func() {
+// asLock serializes the decisions about as. It returns the unlock function.
+func (r *Registry) asLock(as ASKey) func() {
 	r.locksMu.Lock()
 	l := r.locks[as]
 	if l == nil {
@@ -433,7 +433,7 @@ func (r *Registry) reclearInit(path string) {
 //     clear init is returned. Otherwise it is kept and a warning recorded.
 func (r *Registry) PrepareInit(ctx context.Context, task *queue.SegmentTask, orig []byte, held bool, fetch FetchInit) ([]byte, error) {
 	key := ASKeyOf(task)
-	defer r.ASLock(key)()
+	defer r.asLock(key)()
 
 	r.mu.RLock()
 	st, decrypted := r.decrypted[key]
@@ -789,7 +789,7 @@ func (r *Registry) updateWithheld(task *queue.SegmentTask, change func([]cenc.KI
 	}
 	// Every writer of a decrypted AdaptationSet's decrypt.json holds its
 	// lock, so the state read under it stays current until written.
-	defer r.ASLock(as)()
+	defer r.asLock(as)()
 	r.mu.Lock()
 	r.markSeen(seen)
 	st, after, changed := plan()

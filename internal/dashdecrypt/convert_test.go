@@ -507,7 +507,7 @@ func TestConvertHoldsNoLockWhileWaitingForExclusive(t *testing.T) {
 		prepared := make(chan struct{})
 		go func() {
 			r.HoldInit(c.AS)()
-			r.ASLock(c.AS)()
+			r.asLock(c.AS)()
 			close(prepared)
 		}()
 		select {
