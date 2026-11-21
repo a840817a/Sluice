@@ -36,11 +36,6 @@ func (m *Manager) runConversions(ctx context.Context, rt *Runtime) {
 			if ctx.Err() != nil {
 				return
 			}
-			if rt.servesSavedManifestOnly() {
-				rt.decrypt.Refuse(c, "this VOD serves the manifest it saved, without the origin MPD "+
-					"to render a new one from, so the manifest could not stop protecting it")
-				continue
-			}
 			if err := rt.decrypt.Convert(ctx, c, rt.exclusiveMedia); err == nil {
 				m.afterConversion(rt)
 			}
@@ -80,13 +75,6 @@ func (rt *Runtime) listedReps(as dashdecrypt.ASKey) ([]string, bool) {
 	return ids, true
 }
 
-// servesSavedManifestOnly reports whether rt is a VOD restored without its
-// origin MPD, which serves the manifest its transition saved as it is. Its
-// media is never converted: nothing could re-describe it.
-func (rt *Runtime) servesSavedManifestOnly() bool {
-	return rt.ParsedMPD() == nil && rt.savedDASHManifest() != nil
-}
-
 // exclusiveMedia runs fn while nothing else writes rt's stored media: on the
 // processor's goroutine while it ingests, and otherwise under mediaMu, which
 // keeps it apart from the VOD transition. The processor stops for good when
@@ -113,8 +101,7 @@ func (m *Manager) afterConversion(rt *Runtime) {
 	rt.mediaMu.Lock()
 	defer rt.mediaMu.Unlock()
 	if rt.Mode() != ModeVOD || rt.ParsedMPD() == nil {
-		// A VOD transition still to come saves the manifest; a VOD without
-		// an MPD converts nothing (servesSavedManifestOnly).
+		// A VOD transition still to come saves the manifest.
 		return
 	}
 	rt.configMu.Lock()

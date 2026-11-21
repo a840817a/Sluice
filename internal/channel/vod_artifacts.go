@@ -231,11 +231,3 @@ func (v vodAsset) restorePeriods(rt *Runtime) {
 		rt.vodMPD.Store(merged)
 	}
 }
-
-// savedDASHManifest is the manifest restoreSavedManifest kept, or nil.
-func (rt *Runtime) savedDASHManifest() []byte {
-	if p := rt.savedDASH.Load(); p != nil {
-		return *p
-	}
-	return nil
-}
