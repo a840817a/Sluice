@@ -609,9 +609,6 @@ html, body {
 <script type="module">
 import { createPlayback, LIVE_BEHIND_THRESHOLD } from "/player-assets/player/playback.mjs";
 const channelID   = location.pathname.split('/').filter(Boolean).pop();
-// Used only if the gateway does not tell us which URL to play (see
-// playbackSource); DASH is the historical default.
-const fallbackManifestURL = `/v1/channels/${channelID}/manifest.mpd`;
 const prLicURL    = `/v1/channels/${channelID}/license/playready`;
 const wvLicURL    = `/v1/channels/${channelID}/license/widevine`;
 
@@ -674,7 +671,7 @@ let pipReady = false;           // true once a manifest has loaded
 const QUALITY_SWITCH_SAFE_MARGIN = 3;
 
 // ── Channel info ──────────────────────────────────────────────────────────
-let channelInfo = { drm: { playready: true, widevine: true } };
+let channelInfo = {};
 const channelInfoPromise = fetch(`/v1/channels/${channelID}/health`)
   .then(r => r.json())
   .then(d => {
@@ -693,11 +690,11 @@ const channelInfoPromise = fetch(`/v1/channels/${channelID}/health`)
 // The health response selects the Source's output protocol and DRM endpoints.
 async function playbackSource() {
   const info = await channelInfoPromise;
-  const drm = info.drm || {};
+  if (!info.manifest_url) throw new Error('health 回應沒有 manifest_url');
   const drmServers = {};
-  if (drm.widevine !== false) drmServers['com.widevine.alpha'] = wvLicURL;
-  if (drm.playready !== false) drmServers['com.microsoft.playready'] = prLicURL;
-  return { manifestURL: info.manifest_url || fallbackManifestURL, drmServers };
+  if (info.drm.widevine) drmServers['com.widevine.alpha'] = wvLicURL;
+  if (info.drm.playready) drmServers['com.microsoft.playready'] = prLicURL;
+  return { manifestURL: info.manifest_url, drmServers };
 }
 
 let playback = null;
