@@ -674,11 +674,7 @@ func (r *Registry) keep(key ASKey, inits []repInit) {
 	defer r.mu.Unlock()
 	r.kept[key] = true
 	for _, in := range inits {
-		if tps, err := cenc.ReadInitProtection(in.data); err == nil {
-			for _, tp := range tps {
-				r.markSeen(tp.KIDs())
-			}
-		}
+		r.markSeen(cenc.JudgeInit(in.data, nil).KIDs)
 	}
 }
 
