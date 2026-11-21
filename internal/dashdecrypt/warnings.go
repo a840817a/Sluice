@@ -107,39 +107,28 @@ func decide(inits []repInit, keys cenc.KeySet) decision {
 	var missing []cenc.KID
 	var fail *Warning
 	for _, in := range inits {
-		tps, err := cenc.ReadInitProtection(in.data)
-		if err != nil {
+		v := cenc.JudgeInit(in.data, keys.Lookup)
+		for _, kid := range v.KIDs {
+			if !slices.Contains(d.kids, kid) {
+				d.kids = append(d.kids, kid)
+			}
+		}
+		if v.Err != nil {
 			if fail == nil {
 				kind := KindMalformed
-				if errors.Is(err, cenc.ErrUnsupportedScheme) {
+				if errors.Is(v.Err, cenc.ErrUnsupportedScheme) {
 					kind = KindUnsupportedScheme
 				}
-				fail = &Warning{Kind: kind, Message: fmt.Sprintf("representation %s: %v", in.repID, err)}
+				fail = &Warning{Kind: kind, Message: fmt.Sprintf("representation %s: %v", in.repID, v.Err)}
 			}
 			continue
 		}
-		for _, tp := range tps {
-			for _, kid := range tp.KIDs() {
-				if !slices.Contains(d.kids, kid) {
-					d.kids = append(d.kids, kid)
-				}
-			}
-		}
-		switch len(tps) {
-		case 0:
-			continue
-		case 1:
-		default:
-			if fail == nil {
-				fail = &Warning{Kind: KindUnsupportedScheme,
-					Message: fmt.Sprintf("representation %s has %d encrypted tracks", in.repID, len(tps))}
-			}
+		if v.Protection == nil {
 			continue
 		}
-		tp := tps[0]
-		d.reps[in.repID] = tp
-		for _, kid := range tp.KIDs() {
-			if _, ok := keys[kid]; !ok && !slices.Contains(missing, kid) {
+		d.reps[in.repID] = *v.Protection
+		for _, kid := range v.Missing {
+			if !slices.Contains(missing, kid) {
 				missing = append(missing, kid)
 			}
 		}
