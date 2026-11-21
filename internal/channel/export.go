@@ -13,10 +13,6 @@ import (
 	"github.com/a840817a/sluice/internal/export"
 )
 
-// ErrExportActive: an Export is queued or running for the channel, so it
-// cannot be restarted, restored to live, or edited in a way that restarts it.
-var ErrExportActive = errors.New("an export is queued or running for this channel")
-
 // ExportRejected is returned by StartExport when the selection cannot be
 // exported. Preflight holds the reasons.
 type ExportRejected struct{ Preflight export.Preflight }
