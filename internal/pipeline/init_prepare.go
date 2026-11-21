@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"sync"
 	"time"
 
@@ -100,31 +99,6 @@ func (pr *initPreparer) prepareOnce(ctx context.Context, task *queue.SegmentTask
 	}
 	if ts, err := validate.ReadInitTimescale(path); err == nil {
 		return ts, nil
-	}
-	// A rebuilt index can point at an ADR-0006 legacy directory. Reuse that
-	// init locally, copying it to the encoded location used for new segments.
-	if rep := pr.ci.FindRep(task.PeriodID, task.ASID, task.RepID); rep != nil {
-		for _, seg := range rep.Published() {
-			if seg.InitPath == "" || seg.InitPath == path {
-				continue
-			}
-			f, err := os.Open(seg.InitPath)
-			if err != nil {
-				break
-			}
-			limit := pr.cfg.Worker.MaxSegmentBytes
-			if limit <= 0 {
-				limit = fetch.DefaultMaxSegmentBytes
-			}
-			data, err := fetch.ReadAtMost(f, limit)
-			_ = f.Close()
-			if err == nil && ctx.Err() == nil {
-				if ts, err := pr.finishInit(ctx, task, path, data); err == nil {
-					return ts, nil
-				}
-			}
-			break
-		}
 	}
 	if task.InitURL == "" || pr.download == nil {
 		return 0, errors.New("fMP4 representation has no usable local init or init URL")

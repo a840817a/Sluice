@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -362,44 +361,6 @@ func TestIntakeRefusesUnreadyInitBeforeWritingMedia(t *testing.T) {
 		}
 		if rep := ci.FindRep("0", "0", "v0"); rep != nil && len(rep.Published()) != 0 {
 			t.Fatal("unready media published")
-		}
-	}
-}
-
-func TestInitReusesLegacyDirectoryAfterRestart(t *testing.T) {
-	var inits atomic.Int32
-	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/init" {
-			inits.Add(1)
-			w.WriteHeader(410)
-			return
-		}
-		_, _ = w.Write(fmp4Segment(180000))
-	}))
-	t.Cleanup(origin.Close)
-	dir := t.TempDir()
-	legacy := filepath.Join(dir, "ch", "periods", "p:1", "video_0", "v:0")
-	if err := store.Write(filepath.Join(legacy, "init.mp4"), fmp4Init(90000)); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Write(filepath.Join(legacy, "1.m4s"), fmp4Segment(0)); err != nil {
-		t.Fatal(err)
-	}
-	task := initTask(2, origin.URL)
-	task.PeriodID, task.RepID = "p:1", "v:0"
-	pl := startInitPipeline(t, dir, task)
-	awaitInitCondition(t, "legacy init reuse did not drain", pl.broker.Idle)
-	pl.stop()
-	if inits.Load() != 0 {
-		t.Fatal("legacy init was not reused")
-	}
-	rep := pl.ci.FindRep("p:1", "0", "v:0")
-	if rep == nil || len(rep.Published()) != 2 {
-		t.Fatal("restored/new segments missing")
-	}
-	for _, seg := range rep.Published() {
-		if _, err := os.Stat(seg.InitPath); err != nil {
-			t.Fatalf("unresolvable init after restore: %v", err)
 		}
 	}
 }
