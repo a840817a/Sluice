@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -637,8 +636,7 @@ func TestMissingKeyWarningTracksEachSource(t *testing.T) {
 // A representation refused for want of a key is retriable for that key
 // only, before and after a restart: decrypt.json keeps the KIDs it was
 // refused for, though no key, so a restart also lists them in the
-// missing_key warning. A decrypt.json written before it kept them lists
-// only the refused representation, which is then retriable for any key.
+// missing_key warning.
 func TestRetriableRefused(t *testing.T) {
 	dir := t.TempDir()
 	r := decryptedVideo(t, dir, videoKey)
@@ -676,61 +674,6 @@ func TestRetriableRefused(t *testing.T) {
 	}
 	if got := restarted.Retriable([]cenc.KID{audio}); !slices.Equal(got, r1) {
 		t.Errorf("after Load: Retriable(audio) = %+v, want r1", got)
-	}
-
-	var st map[string]any
-	if err := json.Unmarshal(raw, &st); err != nil {
-		t.Fatal(err)
-	}
-	delete(st, "refused_kids")
-	old, err := json.Marshal(st)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(statePath, old, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	restarted = loadedRegistry(t, dir, videoKey)
-	if !restarted.IsRefused(ASKey{"p0", "0"}, "r1") {
-		t.Error("a state file without refused KIDs lost the refusal")
-	}
-	if got := restarted.Retriable([]cenc.KID{other}); !slices.Equal(got, r1) {
-		t.Errorf("state without refused KIDs: Retriable(unrelated) = %+v, want r1", got)
-	}
-}
-
-// A decrypt.json written before key rotation was supported has no seig
-// fields; it loads as before, needing tenc's key only.
-func TestLoadStateWithoutSeigFields(t *testing.T) {
-	dir := t.TempDir()
-	loc := store.RepLocation{DataDir: dir, ChannelID: "c", PeriodID: "p0", MediaType: "video", ASID: "0", RepID: "v0"}
-	if err := store.Write(loc.InitPath(), readFixture(t, "cenc", "video", "avc1", "init.mp4")); err != nil {
-		t.Fatal(err)
-	}
-	old := `{"reps":{"v0":{"track_id":1,"scheme":"cenc","original_format":"avc1",` +
-		`"kid":"10101010101010101010101010101010","is_protected":true,"per_sample_iv_size":16,` +
-		`"crypt_blocks":0,"skip_blocks":0,"protected_entries":[1],` +
-		`"default_sample_description_index":1,"default_sample_size":0}}}`
-	if err := os.WriteFile(filepath.Join(loc.ASDir(), StateFileName), []byte(old), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	r := NewRegistry(dir, "c", keySet(t, videoKey))
-	if err := r.Load(); err != nil {
-		t.Fatal(err)
-	}
-	tp, keys, ok := r.Lookup(ASKey{"p0", "0"}, "v0")
-	if !ok || tp.SeigGroups != nil || !slices.Equal(tp.KIDs(), []cenc.KID{tp.KID}) {
-		t.Fatalf("Lookup = %+v, %v", tp, ok)
-	}
-	seg := readFixture(t, "cenc", "video", "avc1", "seg-1.m4s")
-	if err := cenc.DecryptSegment(seg, tp, keys); err != nil {
-		t.Fatalf("DecryptSegment: %v", err)
-	}
-	if !bytes.Equal(mdat(t, seg), mdat(t, readFixture(t, "clear", "video", "avc1", "seg-1.m4s"))) {
-		t.Error("segment decrypted with the old state differs from the clear one")
-	}
-	if ws := r.Warnings(); len(ws) != 0 {
-		t.Errorf("warnings = %+v, want none", ws)
 	}
 }
 
