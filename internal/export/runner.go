@@ -20,21 +20,22 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/a840817a/sluice/internal/cenc"
+	"github.com/a840817a/sluice/internal/errkind"
 	"github.com/a840817a/sluice/internal/mp4mux"
 	"github.com/a840817a/sluice/internal/store"
 )
 
 var (
 	// ErrNotFound: no such Export.
-	ErrNotFound = errors.New("export not found")
+	ErrNotFound = errkind.New(errkind.NotFound, "export_not_found", "export not found")
 	// ErrActive: the Export is queued or running.
-	ErrActive = errors.New("export is queued or running")
+	ErrActive = errkind.New(errkind.Conflict, "export_running", "export is queued or running")
 	// ErrNotActive: the Export already ended.
-	ErrNotActive = errors.New("export is not queued or running")
+	ErrNotActive = errkind.New(errkind.Conflict, "export_not_active", "export is not queued or running")
 	// ErrNoFile: the Export has no file to download.
-	ErrNoFile = errors.New("export has no file")
+	ErrNoFile = errkind.New(errkind.Conflict, "export_no_file", "export has no file")
 	// ErrClosed: the runner was closed.
-	ErrClosed = errors.New("export runner is closed")
+	ErrClosed = errkind.New(errkind.Unavailable, "export_runner_closed", "export runner is closed")
 )
 
 // FailError is an executor's way to fail a job with a stable code.

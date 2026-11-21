@@ -16,20 +16,6 @@ import (
 	"github.com/a840817a/sluice/internal/store"
 )
 
-var (
-	ErrChannelNotFound = errors.New("channel not found")
-	ErrChannelExists   = errors.New("channel already exists")
-	// ErrInvalidChannelID: the ID does not match validChannelID.
-	ErrInvalidChannelID = errors.New("channel id must match [a-zA-Z0-9_-]{1,64}")
-	// ErrKeyModeImmutable: an edit asked for a key_mode other than the one the
-	// channel was created with.
-	ErrKeyModeImmutable = errors.New("key_mode cannot be changed after the channel is created; " +
-		"to use another key_mode, delete the channel and create it again")
-	// ErrInvalidConfig: an edit would leave the channel's stored settings
-	// inconsistent.
-	ErrInvalidConfig = errors.New("invalid channel configuration")
-)
-
 // validChannelID is the shape of every channel ID the manager accepts. The ID
 // is the first directory under the data directory and appears in every URL
 // the channel serves, so it is kept to characters that are safe in both.
@@ -114,7 +100,7 @@ func (m *Manager) RestoreToLive(ctx context.Context, id string) error {
 		return ErrChannelNotFound
 	}
 	if !cfg.IsVOD {
-		return fmt.Errorf("channel %q is not in VOD mode", id)
+		return fmt.Errorf("%w: channel %q is not VOD", ErrWrongMode, id)
 	}
 	if err := m.errIfExportActive(id); err != nil {
 		return err
@@ -251,10 +237,6 @@ type DeleteOptions struct {
 	// outlive the channel and are deleted one by one.
 	PurgeData bool
 }
-
-// ErrPurgeIncomplete: the channel was deleted, but some of its data could not
-// be removed from disk.
-var ErrPurgeIncomplete = errors.New("channel deleted, but its data could not be fully removed")
 
 // Delete stops a channel before removing its configuration. Its data stays on
 // disk unless opts.PurgeData is set, and a channel created later under the

@@ -5,13 +5,18 @@ const BASE = '/admin/api/channels';
 
 /**
  * Thrown for any non-2xx response, carrying the server's own error message when
- * it sent one so callers never have to re-parse the body.
+ * it sent one so callers never have to re-parse the body. code is the server's
+ * stable error name; field and item name the form field and 1-based list
+ * position at fault, when the server said.
  */
 export class ApiError extends Error {
-  constructor(message, status) {
+  constructor(message, status, body) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
+    this.code = body.code;
+    this.field = body.field;
+    this.item = body.item;
   }
 }
 
@@ -42,7 +47,7 @@ async function request(path, { method = 'GET', body, signal } = {}) {
   }
 
   if (!res.ok) {
-    throw new ApiError((data && data.error) || `HTTP ${res.status}`, res.status);
+    throw new ApiError((data && data.error) || `HTTP ${res.status}`, res.status, data || {});
   }
   return data;
 }

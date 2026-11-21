@@ -522,18 +522,18 @@ func TestAdminDeleteStopsARunningChannel(t *testing.T) {
 
 // The manual transition is the escape hatch for an origin that never signals
 // the end of the stream. Its refusals are the operator's feedback, so they must
-// arrive as a 400 carrying the reason rather than a generic failure.
-func TestAdminTransitionToVODRejectsAChannelThatIsNotRunning(t *testing.T) {
+// arrive with the class of the refusal and a code, not a generic failure.
+func TestAdminTransitionToVODUnknownChannelIs404(t *testing.T) {
 	admin := newTestAdminServer(t)
 
 	w := adminCall(admin.handleTransitionToVOD, http.MethodPost,
 		"/admin/api/channels/idle/transition-to-vod", map[string]string{"channelID": "idle"})
 
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400 (body %s)", w.Code, w.Body.String())
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404 (body %s)", w.Code, w.Body.String())
 	}
-	if body := w.Body.String(); !strings.Contains(body, "not running") {
-		t.Errorf("body = %q, want it to say why the transition was refused", body)
+	if body := w.Body.String(); !strings.Contains(body, `"code":"channel_not_found"`) {
+		t.Errorf("body = %q, want code channel_not_found", body)
 	}
 }
 

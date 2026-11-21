@@ -5,13 +5,41 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/a840817a/sluice/internal/errkind"
 	"github.com/a840817a/sluice/internal/pipeline"
 )
+
+// A store that cannot be written is the server's fault, not the caller's: the
+// failure must not borrow the class of a refusal.
+func TestRestoreToLiveStoreFailureIsInternal(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	m, store, dataDir := managerWithStore(t)
+	cfg := deadChannel()
+	cfg.IsVOD = true
+	if err := store.Put("ch", cfg); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	if err := os.Chmod(dataDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dataDir, 0o755) })
+
+	err := m.RestoreToLive(context.Background(), "ch")
+	if err == nil {
+		t.Fatal("RestoreToLive succeeded against an unwritable store")
+	}
+	if got := errkind.KindOf(err); got != errkind.Internal {
+		t.Fatalf("KindOf(%v) = %v, want Internal", err, got)
+	}
+}
 
 // startEndedHLSOrigin serves a finished HLS asset: one variant, segCount
 // segments, EXT-X-ENDLIST. It is the HLS way of saying "the stream is over",

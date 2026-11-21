@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -58,15 +59,19 @@ func TestRestoreToLiveUnknownChannelIs404(t *testing.T) {
 	}
 }
 
-func TestRestoreToLiveLiveChannelIs400(t *testing.T) {
+func TestRestoreToLiveLiveChannelIs409(t *testing.T) {
 	admin := newTestAdminServer(t)
 	cfg := deadVODChannel()
 	cfg.IsVOD = false
 	if err := storeOf(t, admin).Put("ch", cfg); err != nil {
 		t.Fatalf("put: %v", err)
 	}
-	if got := restoreExec(admin, "ch").Code; got != http.StatusBadRequest {
-		t.Errorf("status = %d for a channel that is already live, want 400", got)
+	w := restoreExec(admin, "ch")
+	if w.Code != http.StatusConflict {
+		t.Errorf("status = %d for a channel that is already live, want 409", w.Code)
+	}
+	if body := w.Body.String(); !strings.Contains(body, `"code":"wrong_mode"`) {
+		t.Errorf("body = %q, want code wrong_mode", body)
 	}
 }
 

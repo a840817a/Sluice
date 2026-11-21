@@ -4,22 +4,10 @@ package channel
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/a840817a/sluice/internal/cenc"
 	"github.com/a840817a/sluice/internal/queue"
-)
-
-var (
-	// ErrKeysNotApplicable: the channel is not a DASH source in decrypt mode.
-	ErrKeysNotApplicable = errors.New("content keys can only be added to a dash channel with key_mode decrypt")
-	// ErrInvalidContentKeys: the request's keys are empty, malformed or repeat
-	// a KID.
-	ErrInvalidContentKeys = errors.New("invalid content keys")
-	// ErrContentKeyExists: the channel already stores a key for one of the KIDs.
-	// Keys are only ever added, never replaced.
-	ErrContentKeyExists = errors.New("content key already exists")
 )
 
 // AddContentKeys appends "kid:key" pairs to a DASH decrypt channel and returns

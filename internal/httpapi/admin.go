@@ -3,11 +3,11 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strconv"
 
 	ch "github.com/a840817a/sluice/internal/channel"
+	"github.com/a840817a/sluice/internal/errkind"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
@@ -40,26 +40,19 @@ func (a *AdminServer) handleCreateChannel(w http.ResponseWriter, r *http.Request
 	}
 	var req request
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		writeError(w, errkind.New(errkind.Invalid, "invalid_request", "invalid JSON: "+err.Error()))
 		return
 	}
 	if req.ID == "" {
 		req.ID = uuid.New().String()
 	}
 	if err := req.Config.Validate(); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeError(w, errkind.New(errkind.Invalid, "invalid_request", err.Error()))
 		return
 	}
 	req.Config.Enabled = true
 	if err := a.manager.Create(a.ctx, req.ID, req.Config); err != nil {
-		switch {
-		case errors.Is(err, ch.ErrInvalidChannelID):
-			writeErr(w, http.StatusBadRequest, "id must match [a-zA-Z0-9_-]{1,64}")
-		case errors.Is(err, ch.ErrChannelExists):
-			writeErr(w, http.StatusConflict, "channel already exists")
-		default:
-			writeErr(w, http.StatusInternalServerError, err.Error())
-		}
+		writeError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]string{"id": req.ID, "title": req.Config.Title})
@@ -90,33 +83,24 @@ func (a *AdminServer) handleUpdateChannel(w http.ResponseWriter, r *http.Request
 	// again under its operation lock, so a delete racing this request still
 	// ends in 404 rather than recreating the channel.
 	if !a.manager.HasChannel(id) {
-		writeErr(w, http.StatusNotFound, "channel not found")
+		writeError(w, ch.ErrChannelNotFound)
 		return
 	}
 	var cfg ch.Config
 	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		writeError(w, errkind.New(errkind.Invalid, "invalid_request", "invalid JSON: "+err.Error()))
 		return
 	}
 	// An edit never changes content keys; whatever was sent is ignored.
 	cfg.ContentKeys = nil
 	if err := cfg.ValidateUpdate(); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeError(w, errkind.New(errkind.Invalid, "invalid_request", err.Error()))
 		return
 	}
 
 	result, err := a.manager.UpdateConfig(a.ctx, id, cfg)
 	if err != nil {
-		switch {
-		case errors.Is(err, ch.ErrChannelNotFound):
-			writeErr(w, http.StatusNotFound, "channel not found")
-		case errors.Is(err, ch.ErrExportActive):
-			writeErr(w, http.StatusConflict, err.Error())
-		case errors.Is(err, ch.ErrKeyModeImmutable), errors.Is(err, ch.ErrInvalidConfig):
-			writeErr(w, http.StatusBadRequest, err.Error())
-		default:
-			writeErr(w, http.StatusInternalServerError, err.Error())
-		}
+		writeError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, updateResponse{
@@ -133,28 +117,19 @@ func (a *AdminServer) handleUpdateChannel(w http.ResponseWriter, r *http.Request
 func (a *AdminServer) handleAddKeys(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "channelID")
 	if !a.manager.HasChannel(id) {
-		writeErr(w, http.StatusNotFound, "channel not found")
+		writeError(w, ch.ErrChannelNotFound)
 		return
 	}
 	var req struct {
 		ContentKeys []string `json:"content_keys"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		writeError(w, errkind.New(errkind.Invalid, "invalid_request", "invalid JSON: "+err.Error()))
 		return
 	}
 	added, err := a.manager.AddContentKeys(a.ctx, id, req.ContentKeys)
 	if err != nil {
-		switch {
-		case errors.Is(err, ch.ErrChannelNotFound):
-			writeErr(w, http.StatusNotFound, "channel not found")
-		case errors.Is(err, ch.ErrContentKeyExists):
-			writeErr(w, http.StatusConflict, err.Error())
-		case errors.Is(err, ch.ErrInvalidContentKeys), errors.Is(err, ch.ErrKeysNotApplicable):
-			writeErr(w, http.StatusBadRequest, err.Error())
-		default:
-			writeErr(w, http.StatusInternalServerError, err.Error())
-		}
+		writeError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string][]string{"added_kids": added})
@@ -168,14 +143,7 @@ func (a *AdminServer) handleAddKeys(w http.ResponseWriter, r *http.Request) {
 func (a *AdminServer) handleRestartChannel(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "channelID")
 	if err := a.manager.Restart(a.ctx, id); err != nil {
-		switch {
-		case errors.Is(err, ch.ErrChannelNotFound):
-			writeErr(w, http.StatusNotFound, "channel not found")
-		case errors.Is(err, ch.ErrExportActive):
-			writeErr(w, http.StatusConflict, err.Error())
-		default:
-			writeErr(w, http.StatusInternalServerError, err.Error())
-		}
+		writeError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, updateResponse{ID: id, Restarted: true})
@@ -191,17 +159,13 @@ func (a *AdminServer) handleDeleteChannel(w http.ResponseWriter, r *http.Request
 	if v := r.URL.Query().Get("purge"); v != "" {
 		purge, err := strconv.ParseBool(v)
 		if err != nil {
-			writeErr(w, http.StatusBadRequest, "purge must be true or false")
+			writeError(w, errkind.New(errkind.Invalid, "invalid_request", "purge must be true or false"))
 			return
 		}
 		opts.PurgeData = purge
 	}
 	if err := a.manager.Delete(id, opts); err != nil {
-		if errors.Is(err, ch.ErrChannelNotFound) {
-			writeErr(w, http.StatusNotFound, "channel not found")
-		} else {
-			writeErr(w, http.StatusInternalServerError, err.Error())
-		}
+		writeError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -213,7 +177,7 @@ func (a *AdminServer) handleDeleteChannel(w http.ResponseWriter, r *http.Request
 func (a *AdminServer) handleChannelStatus(w http.ResponseWriter, r *http.Request) {
 	info, ok := a.manager.Channel(chi.URLParam(r, "channelID"))
 	if !ok {
-		writeErr(w, http.StatusNotFound, "channel not found")
+		writeError(w, ch.ErrChannelNotFound)
 		return
 	}
 	writeJSON(w, http.StatusOK, info.Status)
@@ -226,7 +190,7 @@ func (a *AdminServer) handleChannelStatus(w http.ResponseWriter, r *http.Request
 func (a *AdminServer) handleTransitionToVOD(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "channelID")
 	if err := a.manager.TransitionToVOD(id); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]string{
@@ -244,14 +208,7 @@ func (a *AdminServer) handleRestoreToLive(w http.ResponseWriter, r *http.Request
 	// a.ctx, never the request's: the channel outlives the response, and a
 	// request-scoped context would cancel its ingest the moment this returns.
 	if err := a.manager.RestoreToLive(a.ctx, id); err != nil {
-		switch {
-		case errors.Is(err, ch.ErrChannelNotFound):
-			writeErr(w, http.StatusNotFound, "channel not found")
-		case errors.Is(err, ch.ErrExportActive):
-			writeErr(w, http.StatusConflict, err.Error())
-		default:
-			writeErr(w, http.StatusBadRequest, err.Error())
-		}
+		writeError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{
@@ -266,8 +223,4 @@ func writeJSON(w http.ResponseWriter, code int, v interface{}) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(v)
-}
-
-func writeErr(w http.ResponseWriter, code int, msg string) {
-	writeJSON(w, code, map[string]string{"error": msg})
 }

@@ -420,14 +420,17 @@ func (m *Manager) TransitionToVOD(id string) error {
 
 	rt, ok := m.runtimes[id]
 	if !ok {
-		return fmt.Errorf("channel %q not running", id)
+		if _, stored := m.store.Get(id); stored {
+			return fmt.Errorf("%w: %q", ErrChannelNotRunning, id)
+		}
+		return ErrChannelNotFound
 	}
 	// Claim before launching the goroutine. Besides making the operation's
 	// acceptance truthful, this is what makes a simultaneous clean source
 	// completion and a manual request have exactly one winner. A manual claim
 	// also retries a failed transition and overrides a restore's suppression.
 	if from, ok := rt.modes.Claim(claimManual); !ok {
-		return fmt.Errorf("channel %q is not in live or static-ingesting mode (it is %s)", id, from)
+		return fmt.Errorf("%w: channel %q is %s", ErrWrongMode, id, from)
 	}
 	slog.Info("channel transitioning to VOD", "id", rt.ID, "trigger", "manual")
 	rt.wg.Add(1)
@@ -485,7 +488,7 @@ func (m *Manager) stop(id string) error {
 	rt, ok := m.runtimes[id]
 	if !ok {
 		m.mu.Unlock()
-		return fmt.Errorf("channel %q not running", id)
+		return ErrChannelNotRunning
 	}
 	delete(m.runtimes, id)
 	m.mu.Unlock()
