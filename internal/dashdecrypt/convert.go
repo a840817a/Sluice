@@ -394,6 +394,12 @@ func (c *converter) sync() error {
 			return err
 		}
 		if d.IsDir() {
+			// A directory of the AdaptationSet's is a representation's only
+			// if its name encodes an ID (ADR-0012).
+			if _, ok := store.IDFromDirName(rel); !ok && rel != "." && filepath.Dir(rel) == "." {
+				slog.Warn("skipping a stored directory the layout does not name", "path", path)
+				return filepath.SkipDir
+			}
 			dirs[rel] = true
 			return os.MkdirAll(filepath.Join(c.dst, rel), 0o755)
 		}
@@ -482,7 +488,10 @@ func (c *converter) convertFile(rel string) error {
 // carries a KID the registry holds a key for, and fails it otherwise, so the
 // converted AdaptationSet never mixes clear and ciphertext.
 func (c *converter) repOf(dir string) (string, error) {
-	repID := store.IDFromDirName(dir)
+	repID, ok := store.IDFromDirName(dir)
+	if !ok {
+		return "", fmt.Errorf("directory %s names no representation", dir)
+	}
 	if c.known[repID] {
 		return repID, nil
 	}

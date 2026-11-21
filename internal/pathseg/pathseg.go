@@ -46,7 +46,7 @@ func Encode(id string) string {
 
 // Decode reverses Encode. It reports false for a segment Encode never returns,
 // including an encoded form of an ID Encode writes as is ("~YQ" for "a"), so
-// every ID has exactly one segment and a legacy directory named like that is
+// every ID has exactly one segment and a directory named like that is
 // not mistaken for another ID.
 func Decode(seg string) (string, bool) {
 	if enc, ok := strings.CutPrefix(seg, encodedPrefix); ok {

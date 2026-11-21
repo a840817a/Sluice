@@ -69,8 +69,7 @@ type asState struct {
 	Refused []string `json:"refused,omitempty"`
 	// RefusedKIDs holds, per refused representation, the KIDs it was refused
 	// for want of: empty for one refused for another reason, such as its
-	// scheme. A representation refused by a gateway that did not record
-	// them has no entry, and is retried whenever any key is added.
+	// scheme.
 	RefusedKIDs map[string][]cenc.KID `json:"refused_kids,omitempty"`
 	// Withheld lists, per representation, the KIDs its segments rotated to
 	// with no key held, so those segments were dropped unstored
@@ -225,16 +224,15 @@ type RefusedRep struct {
 // Retriable lists the representations of decrypted AdaptationSets worth
 // fetching again now that the keys of added are held: those whose init was
 // refused (IsRefused) or whose segments were withheld for want of one of
-// them, and those whose refusal decrypt.json records without its KIDs. A
-// representation refused for another reason, such as its scheme, is not
-// listed.
+// them. A representation refused for another reason, such as its scheme,
+// is not listed.
 func (r *Registry) Retriable(added []cenc.KID) []RefusedRep {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	var out []RefusedRep
 	for as, st := range r.decrypted {
 		for _, id := range st.Refused {
-			if kids, known := st.RefusedKIDs[id]; !known || intersects(kids, added) {
+			if intersects(st.RefusedKIDs[id], added) {
 				out = append(out, RefusedRep{AS: as, RepID: id})
 			}
 		}
@@ -529,11 +527,10 @@ func (r *Registry) addRep(key ASKey, task *queue.SegmentTask, st asState, orig [
 	wasRefused := slices.Contains(st.Refused, task.RepID)
 	if d.warning != nil {
 		refusal := fmt.Errorf("representation %s cannot join decrypted AdaptationSet %s: %s", task.RepID, key.ASID, d.warning.Message)
-		// An empty list, not none: it says the refusal names no KID.
-		missing := append([]cenc.KID{}, d.missing...)
+		missing := slices.Clone(d.missing)
 		next := st
 		var err error
-		if kids, known := st.RefusedKIDs[task.RepID]; !wasRefused || !known || !slices.Equal(kids, missing) {
+		if !wasRefused || !slices.Equal(st.RefusedKIDs[task.RepID], missing) {
 			next = st.clone()
 			if !wasRefused {
 				next.Refused = append(next.Refused, task.RepID)

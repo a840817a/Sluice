@@ -3,6 +3,7 @@ package store
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -114,18 +115,14 @@ func parseASDirName(name string) (mediaType, asID string, ok bool) {
 	if !ok {
 		return "", "", false
 	}
-	return mediaType, IDFromDirName(enc), true
+	asID, ok = IDFromDirName(enc)
+	return mediaType, asID, ok
 }
 
-// IDFromDirName returns the ID a directory name stands for. A name the
-// encoding never produces is one written before the encoding existed
-// (ADR-0006), when the raw ID was the directory name; it is read back as that
-// ID so a channel stored then still rebuilds.
-func IDFromDirName(name string) string {
-	if id, ok := pathseg.Decode(name); ok {
-		return id
-	}
-	return name
+// IDFromDirName returns the ID a directory name stands for. It reports false
+// for a name the encoding never produces: no ID is stored there (ADR-0012).
+func IDFromDirName(name string) (string, bool) {
+	return pathseg.Decode(name)
 }
 
 // RepLocation places one representation's files under the data directory: its
@@ -141,16 +138,10 @@ func IDFromDirName(name string) string {
 // ScanChannel reads the locations back.
 type RepLocation struct {
 	DataDir, ChannelID, PeriodID, MediaType, ASID, RepID string
-	// scannedDir preserves a legacy, unencoded location found on disk. New
-	// writes still use the encoded layout; a scan must read the actual path.
-	scannedDir string
 }
 
 // Dir is the representation's directory.
 func (l RepLocation) Dir() string {
-	if l.scannedDir != "" {
-		return l.scannedDir
-	}
 	return filepath.Join(
 		PeriodsDir(l.DataDir, l.ChannelID),
 		pathseg.Encode(l.PeriodID),
@@ -193,10 +184,10 @@ type ASDir struct {
 // directory with nothing below it is still reported.
 //
 // A channel with no stored media has no periods directory, and gets nil. A
-// subdirectory that cannot be read, a plain file, and an AdaptationSet
-// directory whose name the layout never produces are skipped, so one damaged
-// directory does not hide the rest of the channel. Entries come in directory
-// name order.
+// subdirectory that cannot be read and a plain file are skipped, so one
+// damaged directory does not hide the rest of the channel. So is a directory
+// whose name the layout never produces, such as an ID that is not encoded
+// (ADR-0012), with a warning naming it. Entries come in directory name order.
 func ScanChannel(dataDir, channelID string) ([]PeriodDir, error) {
 	base := PeriodsDir(dataDir, channelID)
 	periodEntries, err := os.ReadDir(base)
@@ -211,8 +202,13 @@ func ScanChannel(dataDir, channelID string) ([]PeriodDir, error) {
 		if !pe.IsDir() {
 			continue
 		}
-		period := PeriodDir{ID: IDFromDirName(pe.Name())}
 		periodPath := filepath.Join(base, pe.Name())
+		periodID, ok := IDFromDirName(pe.Name())
+		if !ok {
+			skipDir(periodPath)
+			continue
+		}
+		period := PeriodDir{ID: periodID}
 		asEntries, err := os.ReadDir(periodPath)
 		if err != nil {
 			periods = append(periods, period)
@@ -222,27 +218,29 @@ func ScanChannel(dataDir, channelID string) ([]PeriodDir, error) {
 			if !ae.IsDir() {
 				continue
 			}
+			asPath := filepath.Join(periodPath, ae.Name())
 			mediaType, asID, ok := parseASDirName(ae.Name())
 			if !ok {
+				skipDir(asPath)
 				continue
 			}
 			as := ASDir{ID: asID, MediaType: mediaType}
-			asPath := filepath.Join(periodPath, ae.Name())
 			repEntries, err := os.ReadDir(asPath)
 			if err == nil {
 				for _, re := range repEntries {
 					if !re.IsDir() {
 						continue
 					}
-					loc := RepLocation{
+					repID, ok := IDFromDirName(re.Name())
+					if !ok {
+						skipDir(filepath.Join(asPath, re.Name()))
+						continue
+					}
+					as.Reps = append(as.Reps, RepLocation{
 						DataDir: dataDir, ChannelID: channelID,
 						PeriodID: period.ID, MediaType: mediaType, ASID: asID,
-						RepID: IDFromDirName(re.Name()),
-					}
-					if actual := filepath.Join(asPath, re.Name()); actual != loc.Dir() {
-						loc.scannedDir = actual
-					}
-					as.Reps = append(as.Reps, loc)
+						RepID: repID,
+					})
 				}
 			}
 			period.AdaptationSets = append(period.AdaptationSets, as)
@@ -250,6 +248,12 @@ func ScanChannel(dataDir, channelID string) ([]PeriodDir, error) {
 		periods = append(periods, period)
 	}
 	return periods, nil
+}
+
+// skipDir reports a directory ScanChannel leaves out because the layout never
+// names one like it.
+func skipDir(path string) {
+	slog.Warn("skipping a stored directory the layout does not name", "path", path)
 }
 
 // RelativeToChannel returns path p relative to channelDir with forward
