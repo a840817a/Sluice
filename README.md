@@ -244,7 +244,6 @@ upstream:
 worker:
   fetch_workers: 4                 # Parallel download workers per channel
   max_retries_static: 5            # Max fetch retries (live and static alike)
-  live_usefulness_ttl: "30s"       # Reserved; live fetches follow the origin's DVR window
   max_segment_bytes: 134217728     # Per-segment memory ceiling; 0 = 128 MiB default
 
 store:
