@@ -101,10 +101,9 @@ type entry struct {
 // every key request goes through origin, so token-gated key servers work.
 //
 // storePath, when non-empty, is a JSON file the cache persists keys to and
-// reloads on construction. Pass it only for passthrough channels: it trades
-// at-rest protection (the key sits on disk beside the ciphertext) for the
-// ability to serve keys after the key server is gone. Decrypt-mode channels
-// do not need it and should pass "".
+// reloads on construction. Channels of both key modes pass it (ADR-0003): the
+// key sits on disk beside the ciphertext, which trades at-rest protection for
+// playback and re-ingest that survive the key server going away.
 func NewCache(client *http.Client, origin *fetch.Origin, storePath string) *Cache {
 	if client == nil {
 		client = &http.Client{Timeout: 15 * time.Second}
