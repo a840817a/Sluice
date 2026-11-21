@@ -11,16 +11,19 @@ import (
 	"github.com/a840817a/sluice/internal/validate"
 )
 
-// rebuildRingCapacity is the fallback ring size for RebuildFromDisk, which has
-// no channel config to consult. It deliberately does NOT share a declaration
-// with pipeline.SegmentCapacity's cap: index must not import config, and callers
-// that know the channel's retention policy use RebuildFromDiskWithCapacity and
-// pass the value in. The two happening to be equal is a default, not a coupling.
-const rebuildRingCapacity = 120
+// RebuildFromDiskForVOD is like RebuildFromDiskWithCapacity with an unbounded
+// ring buffer (capacity=0). This allows the full segment history of a live
+// stream to be loaded into memory after a live→VOD transition, regardless of
+// the stream length.
+func RebuildFromDiskForVOD(ci *ChannelIndex, dataDir, channelID string) error {
+	return rebuildFromDisk(ci, dataDir, channelID, 0)
+}
 
-// RebuildFromDisk scans the data directory and populates ci with COMMITTED
-// SegmentState entries for every .m4s file found, then runs the A/V barrier
-// so that only properly time-aligned segments are published.
+// RebuildFromDiskWithCapacity scans the data directory and populates ci with
+// COMMITTED SegmentState entries for every .m4s file found, then runs the A/V
+// barrier so that only properly time-aligned segments are published. The
+// caller chooses the ring buffer capacity per representation; pass 0 for
+// unbounded (e.g. when the channel keeps all segments or is in VOD mode).
 //
 // The directories come from store.ScanChannel, which reads back the layout
 // store.RepLocation writes, IDs and all (ADR-0006).
@@ -32,24 +35,6 @@ const rebuildRingCapacity = 120
 // Segments are committed and then published under the index's policy
 // per period: time-aligned segments under the A/V barrier, all of them
 // under PublishImmediately.
-// RebuildFromDiskForVOD is identical to RebuildFromDisk but creates each
-// RepresentationState with an unbounded ring buffer (capacity=0). This allows
-// the full segment history of a live stream to be loaded into memory after a
-// live→VOD transition, regardless of the stream length.
-func RebuildFromDiskForVOD(ci *ChannelIndex, dataDir, channelID string) error {
-	return rebuildFromDisk(ci, dataDir, channelID, 0)
-}
-
-// RebuildFromDisk scans the data directory and populates ci with COMMITTED
-// SegmentState entries for every .m4s file found, then runs the A/V barrier
-// so that only properly time-aligned segments are published.
-func RebuildFromDisk(ci *ChannelIndex, dataDir, channelID string) error {
-	return rebuildFromDisk(ci, dataDir, channelID, rebuildRingCapacity)
-}
-
-// RebuildFromDiskWithCapacity is like RebuildFromDisk but lets the caller
-// choose the ring buffer capacity per representation. Pass 0 for unbounded
-// (e.g. when the channel keeps all segments or is in VOD mode).
 func RebuildFromDiskWithCapacity(ci *ChannelIndex, dataDir, channelID string, capacity int) error {
 	return rebuildFromDisk(ci, dataDir, channelID, capacity)
 }

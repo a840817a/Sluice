@@ -62,7 +62,6 @@ type ingestPipeline struct {
 func channelGatewayConfig(gwCfg gocfg.Config, cfg Config) gocfg.Config {
 	chGwCfg := gwCfg
 	chGwCfg.Upstream.MPDURL = cfg.MPDURL
-	chGwCfg.Upstream.ForwardClientIP = cfg.ForwardClientIP
 	chGwCfg.Store.KeepAllSegments = cfg.KeepsAllSegments()
 	return chGwCfg
 }

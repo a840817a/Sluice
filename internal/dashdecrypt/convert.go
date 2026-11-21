@@ -240,7 +240,7 @@ func (r *Registry) convert(ctx context.Context, c Conversion, paths staging, exc
 		// goroutine, which grants it, waits for init preparations, and those
 		// wait for these locks. Nothing holding them waits for the processor.
 		defer r.excludeInits(c.AS)()
-		defer r.ASLock(c.AS)()
+		defer r.asLock(c.AS)()
 		if err := conv.sync(); err != nil {
 			return err
 		}

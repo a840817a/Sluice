@@ -20,15 +20,15 @@ type Init struct {
 	TrackID uint32
 	Trex    Trex
 	// Tracks is how many traks the init segment this track came from has.
-	// ParseFragment renumbers a lone track's traf only when it is 1 (or 0,
+	// parseFragment renumbers a lone track's traf only when it is 1 (or 0,
 	// an Init built by hand).
 	Tracks int
 }
 
-// ParseInit reads an init segment of one track. mvex, pssh, udta and every
+// parseInit reads an init segment of one track. mvex, pssh, udta and every
 // other box the output does not copy are ignored. An init with several
 // tracks is ParseInits's.
-func ParseInit(data []byte) (*Init, error) {
+func parseInit(data []byte) (*Init, error) {
 	ins, err := ParseInits(data)
 	if err != nil {
 		return nil, err
@@ -291,7 +291,7 @@ type trafInfo struct {
 	prevID int  // index of the previous traf in the same moof, or -1
 }
 
-// ParseFragment reads a media segment: every moof and mdat in data, for the
+// parseFragment reads a media segment: every moof and mdat in data, for the
 // track of in; the other tracks of a muxed segment are skipped (call it once
 // per track). A segment whose trafs all carry one other track ID is read
 // when the init has a single track (packagers renumber); in a multi-track
@@ -305,7 +305,7 @@ type trafInfo struct {
 // previous traf ended. A trun without data_offset continues where the
 // previous trun ended. free, senc, saiz, saio, sgpd, sbgp, uuid, styp, sidx,
 // emsg and every other box are skipped.
-func ParseFragment(data []byte, in *Init, withData bool) (Fragment, error) {
+func parseFragment(data []byte, in *Init, withData bool) (Fragment, error) {
 	var f Fragment
 	top, err := parseBoxes(data, 0, len(data))
 	if err != nil {

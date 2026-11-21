@@ -48,7 +48,7 @@ func TestParseInitsMuxed(t *testing.T) {
 	}
 	for i, ft := range fixtureTracks {
 		one, _ := fixtureSegments(t, ft)
-		sep, err := ParseInit(one)
+		sep, err := parseInit(one)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -59,29 +59,29 @@ func TestParseInitsMuxed(t *testing.T) {
 	if ins[0].Spec.Width != 160 || ins[1].Spec.Width != 0 {
 		t.Fatalf("video width %d, audio width %d", ins[0].Spec.Width, ins[1].Spec.Width)
 	}
-	if _, err := ParseInit(init); err == nil || !strings.Contains(err.Error(), "2 tracks, want 1") {
-		t.Fatalf("ParseInit of a muxed init = %v, want the single-track refusal", err)
+	if _, err := parseInit(init); err == nil || !strings.Contains(err.Error(), "2 tracks, want 1") {
+		t.Fatalf("parseInit of a muxed init = %v, want the single-track refusal", err)
 	}
 }
 
-// ParseFragment returns the fragment of the init's own track only, and an
+// parseFragment returns the fragment of the init's own track only, and an
 // empty one for a track that the muxed segment does not carry.
 func TestParseFragmentMuxed(t *testing.T) {
 	init, segs := muxedFixture(t)
 	ins, _ := ParseInits(init)
 	vi, vs := fixtureSegments(t, fixtureTracks[0])
 	ai, as := fixtureSegments(t, fixtureTracks[1])
-	vin, _ := ParseInit(vi)
-	ain, _ := ParseInit(ai)
+	vin, _ := parseInit(vi)
+	ain, _ := parseInit(ai)
 	for n, seg := range segs {
 		got := make([]Fragment, 2)
 		var err error
 		for r, in := range ins {
-			if got[r], err = ParseFragment(seg, in, true); err != nil {
+			if got[r], err = parseFragment(seg, in, true); err != nil {
 				t.Fatalf("segment %d track %d: %v", n, r, err)
 			}
 		}
-		wantA, err := ParseFragment(as[n], ain, true)
+		wantA, err := parseFragment(as[n], ain, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -90,7 +90,7 @@ func TestParseFragmentMuxed(t *testing.T) {
 				t.Fatalf("segment %d: %d video samples in an audio-only segment", n, len(got[0].Samples))
 			}
 		} else {
-			wantV, err := ParseFragment(vs[n], vin, true)
+			wantV, err := parseFragment(vs[n], vin, true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -155,7 +155,7 @@ func TestMuxedRoles(t *testing.T) {
 	init, segs := muxedFixture(t)
 	var fs []FMP4Segment
 	for _, s := range segs {
-		fs = append(fs, FMP4Segment{Load: Bytes(s)})
+		fs = append(fs, FMP4Segment{Load: bytesLoader(s)})
 	}
 	if _, err := NewFMP4Tracks(init, fs, []string{"vide", "sbtl"}); err == nil || !strings.Contains(err.Error(), `no "sbtl" track`) {
 		t.Fatalf("a missing role = %v", err)

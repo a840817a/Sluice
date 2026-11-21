@@ -34,8 +34,8 @@ func TestRebuildReadsIDsBackFromDirectoryNames(t *testing.T) {
 	put(filepath.Join(dataDir, "ch", "periods", "~YQ", "video_0", "v0"))
 
 	ci := NewChannelIndex(PublishAVBarrier)
-	if err := RebuildFromDisk(ci, dataDir, "ch"); err != nil {
-		t.Fatalf("RebuildFromDisk: %v", err)
+	if err := RebuildFromDiskWithCapacity(ci, dataDir, "ch", 120); err != nil {
+		t.Fatalf("RebuildFromDiskWithCapacity: %v", err)
 	}
 	for _, want := range []struct{ period, rep string }{{"", "v0"}, {"..", "a/b"}} {
 		if rep := ci.FindRep(want.period, "0", want.rep); rep == nil || len(rep.Published()) != 1 {

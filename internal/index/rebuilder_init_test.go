@@ -55,7 +55,7 @@ func TestRebuildExcludesUnreadyInit(t *testing.T) {
 				if mode == "vod" {
 					err = RebuildFromDiskForVOD(ci, dir, "ch")
 				} else {
-					err = RebuildFromDisk(ci, dir, "ch")
+					err = RebuildFromDiskWithCapacity(ci, dir, "ch", 120)
 				}
 				if err != nil {
 					t.Fatal(err)

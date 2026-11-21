@@ -253,7 +253,7 @@ func TestParseFragment(t *testing.T) {
 				tc.trex.SampleDescriptionIndex = 2
 			}
 			in := &Init{TrackID: 1, Trex: tc.trex}
-			f, err := ParseFragment(seg, in, true)
+			f, err := parseFragment(seg, in, true)
 			if tc.errCode != "" || tc.errText != "" {
 				if err == nil {
 					t.Fatalf("no error, want %q%q", tc.errCode, tc.errText)
@@ -297,7 +297,7 @@ func TestParseFragment(t *testing.T) {
 
 func TestParseFragmentWithoutData(t *testing.T) {
 	seg := buildSegment([]moofSpec{{trafs: []trafSpec{{id: 1, tfdt: 0, truns: []trunSpec{{flags: 0x100 | 0x200, s: []tsmp{{dur: 1, size: 2}}}}}}}}, 0)
-	f, err := ParseFragment(seg, &Init{TrackID: 1}, false)
+	f, err := parseFragment(seg, &Init{TrackID: 1}, false)
 	if err != nil || f.Data != nil || len(f.Samples) != 1 {
 		t.Fatalf("got %+v, %v", f, err)
 	}
