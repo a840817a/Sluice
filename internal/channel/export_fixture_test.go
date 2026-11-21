@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	gocfg "github.com/a840817a/sluice/internal/config"
@@ -31,9 +32,19 @@ func exportLoc(dataDir, channel, period string, r fixtureRep) store.RepLocation 
 		MediaType: r.mediaType, ASID: r.asID, RepID: r.repID}
 }
 
-// seedClearPeriod stores the clear fixture as one Period of channel.
+// seedClearPeriod stores the clear fixture as one Period of channel, with
+// the origin MPDs a VOD transition leaves behind: the Period's own copy, and
+// the channel's last origin MPD, which lists this Period. A restart in VOD
+// cannot describe the media without them (ADR-0012).
 func seedClearPeriod(t *testing.T, dataDir, channel, period string) {
 	t.Helper()
+	mpd := clearOriginMPD(t, period)
+	if err := store.Write(store.PeriodOriginMPDPath(dataDir, channel, period), mpd); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Write(filepath.Join(store.ChannelDir(dataDir, channel), vodUpstreamFile), mpd); err != nil {
+		t.Fatal(err)
+	}
 	for _, r := range clearReps {
 		loc := exportLoc(dataDir, channel, period, r)
 		if err := os.MkdirAll(loc.Dir(), 0o755); err != nil {
@@ -44,6 +55,21 @@ func seedClearPeriod(t *testing.T, dataDir, channel, period string) {
 			copyFile(t, filepath.Join(clearFixtures, r.dir, fmt.Sprintf("seg-%d.m4s", n)), loc.SegmentPath(uint64(n), store.ExtFMP4))
 		}
 	}
+}
+
+// clearOriginMPD is the clear fixture's MPD as an origin would serve it for
+// Period period, with the Representation IDs clearReps stores it under.
+func clearOriginMPD(t *testing.T, period string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(clearFixtures, "manifest.mpd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mpd := strings.Replace(string(b), "<Period>", fmt.Sprintf("<Period id=%q>", period), 1)
+	for _, r := range clearReps {
+		mpd = strings.Replace(mpd, fmt.Sprintf("id=%q", r.dir), fmt.Sprintf("id=%q", r.repID), 1)
+	}
+	return []byte(mpd)
 }
 
 func copyFile(t *testing.T, from, to string) {

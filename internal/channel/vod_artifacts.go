@@ -125,11 +125,12 @@ func (v vodAsset) capture(rt *Runtime, candidate *index.ChannelIndex) (vodArtifa
 // inside it could otherwise hold completion for that long per key.
 var keyCheckpointTimeout = 60 * time.Second
 
-// persistDASHManifests writes the DASH files a VOD restart needs: the served
-// manifest and the raw origin MPD. A failure is returned as a warning, not
-// an error, because a restart can still serve the VOD without either file: it
-// falls back to the saved manifest when the origin snapshot is missing.
-// Optional local artifacts are written separately, after publication.
+// persistDASHManifests writes the DASH files of a completed VOD: the served
+// manifest, which an operator can take as it is, and the raw origin MPD, which
+// a VOD restart reads back. A failure is returned as a warning, not an error
+// (ADR-0004): the VOD is served from memory until the gateway restarts, and
+// only a restart without the origin MPD fails (ADR-0012). Optional local
+// artifacts are written separately, after publication.
 func (a vodArtifacts) persistDASHManifests() []string {
 	if a.serving.IsHLSSource {
 		return nil
@@ -196,26 +197,32 @@ func generateServedVODManifest(a vodArtifacts) ([]byte, error) {
 	return a.render.DASH(a.serving.Channel, a.snapshot)
 }
 
-// restore reads back what a restart in VOD needs that the index rebuild does
-// not: a DASH channel's last origin MPD, with every stored period put back
-// (vodOriginMPD), or, without one, the manifest the transition saved.
-func (v vodAsset) restore(rt *Runtime) {
+// restoreOriginMPD reads back a DASH channel's last origin MPD, which the
+// transition saved, as the MPD its watcher holds. It is what a restart in VOD
+// needs that the index rebuild does not, and an error means the channel has
+// nothing to describe its stored media from. An HLS channel needs none.
+func (v vodAsset) restoreOriginMPD(rt *Runtime) error {
 	if rt.watcher == nil {
-		return
+		return nil
 	}
 	raw, err := os.ReadFile(v.path(rt.ID, vodUpstreamFile))
 	if err != nil {
-		slog.Warn("VOD restore: upstream MPD unavailable; using saved manifest fallback", "channel", rt.ID, "err", err)
-		v.restoreSavedManifest(rt)
-		return
+		return fmt.Errorf("origin MPD unavailable: %w", err)
 	}
 	p, err := imdp.Parse(raw)
 	if err != nil {
-		slog.Warn("VOD restore: upstream MPD parse failed", "channel", rt.ID, "err", err)
-		v.restoreSavedManifest(rt)
-		return
+		return fmt.Errorf("origin MPD %s unreadable: %w", vodUpstreamFile, err)
 	}
 	rt.watcher.SetParsedMPD(p, raw)
+	return nil
+}
+
+// restorePeriods puts every stored period back into the origin MPD
+// restoreOriginMPD read (vodOriginMPD), once the runtime serves its VOD index.
+func (v vodAsset) restorePeriods(rt *Runtime) {
+	if rt.watcher == nil {
+		return
+	}
 	if vod := rt.VODIndex(); vod != nil {
 		merged, warnings := vodOriginMPD(rt.watcher.ParsedMPD(), vod.Snapshot(), v.dataDir, rt.ID)
 		for _, w := range warnings {
@@ -223,17 +230,6 @@ func (v vodAsset) restore(rt *Runtime) {
 		}
 		rt.vodMPD.Store(merged)
 	}
-}
-
-// restoreSavedManifest keeps the served manifest the transition saved, for a
-// VOD whose origin MPD is gone: the presentation serves it as it is.
-func (v vodAsset) restoreSavedManifest(rt *Runtime) {
-	data, err := os.ReadFile(v.path(rt.ID, vodManifestFile))
-	if err != nil {
-		slog.Warn("VOD restore: saved manifest unavailable", "channel", rt.ID, "err", err)
-		return
-	}
-	rt.savedDASH.Store(&data)
 }
 
 // savedDASHManifest is the manifest restoreSavedManifest kept, or nil.

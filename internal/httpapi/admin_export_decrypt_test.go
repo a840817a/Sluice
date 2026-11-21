@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -45,9 +46,10 @@ func hashDir(t *testing.T, dir string) string {
 }
 
 // A decrypt channel whose audio key arrived after the asset went VOD keeps
-// the audio as ciphertext (ADR-0010: a VOD restored from its saved manifest
-// is not converted). Export decrypts it in memory with the key the channel
-// holds now, and the stored files stay as they were.
+// the audio as ciphertext while its MPD lists an audio representation with
+// no stored init: the AdaptationSet is not converted until every listed
+// representation's init is stored. Export decrypts it in memory with the key
+// the channel holds now, and the stored files stay as they were.
 func TestExportDecryptsCiphertextWhoseKeyArrivedAfterVOD(t *testing.T) {
 	o := startCENCOrigin(t, "cenc", nil)
 	dataDir := t.TempDir()
@@ -70,7 +72,19 @@ func TestExportDecryptsCiphertextWhoseKeyArrivedAfterVOD(t *testing.T) {
 	if err := mgr.Stop("c"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(store.ChannelDir(dataDir, "c"), "upstream.mpd")); err != nil {
+	upstream := filepath.Join(store.ChannelDir(dataDir, "c"), "upstream.mpd")
+	raw, err := os.ReadFile(upstream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const audioEnd = "</Representation>\n    </AdaptationSet>"
+	if strings.Count(string(raw), audioEnd) != 1 {
+		t.Fatalf("the saved MPD's audio AdaptationSet is not where the test expects it:\n%s", raw)
+	}
+	unstored := strings.Replace(string(raw), audioEnd, "</Representation>\n"+
+		`      <Representation id="a2" codecs="mp4a.40.2" bandwidth="41625" audioSamplingRate="48000"/>`+
+		"\n    </AdaptationSet>", 1)
+	if err := os.WriteFile(upstream, []byte(unstored), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := mgr.AddContentKeys(context.Background(), "c", []string{cencAudioKey}); err != nil {
