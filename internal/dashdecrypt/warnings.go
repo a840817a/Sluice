@@ -51,7 +51,10 @@ type Warning struct {
 }
 
 // Warnings returns the registry's warnings, AdaptationSet ones in period and
-// AdaptationSet order, then key_unmatched.
+// AdaptationSet order, then key_unmatched. A missing_key warning lists the
+// KIDs that have no key held now: for a decrypted AdaptationSet, those its
+// refused representations and withheld segments need; for one stored as
+// ciphertext, those its inits need and its latest conversion lacked.
 func (r *Registry) Warnings() []Warning {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -59,6 +62,32 @@ func (r *Registry) Warnings() []Warning {
 	for _, w := range r.notes {
 		w.KIDs = slices.Clone(w.KIDs)
 		out = append(out, w)
+	}
+	for as, st := range r.decrypted {
+		if w, ok := r.missingOf(as, st); ok {
+			out = append(out, w)
+		}
+	}
+	ciphertext := func(as ASKey) {
+		var kids []cenc.KID
+		for _, k := range slices.Concat(r.kept[as], r.lacked[as]) {
+			if _, held := r.keys[k]; !held && !slices.Contains(kids, k) {
+				kids = append(kids, k)
+			}
+		}
+		if len(kids) > 0 {
+			w := missingKeyWarning(kids, nil, nil)
+			w.Period, w.AdaptationSet = as.PeriodID, as.ASID
+			out = append(out, w)
+		}
+	}
+	for as := range r.kept {
+		ciphertext(as)
+	}
+	for as := range r.lacked {
+		if _, ok := r.kept[as]; !ok {
+			ciphertext(as)
+		}
 	}
 	slices.SortFunc(out, func(a, b Warning) int {
 		return strings.Compare(a.Period+"\x00"+a.AdaptationSet+"\x00"+a.Kind, b.Period+"\x00"+b.AdaptationSet+"\x00"+b.Kind)

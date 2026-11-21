@@ -105,7 +105,8 @@ type Registry struct {
 	// lacked holds, per AdaptationSet stored as ciphertext, the KIDs whose
 	// missing keys failed its latest conversion.
 	lacked map[ASKey][]cenc.KID
-	// notes holds one warning per AdaptationSet and kind.
+	// notes holds one warning per AdaptationSet and kind, of the kinds that
+	// report an event: missing_key is derived from the state (Warnings).
 	notes map[warningKey]Warning
 	// seen is every KID an init of this channel has carried.
 	seen map[cenc.KID]bool
@@ -182,13 +183,7 @@ func (r *Registry) AddKeys(keys []cenc.Key) []cenc.KID {
 	for as, missing := range r.failed {
 		if len(missing) == 0 || intersects(missing, added) {
 			delete(r.failed, as)
-			for _, kid := range added {
-				r.dropMissingKID(as, kid)
-			}
 		}
-	}
-	for as := range r.decrypted {
-		r.syncMissing(as)
 	}
 	r.mu.Unlock()
 	r.keyEpoch.Add(1)
@@ -369,7 +364,6 @@ func (r *Registry) loadAS(key ASKey, as store.ASDir) {
 		for _, kids := range st.RefusedKIDs {
 			r.markSeen(kids)
 		}
-		r.syncMissing(key)
 		r.mu.Unlock()
 		for _, rep := range as.Reps {
 			if _, ok := st.Reps[rep.RepID]; ok {
@@ -395,7 +389,7 @@ func (r *Registry) loadAS(key ASKey, as store.ASDir) {
 	d := decide(inits, r.keys)
 	r.mu.RUnlock()
 	r.keepDecided(key, d)
-	if d.warning != nil {
+	if d.warning != nil && d.warning.Kind != KindMissingKey {
 		r.record(key, *d.warning)
 	}
 }
@@ -434,7 +428,7 @@ func (r *Registry) reclearInit(path string) {
 //   - a new one gets every representation's init (fetch, for those of
 //     task.ASInits other than task's own) and is decrypted when every KID has
 //     a key and every scheme is supported: decrypt.json is written before the
-//     clear init is returned. Otherwise it is kept and a warning recorded.
+//     clear init is returned. Otherwise it is kept and Warnings says why.
 func (r *Registry) PrepareInit(ctx context.Context, task *queue.SegmentTask, orig []byte, held bool, fetch FetchInit) ([]byte, error) {
 	key := ASKeyOf(task)
 	defer r.asLock(key)()
@@ -498,7 +492,7 @@ func (r *Registry) PrepareInit(ctx context.Context, task *queue.SegmentTask, ori
 	r.mu.RUnlock()
 	if d.warning != nil || len(d.reps) == 0 {
 		r.keepDecided(key, d)
-		if d.warning != nil {
+		if d.warning != nil && d.warning.Kind != KindMissingKey {
 			r.record(key, *d.warning)
 		}
 		return orig, nil
@@ -554,10 +548,8 @@ func (r *Registry) addRep(key ASKey, task *queue.SegmentTask, st asState, orig [
 		r.mu.Lock()
 		r.decrypted[key] = next
 		// The warning is recorded with the refusal, so whoever sees it also
-		// sees the representation hidden.
-		if d.warning.Kind == KindMissingKey {
-			r.syncMissing(key)
-		} else {
+		// sees the representation hidden; a missing_key one follows from it.
+		if d.warning.Kind != KindMissingKey {
 			r.recordLocked(key, *d.warning)
 		}
 		r.mu.Unlock()
@@ -586,21 +578,17 @@ func (r *Registry) addRep(key ASKey, task *queue.SegmentTask, st asState, orig [
 	r.decrypted[key] = next
 	if wasRefused {
 		r.generation.Add(1)
-		r.syncMissing(key)
 	}
 	r.mu.Unlock()
 	return nil
 }
 
-// syncMissing rebuilds the missing_key warning of decrypted AdaptationSet
-// key from what still needs a key it lacks: its refused representations and
-// its withheld segments. A KID is listed while either needs it and no key
-// for it is held; the warning goes once none is listed. Caller holds r.mu.
-func (r *Registry) syncMissing(key ASKey) {
-	st, ok := r.decrypted[key]
-	if !ok {
-		return
-	}
+// missingOf returns the missing_key warning of decrypted AdaptationSet as,
+// whose state is st, from what still needs a key it lacks: its refused
+// representations and its withheld segments. A KID is listed while either
+// needs it and no key for it is held; there is no warning once none is
+// listed. Caller holds r.mu.
+func (r *Registry) missingOf(as ASKey, st asState) (Warning, bool) {
 	var kids []cenc.KID
 	var refused, withheld []string
 	note := func(ks []cenc.KID) bool {
@@ -627,26 +615,11 @@ func (r *Registry) syncMissing(key ASKey) {
 		}
 	}
 	if len(kids) == 0 {
-		delete(r.notes, warningKey{as: key, kind: KindMissingKey})
-		return
+		return Warning{}, false
 	}
-	r.recordLocked(key, missingKeyWarning(kids, refused, withheld))
-}
-
-// dropMissingKID takes kid out of key's missing_key warning, and drops the
-// warning once it names no KID. Caller holds r.mu.
-func (r *Registry) dropMissingKID(key ASKey, kid cenc.KID) {
-	wk := warningKey{as: key, kind: KindMissingKey}
-	w, ok := r.notes[wk]
-	if !ok {
-		return
-	}
-	w.KIDs = slices.DeleteFunc(slices.Clone(w.KIDs), func(k string) bool { return k == kid.String() })
-	if len(w.KIDs) == 0 {
-		delete(r.notes, wk)
-		return
-	}
-	r.notes[wk] = w
+	w := missingKeyWarning(kids, refused, withheld)
+	w.Period, w.AdaptationSet = as.PeriodID, as.ASID
+	return w, true
 }
 
 // clone returns a copy of st that shares nothing with it.
@@ -781,8 +754,7 @@ func (r *Registry) segmentDecrypted(task *queue.SegmentTask, kids []cenc.KID) {
 
 // updateWithheld replaces the withheld KIDs of task's representation with
 // what change makes of a copy of them, marks seen as used, and rewrites
-// decrypt.json and the missing_key warning when the list changed. change
-// may be called more than once.
+// decrypt.json when the list changed. change may be called more than once.
 func (r *Registry) updateWithheld(task *queue.SegmentTask, change func([]cenc.KID) []cenc.KID, seen []cenc.KID) {
 	as := ASKeyOf(task)
 	// plan returns as's state and what change makes of the withheld list,
@@ -832,7 +804,6 @@ func (r *Registry) updateWithheld(task *queue.SegmentTask, change func([]cenc.KI
 	}
 	r.mu.Lock()
 	r.decrypted[as] = next
-	r.syncMissing(as)
 	r.mu.Unlock()
 }
 

@@ -702,7 +702,6 @@ func TestWarningsKeyUnmatched(t *testing.T) {
 // KIDs its inits need that have no key held now: a key added later leaves
 // it at once, as it does for a decrypted AdaptationSet.
 func TestKeptAdaptationSetMissingKeyFollowsAddedKeys(t *testing.T) {
-	t.Skip("W2b step 3")
 	dataDir := t.TempDir()
 	storeCiphertextAudio(t, dataDir, 1)
 	videoRep := audioLoc(dataDir)

@@ -205,7 +205,6 @@ func (r *Registry) Convert(ctx context.Context, c Conversion, exclusive Exclusiv
 		r.lacked[c.AS] = slices.Clone(mk.KIDs)
 		r.markSeen(mk.KIDs)
 		delete(r.notes, warningKey{as: c.AS, kind: KindConversionFailed})
-		r.recordLocked(c.AS, missingKeyWarning(mk.KIDs, nil, nil))
 		return err
 	}
 	r.failed[c.AS] = nil
