@@ -202,12 +202,13 @@ func (r *Registry) Convert(ctx context.Context, c Conversion, exclusive Exclusiv
 	defer r.mu.Unlock()
 	if mk := (*cenc.MissingKeyError)(nil); errors.As(err, &mk) {
 		r.failed[c.AS] = slices.Clone(mk.KIDs)
+		r.lacked[c.AS] = slices.Clone(mk.KIDs)
 		r.markSeen(mk.KIDs)
-		delete(r.warnings, warningKey{as: c.AS, kind: KindConversionFailed})
-		r.recordLocked(c.AS, missingKeyWarning(mk.KIDs, nil, nil))
+		delete(r.notes, warningKey{as: c.AS, kind: KindConversionFailed})
 		return err
 	}
 	r.failed[c.AS] = nil
+	delete(r.lacked, c.AS)
 	r.recordLocked(c.AS, Warning{Kind: KindConversionFailed,
 		Message: fmt.Sprintf("stored AdaptationSet not converted to clear, so it stays encrypted: %v", err)})
 	return err
@@ -289,9 +290,10 @@ func (r *Registry) markConverted(as ASKey, st asState) {
 	r.decrypted[as] = st
 	delete(r.kept, as)
 	delete(r.failed, as)
-	for k := range r.warnings {
+	delete(r.lacked, as)
+	for k := range r.notes {
 		if k.as == as {
-			delete(r.warnings, k)
+			delete(r.notes, k)
 		}
 	}
 	r.mu.Unlock()

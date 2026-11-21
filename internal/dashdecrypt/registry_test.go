@@ -697,3 +697,28 @@ func TestWarningsKeyUnmatched(t *testing.T) {
 		}
 	}
 }
+
+// The missing_key warning of an AdaptationSet kept as ciphertext lists the
+// KIDs its inits need that have no key held now: a key added later leaves
+// it at once, as it does for a decrypted AdaptationSet.
+func TestKeptAdaptationSetMissingKeyFollowsAddedKeys(t *testing.T) {
+	dataDir := t.TempDir()
+	storeCiphertextAudio(t, dataDir, 1)
+	videoRep := audioLoc(dataDir)
+	videoRep.RepID = "a1"
+	if err := store.Write(videoRep.InitPath(), readFixture(t, "cenc", "video", "avc1", "init.mp4")); err != nil {
+		t.Fatal(err)
+	}
+	r := loadedRegistry(t, dataDir)
+	kids := func() []string {
+		w, _ := warningOf(r.Warnings(), KindMissingKey)
+		return w.KIDs
+	}
+	if got, want := kids(), []string{videoKID, audioKID}; !slices.Equal(got, want) {
+		t.Fatalf("missing_key KIDs = %v, want %v", got, want)
+	}
+	r.AddKeys([]cenc.Key{mustKey(t, audioKey)})
+	if got, want := kids(), []string{videoKID}; !slices.Equal(got, want) {
+		t.Errorf("after the audio key: missing_key KIDs = %v, want %v", got, want)
+	}
+}
