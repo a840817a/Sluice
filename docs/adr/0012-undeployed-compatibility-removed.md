@@ -9,3 +9,20 @@ ADR-0006 kept a period or representation directory written before the encoding e
 ## Saved-manifest-only VOD (ADR-0010)
 
 A DASH VOD restarted without the `upstream.mpd` its transition saved used to fall back to the `manifest.mpd` saved beside it and serve that file byte for byte. Nothing could describe its stored media again, so ADR-0010 left such a VOD unconverted when keys were added, with a `conversion_failed` warning. That fallback is withdrawn. A restart reads only `upstream.mpd`, with each period's saved `origin.mpd` put back (ADR-0008); when `upstream.mpd` cannot be read, the channel starts VOD failed, with the reason in its VOD warnings, and an operator can retry the transition, which reads `upstream.mpd` again. Within the run that wrote them, a failure to write either file is still only a warning (ADR-0004). `manifest.mpd` is still written at the transition for operators to take as it is; the gateway no longer reads it.
+
+## External names
+
+Names that operators, configs and clients see were renamed without keeping the old ones readable. The source URL of a channel was `mpd_url` although an HLS channel puts a playlist URL there, and the server that serves the media was called "upstream" while the rest of the project says origin. A development `data/` directory or `config.yaml` that uses an old name must be edited or cleared; nothing reads the old names.
+
+| Old | New |
+|---|---|
+| JSON `mpd_url` (channel config and status) | `source_url` |
+| Go field `MPDURL` | `SourceURL` |
+| validation error prefix `mpd_url: ` | `source_url: ` |
+| `config.yaml` section `upstream:` | `origin:` |
+| Go type `UpstreamConfig`, field `Upstream` | `OriginConfig`, `Origin` |
+| `SLUICE_UPSTREAM_AUTH_HEADER`, `SLUICE_UPSTREAM_AUTH_VALUE` | `SLUICE_ORIGIN_AUTH_HEADER`, `SLUICE_ORIGIN_AUTH_VALUE` |
+| `upstream.mpd` in the channel directory, `vodUpstreamFile` | `origin.mpd`, `vodOriginFile` |
+| "upstream" in log and error text | "origin" |
+
+The channel directory's `origin.mpd` and each `periods/{period}/origin.mpd` share a name and live in different directories; both are the MPD the origin served. The ADR-0010 section above names the file as it was then, `upstream.mpd`. `max_retries_static`, `source_type`, the package name `internal/mpd` and `hls-source.json` keep their names, as does the license proxy's use of "upstream" for the license server.
