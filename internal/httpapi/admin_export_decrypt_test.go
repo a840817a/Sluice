@@ -72,7 +72,7 @@ func TestExportDecryptsCiphertextWhoseKeyArrivedAfterVOD(t *testing.T) {
 	if err := mgr.Stop("c"); err != nil {
 		t.Fatal(err)
 	}
-	upstream := filepath.Join(store.ChannelDir(dataDir, "c"), "upstream.mpd")
+	upstream := filepath.Join(store.ChannelDir(dataDir, "c"), "origin.mpd")
 	raw, err := os.ReadFile(upstream)
 	if err != nil {
 		t.Fatal(err)

@@ -358,7 +358,7 @@ func TestHandleUpdateChannel_PreservesInternalVODState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Write(filepath.Join(store.ChannelDir(dataDir, "vodch"), "upstream.mpd"), mpd); err != nil {
+	if err := store.Write(filepath.Join(store.ChannelDir(dataDir, "vodch"), "origin.mpd"), mpd); err != nil {
 		t.Fatal(err)
 	}
 	oldCfg := ch.Config{

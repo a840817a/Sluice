@@ -38,7 +38,7 @@ func TestVODTransitionSnapshotsManifestToDisk(t *testing.T) {
 	// The origin's MPD is static, so the channel ingests everything and
 	// transitions to VOD on its own once the broker drains.
 	manifestPath := filepath.Join(dataDir, "vodsnap", "manifest.mpd")
-	originSnapshotPath := filepath.Join(dataDir, "vodsnap", "upstream.mpd")
+	originSnapshotPath := filepath.Join(dataDir, "vodsnap", "origin.mpd")
 
 	deadline := time.Now().Add(30 * time.Second)
 	for {
@@ -70,7 +70,7 @@ func TestVODTransitionSnapshotsManifestToDisk(t *testing.T) {
 	// The raw origin MPD is saved beside it so the channel can be restored
 	// without re-fetching.
 	if _, err := os.Stat(originSnapshotPath); err != nil {
-		t.Errorf("upstream.mpd not saved alongside manifest.mpd: %v", err)
+		t.Errorf("origin.mpd not saved alongside manifest.mpd: %v", err)
 	}
 }
 

@@ -27,7 +27,7 @@ func SourceStatePath(dataDir, channelID string) string {
 // the origin's master playlist, not in the segment index or on-disk layout. A
 // channel restored in VOD mode never runs the watcher, so without this file it
 // would come back up unable to name its own representations. This is the HLS
-// counterpart of the upstream.mpd snapshot the DASH path keeps.
+// counterpart of the origin.mpd snapshot the DASH path keeps.
 type sourceState struct {
 	// Version guards against reading a file written by an older layout. Unknown
 	// JSON keys are silently ignored, so without this an old file would load as

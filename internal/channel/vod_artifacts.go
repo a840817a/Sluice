@@ -25,7 +25,7 @@ import (
 
 const (
 	vodManifestFile = "manifest.mpd"
-	vodUpstreamFile = "upstream.mpd"
+	vodOriginFile   = "origin.mpd"
 )
 
 // vodAsset owns the files that make a completed channel restartable without
@@ -145,7 +145,7 @@ func (a vodArtifacts) persistDASHManifests() []string {
 	} else if err := store.WriteDurable(filepath.Join(a.dir, vodManifestFile), manifestData, 0o644); err != nil {
 		warnings = append(warnings, fmt.Sprintf("write served manifest: %v", err))
 	}
-	if err := store.WriteDurable(filepath.Join(a.dir, vodUpstreamFile), a.rawMPD, 0o644); err != nil {
+	if err := store.WriteDurable(filepath.Join(a.dir, vodOriginFile), a.rawMPD, 0o644); err != nil {
 		warnings = append(warnings, fmt.Sprintf("write upstream MPD: %v", err))
 	}
 	if len(warnings) == 0 {
@@ -205,13 +205,13 @@ func (v vodAsset) restoreOriginMPD(rt *Runtime) error {
 	if rt.watcher == nil {
 		return nil
 	}
-	raw, err := os.ReadFile(v.path(rt.ID, vodUpstreamFile))
+	raw, err := os.ReadFile(v.path(rt.ID, vodOriginFile))
 	if err != nil {
 		return fmt.Errorf("origin MPD unavailable: %w", err)
 	}
 	p, err := imdp.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("origin MPD %s unreadable: %w", vodUpstreamFile, err)
+		return fmt.Errorf("origin MPD %s unreadable: %w", vodOriginFile, err)
 	}
 	rt.watcher.SetParsedMPD(p, raw)
 	return nil

@@ -42,7 +42,7 @@ func seedClearPeriod(t *testing.T, dataDir, channel, period string) {
 	if err := store.Write(store.PeriodOriginMPDPath(dataDir, channel, period), mpd); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Write(filepath.Join(store.ChannelDir(dataDir, channel), vodUpstreamFile), mpd); err != nil {
+	if err := store.Write(filepath.Join(store.ChannelDir(dataDir, channel), vodOriginFile), mpd); err != nil {
 		t.Fatal(err)
 	}
 	for _, r := range clearReps {

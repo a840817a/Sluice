@@ -25,7 +25,7 @@ func startDASHChannel(t *testing.T, id string, originMPD []byte) http.Handler {
 		if err := os.MkdirAll(filepath.Join(dataDir, id), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dataDir, id, "upstream.mpd"), originMPD, 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dataDir, id, "origin.mpd"), originMPD, 0o644); err != nil {
 			t.Fatal(err)
 		}
 		chCfg.IsVOD = true
