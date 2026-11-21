@@ -1,9 +1,12 @@
 package store
 
 import (
+	"bytes"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -127,13 +130,20 @@ func sameLocations(a, b []RepLocation) bool {
 	return reflect.DeepEqual(set(a), set(b))
 }
 
-// A channel stored before the encoding existed has raw IDs as directory
-// names; they still read back as those IDs (ADR-0006), even one that starts
-// like an encoded name but does not decode.
-func TestScanChannelReadsUnencodedNames(t *testing.T) {
+// A directory whose name is not an encoded ID, such as a raw ID written
+// before the encoding existed, is skipped with a warning naming it
+// (ADR-0012); the channel's other directories still read back.
+func TestScanChannelSkipsNonCanonicalDirectory(t *testing.T) {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
 	data := t.TempDir()
-	for _, rep := range []string{"v:0", "~x"} {
-		if err := os.MkdirAll(filepath.Join(PeriodsDir(data, "ch1"), "p:1", "video_0", rep), 0o755); err != nil {
+	good := RepLocation{DataDir: data, ChannelID: "ch1", PeriodID: "p1", MediaType: "video", ASID: "0", RepID: "v0"}
+	raw := filepath.Join(PeriodsDir(data, "ch1"), "p:1", "video_0", "v0")
+	for _, dir := range []string{good.Dir(), raw} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -141,12 +151,13 @@ func TestScanChannelReadsUnencodedNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []PeriodDir{{ID: "p:1", AdaptationSets: []ASDir{{ID: "0", MediaType: "video", Reps: []RepLocation{
-		{DataDir: data, ChannelID: "ch1", PeriodID: "p:1", MediaType: "video", ASID: "0", RepID: "v:0", scannedDir: filepath.Join(PeriodsDir(data, "ch1"), "p:1", "video_0", "v:0")},
-		{DataDir: data, ChannelID: "ch1", PeriodID: "p:1", MediaType: "video", ASID: "0", RepID: "~x", scannedDir: filepath.Join(PeriodsDir(data, "ch1"), "p:1", "video_0", "~x")},
-	}}}}}
+	want := []PeriodDir{{ID: "p1", AdaptationSets: []ASDir{{ID: "0", MediaType: "video", Reps: []RepLocation{good}}}}}
 	if !reflect.DeepEqual(periods, want) {
 		t.Errorf("scanned %+v, want %+v", periods, want)
+	}
+	skipped := filepath.Join(PeriodsDir(data, "ch1"), "p:1")
+	if n := strings.Count(logs.String(), "level=WARN"); n != 1 || !strings.Contains(logs.String(), skipped) {
+		t.Errorf("logged %d warnings, want one naming %s:\n%s", n, skipped, logs.String())
 	}
 }
 
