@@ -46,10 +46,6 @@ func (a *AdminServer) handleCreateChannel(w http.ResponseWriter, r *http.Request
 	if req.ID == "" {
 		req.ID = uuid.New().String()
 	}
-	if err := req.Config.NormalizeKeyAlias(); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
 	if err := req.Config.Validate(); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -100,10 +96,6 @@ func (a *AdminServer) handleUpdateChannel(w http.ResponseWriter, r *http.Request
 	var cfg ch.Config
 	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
-		return
-	}
-	if err := cfg.NormalizeKeyAlias(); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	// An edit never changes content keys; whatever was sent is ignored.
