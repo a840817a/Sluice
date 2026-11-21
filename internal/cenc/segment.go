@@ -6,6 +6,8 @@ import (
 	"crypto/cipher"
 	"fmt"
 	"slices"
+
+	"github.com/a840817a/sluice/internal/mp4frag"
 )
 
 // Retyped boxes become free boxes of the same size, so nothing after them
@@ -65,46 +67,30 @@ type trafJob struct {
 // it was. A wrong key is not detected: the samples decrypt to different bytes
 // and no error is returned.
 func DecryptSegment(seg []byte, tp TrackProtection, keys KeyLookup) error {
-	top, err := boxes(seg, 0, len(seg))
+	frags, err := mp4frag.Read(seg, tp.trex)
 	if err != nil {
 		return err
-	}
-	var mdats [][2]int
-	for _, b := range top {
-		if b.Type == "mdat" {
-			mdats = append(mdats, [2]int{b.Body, b.End})
-		}
 	}
 
 	var jobs []trafJob
 	matched := false
-	for _, moof := range top {
-		if moof.Type != "moof" {
-			continue
-		}
-		kids, err := children(seg, moof, 0)
-		if err != nil {
-			return err
-		}
+	for _, moof := range frags.Moofs {
 		var moofPssh []int
+		for _, b := range moof.Kids {
+			if b.Type == "pssh" {
+				moofPssh = append(moofPssh, b.Start)
+			}
+		}
 		protectedMoof := false
-		prevEnd := -1 // end of the previous traf's data, for an implicit base
-		for i, traf := range kids {
-			if traf.Type == "pssh" {
-				moofPssh = append(moofPssh, traf.Start)
-			}
-			if traf.Type != "traf" {
-				continue
-			}
-			job, end, ours, err := planTraf(seg, moof, traf, i == firstTraf(kids), prevEnd, tp, mdats)
-			if err != nil {
-				return err
-			}
-			prevEnd = end
-			if !ours {
+		for _, traf := range moof.Trafs {
+			if traf.TrackID != tp.TrackID {
 				continue
 			}
 			matched = true
+			job, err := planTraf(seg, traf, tp, frags)
+			if err != nil {
+				return err
+			}
 			if len(job.retype) > 0 {
 				protectedMoof = true
 				jobs = append(jobs, job)
@@ -158,115 +144,31 @@ func DecryptSegment(seg []byte, tp TrackProtection, keys KeyLookup) error {
 	return nil
 }
 
-// firstTraf returns the index of the first traf in a moof's children.
-func firstTraf(kids []box) int {
-	for i, b := range kids {
-		if b.Type == "traf" {
-			return i
-		}
+// trex is the mvex defaults mp4frag.Read reads a traf of track id with:
+// tp's own for its track, and for any other only the default sample size,
+// which places the data of the traf after it.
+func (tp TrackProtection) trex(id uint32) mp4frag.Trex {
+	if id == tp.TrackID {
+		return mp4frag.Trex{SampleDescriptionIndex: tp.DefaultSampleDescriptionIndex, Size: tp.DefaultSampleSize}
 	}
-	return -1
+	return mp4frag.Trex{Size: tp.OtherSampleSizes[id]}
 }
 
-type tfhd struct {
-	trackID     uint32
-	flags       uint32
-	base        uint64
-	sdi         uint32
-	defaultSize uint32
-}
-
-func readTfhd(data []byte, b box) (tfhd, error) {
-	var h tfhd
-	_, flags, err := fullHeader(data, b)
-	if err != nil {
-		return h, err
+// planTraf works out how the samples of one traf of tp's track are
+// encrypted.
+func planTraf(seg []byte, t mp4frag.Traf, tp TrackProtection, s mp4frag.Segment) (job trafJob, err error) {
+	if !slices.Contains(tp.ProtectedEntries, t.SampleDescriptionIndex) {
+		return job, nil // clear lead
 	}
-	h.flags = flags
-	r := newReader(data, b.Body+4, b.End)
-	h.trackID = r.U32()
-	if flags&0x1 != 0 {
-		h.base = r.U64()
-	}
-	if flags&0x2 != 0 {
-		h.sdi = r.U32()
-	}
-	if flags&0x8 != 0 {
-		r.U32()
-	}
-	if flags&0x10 != 0 {
-		h.defaultSize = r.U32()
-	}
-	return h, r.Err
-}
-
-// planTraf works out where one traf's samples are and how they are
-// encrypted. end is where its data ends, for the next traf's implicit base.
-// ours reports whether the traf belongs to tp's track.
-func planTraf(seg []byte, moof, traf box, first bool, prevEnd int, tp TrackProtection, mdats [][2]int) (job trafJob, end int, ours bool, err error) {
-	kids, err := children(seg, traf, 0)
-	if err != nil {
-		return job, 0, false, err
-	}
-	hb, ok := child(kids, "tfhd")
-	if !ok {
-		return job, 0, false, malformed("traf without tfhd")
-	}
-	h, err := readTfhd(seg, hb)
-	if err != nil {
-		return job, 0, false, err
-	}
-	ours = h.trackID == tp.TrackID
-
-	// Locate the samples. Base offsets are taken relative to the segment.
-	base := -1
-	switch {
-	case h.flags&0x1 != 0:
-		if h.base > uint64(len(seg)) {
-			return job, 0, ours, malformed("base_data_offset %d past segment end", h.base)
-		}
-		base = int(h.base)
-	case h.flags&0x20000 != 0 || first:
-		base = moof.Start
-	default:
-		base = prevEnd
-	}
-	defaultSize := tp.DefaultSampleSize
-	if h.flags&0x10 != 0 {
-		defaultSize = h.defaultSize
-	}
-	var samples []sample
-	pos := base
-	for _, b := range kids {
-		if b.Type != "trun" {
-			continue
-		}
-		if pos, err = readTrun(seg, b, base, pos, defaultSize, &samples); err != nil {
-			return job, 0, ours, err
-		}
-	}
-	end = pos
-	if !ours {
-		return job, end, false, nil
-	}
-	if base < 0 && len(samples) > 0 {
-		return job, 0, true, malformed("cannot locate the data of track %d", tp.TrackID)
+	samples := make([]sample, len(t.Samples))
+	for i, smp := range t.Samples {
+		samples[i] = sample{off: smp.Off, size: int(smp.Size)}
 	}
 
-	sdi := tp.DefaultSampleDescriptionIndex
-	if h.flags&0x2 != 0 {
-		sdi = h.sdi
-	}
-	if sdi == 0 {
-		sdi = 1
-	}
-	if !slices.Contains(tp.ProtectedEntries, sdi) {
-		return job, end, true, nil // clear lead
-	}
-
+	kids := t.Kids
 	groups, seigBoxes, err := fragmentGroups(seg, kids, tp, len(samples))
 	if err != nil {
-		return job, 0, true, fmt.Errorf("track %d fragment: %w", tp.TrackID, err)
+		return job, fmt.Errorf("track %d fragment: %w", tp.TrackID, err)
 	}
 	anyProtected := false
 	for i := range samples {
@@ -282,19 +184,19 @@ func planTraf(seg []byte, moof, traf box, first bool, prevEnd int, tp TrackProte
 	senc, piff, found := findSenc(seg, kids)
 	if !found {
 		if anyProtected {
-			return job, 0, true, fmt.Errorf("%w: track %d", ErrNoSampleEncryption, tp.TrackID)
+			return job, fmt.Errorf("%w: track %d", ErrNoSampleEncryption, tp.TrackID)
 		}
-		return job, end, true, nil
+		return job, nil
 	}
 	if err := readSenc(seg, senc, piff, samples); err != nil {
-		return job, 0, true, err
+		return job, err
 	}
-	for _, s := range samples {
-		if s.prot.protected {
-			if !inside(mdats, s.off, s.size) {
-				return job, 0, true, malformed("sample at %d (%d bytes) is outside mdat", s.off, s.size)
+	for _, smp := range samples {
+		if smp.prot.protected {
+			if !s.InMdat(smp.off, smp.size) {
+				return job, malformed("sample at %d (%d bytes) is outside mdat", smp.off, smp.size)
 			}
-			job.samples = append(job.samples, s)
+			job.samples = append(job.samples, smp)
 		}
 	}
 
@@ -304,60 +206,7 @@ func planTraf(seg []byte, moof, traf box, first bool, prevEnd int, tp TrackProte
 			job.retype = append(job.retype, b.Start)
 		}
 	}
-	return job, end, true, nil
-}
-
-// readTrun appends a trun's samples. pos is where the previous trun's data
-// ended; it is used when this trun has no data_offset.
-func readTrun(data []byte, b box, base, pos int, defaultSize uint32, out *[]sample) (int, error) {
-	_, flags, err := fullHeader(data, b)
-	if err != nil {
-		return 0, err
-	}
-	r := newReader(data, b.Body+4, b.End)
-	count := r.U32()
-	if flags&0x1 != 0 {
-		if base < 0 {
-			return 0, malformed("trun data_offset without a base")
-		}
-		pos = base + int(int32(r.U32()))
-	}
-	if flags&0x4 != 0 {
-		r.U32()
-	}
-	if r.Err != nil {
-		return 0, r.Err
-	}
-	per := 0
-	for _, f := range []uint32{0x100, 0x200, 0x400, 0x800} {
-		if flags&f != 0 {
-			per += 4
-		}
-	}
-	if uint64(count) > uint64(len(data)) || uint64(count)*uint64(per) > uint64(r.End-r.Off) {
-		return 0, malformed("trun sample count %d runs past the box", count)
-	}
-	for range count {
-		if flags&0x100 != 0 {
-			r.U32()
-		}
-		size := defaultSize
-		if flags&0x200 != 0 {
-			size = r.U32()
-		}
-		if flags&0x400 != 0 {
-			r.U32()
-		}
-		if flags&0x800 != 0 {
-			r.U32()
-		}
-		if pos < 0 || uint64(size) > uint64(len(data)) || pos > len(data)-int(size) {
-			return 0, malformed("sample of %d bytes at %d runs past the segment", size, pos)
-		}
-		*out = append(*out, sample{off: pos, size: int(size)})
-		pos += int(size)
-	}
-	return pos, r.Err
+	return job, nil
 }
 
 func findSenc(data []byte, kids []box) (b box, piff, ok bool) {
@@ -429,15 +278,6 @@ func readSenc(data []byte, b box, piff bool, samples []sample) error {
 		return malformed("senc has %d bytes left over: IV sizes do not match", r.End-r.Off)
 	}
 	return nil
-}
-
-func inside(ranges [][2]int, off, size int) bool {
-	for _, m := range ranges {
-		if off >= m[0] && off+size <= m[1] {
-			return true
-		}
-	}
-	return false
 }
 
 // iv16 widens an 8-byte IV with zeros on the right, as both schemes specify.

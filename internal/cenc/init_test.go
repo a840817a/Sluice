@@ -2,6 +2,7 @@ package cenc
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/a840817a/sluice/internal/cenc/cenctest"
+	"github.com/a840817a/sluice/internal/mp4frag"
 	"github.com/a840817a/sluice/internal/validate"
 )
 
@@ -209,4 +212,36 @@ func TestClearInit(t *testing.T) {
 			t.Errorf("ClearInit(clear) changed it (err %v)", err)
 		}
 	})
+}
+
+func TestReadInitProtectionKeepsOtherTracksSampleSizes(t *testing.T) {
+	be32 := func(v uint32) []byte { return binary.BigEndian.AppendUint32(nil, v) }
+	trex := cenctest.Box("trex", slices.Concat(be32(0), be32(9), be32(1), be32(0), be32(7), be32(0)))
+	data, err := cenctest.Insert(readFixture(t, SchemeCENC, fixtureTracks[0].dir, "init.mp4"), []string{"moov", "mvex"}, trex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tps, err := ReadInitProtection(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tps) != 1 || tps[0].OtherSampleSizes[9] != 7 {
+		t.Fatalf("ReadInitProtection = %+v, want OtherSampleSizes[9] = 7", tps)
+	}
+}
+
+func TestTrackProtectionTrexOfAnotherTrack(t *testing.T) {
+	tp := TrackProtection{TrackID: 1, DefaultSampleDescriptionIndex: 2, DefaultSampleSize: 3, OtherSampleSizes: map[uint32]uint32{9: 7}}
+	for _, tc := range []struct {
+		id   uint32
+		want mp4frag.Trex
+	}{
+		{1, mp4frag.Trex{SampleDescriptionIndex: 2, Size: 3}},
+		{9, mp4frag.Trex{Size: 7}},
+		{5, mp4frag.Trex{}},
+	} {
+		if got := tp.trex(tc.id); got != tc.want {
+			t.Errorf("trex(%d) = %+v, want %+v", tc.id, got, tc.want)
+		}
+	}
 }
