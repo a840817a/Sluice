@@ -239,8 +239,8 @@ const drainCheckInterval = 100 * time.Millisecond
 
 // channelIngest is the production ingestControl: the cancel functions and exit
 // signals of a running channel's source and pipeline. launch runs the
-// goroutines the signals describe and closes each one when they exit; nothing
-// else can, since nothing else runs them.
+// goroutines the signals describe and closes each one when they exit, and
+// rest closes them for a runtime that never runs those goroutines.
 type channelIngest struct {
 	sourceCancel context.CancelFunc
 	poolCancel   context.CancelFunc
@@ -281,6 +281,14 @@ func (c *channelIngest) launch(wg *sync.WaitGroup, runPool, runProcessor, runSou
 		pipeline.Wait()
 		close(c.pipelineDone)
 	}()
+}
+
+// rest marks an ingest that is never launched, that of a runtime started in
+// VOD or VOD failed, as already stopped, so a VOD transition retried on that
+// runtime quiesces at once.
+func (c *channelIngest) rest() {
+	close(c.sourceDone)
+	close(c.pipelineDone)
 }
 
 func (c *channelIngest) StopAdmission(ctx context.Context) (*imdp.ParsedMPD, bool) {

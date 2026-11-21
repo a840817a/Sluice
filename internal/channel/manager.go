@@ -84,6 +84,10 @@ type Runtime struct {
 	modes   channelModeMachine
 	vodOnce sync.Once
 	vodDone chan struct{} // closed when VOD index is ready
+	// restored is set for a runtime started from a completed transition,
+	// which runs no ingest. Its origin MPD comes from the file the transition
+	// saved, read at start and again by a retried transition.
+	restored bool
 	// vodWarnings lists the restart-safety steps that failed during the last
 	// VOD transition. They do not block completion, which is served from the
 	// in-memory index regardless; they tell an operator what a restart may lose.
@@ -94,7 +98,6 @@ type Runtime struct {
 	// plain fields.
 	vodIndex          atomic.Pointer[index.ChannelIndex] // non-nil after a successful VOD transition
 	vodMPD            atomic.Pointer[imdp.ParsedMPD]     // DASH: what ParsedMPD returns once VOD (vodOriginMPD)
-	savedDASH         atomic.Pointer[[]byte]             // DASH: saved manifest of a VOD restored without its origin MPD
 	finalDuration     atomic.Int64                       // time.Duration: mediaPresentationDuration from finalMPD
 	staticIngestStart atomic.Pointer[time.Time]          // set when a static origin is first detected
 }
@@ -344,17 +347,16 @@ func (m *Manager) start(parentCtx context.Context, id string, cfg Config) (*Runt
 		vodDone:      make(chan struct{}),
 	}
 	rt.setConfig(cfg)
+	initial := ModeLive
+	if cfg.IsVOD {
+		rt.restored = true
+		ingest.rest()
+		initial = m.restoreVODState(rt, id)
+	}
 	// The baseline is the same number newIngestPipeline seeded into progress,
 	// so "stored has grown past it" means a segment arrived during this run and
 	// not before it.
-	initial := ModeLive
-	if cfg.IsVOD {
-		initial = ModeVOD
-	}
 	rt.modes.begin(initial, suppress, storedSegments(pl.index))
-	if cfg.IsVOD {
-		m.restoreVODState(rt, id)
-	}
 
 	if !cfg.IsVOD {
 		rt.processor = pl.processor
@@ -382,16 +384,25 @@ func (m *Manager) start(parentCtx context.Context, id string, cfg Config) (*Runt
 }
 
 // restoreVODState brings a channel back up in VOD mode from persisted state,
-// without triggering a new transition. The runtime already starts in ModeVOD.
-func (m *Manager) restoreVODState(rt *Runtime, id string) {
+// without triggering a new transition, and returns the mode the runtime
+// starts in. A DASH channel whose saved origin MPD cannot be read has nothing
+// to describe its stored media from: it starts VOD failed, with the reason as
+// its VOD warning, for an operator to retry (ADR-0012).
+func (m *Manager) restoreVODState(rt *Runtime, id string) ChannelMode {
+	if err := m.vod.restoreOriginMPD(rt); err != nil {
+		recordVODWarnings(rt, []string{"restore VOD: " + err.Error()})
+		slog.Warn("channel restored VOD failed", "id", id, "err", err)
+		return ModeVODFailed
+	}
 	// A restored VOD channel is complete by definition: nothing further will be
 	// ingested, and what is on disk is the whole asset. Saying so lets the card
 	// render "finished" rather than an empty progress bar.
 	rt.enterVOD(rt.Index, false)
 
-	m.vod.restore(rt)
+	m.vod.restorePeriods(rt)
 
 	slog.Info("channel restored in VOD mode", "id", id)
+	return ModeVOD
 }
 
 // TransitionToVOD triggers a manual live→VOD transition for a channel.

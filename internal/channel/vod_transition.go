@@ -95,6 +95,18 @@ func (t *vodTransition) publish(finalMPD *imdp.ParsedMPD) vodOutcome {
 	// Every exit below records this attempt's warnings.
 	warnings := m.vod.checkpointMedia(rt)
 
+	// A runtime restored VOD failed has no origin MPD: its retry reads the
+	// one the first transition saved again, and fails as the restore did
+	// while it is still missing (ADR-0012).
+	if rt.restored {
+		if err := m.vod.restoreOriginMPD(rt); err != nil {
+			slog.Error("VOD retry failed", "channel", rt.ID, "err", err)
+			recordVODWarnings(rt, append(warnings, "restore VOD: "+err.Error()))
+			rt.modes.Fail()
+			return vodFailed
+		}
+	}
+
 	// Rebuild from disk with unbounded ring buffers so the VOD covers the whole
 	// recorded history rather than just what the live ring still held. fMP4
 	// timing comes from each segment's tfdt box, and MPEG-TS and WebVTT timing

@@ -14,6 +14,7 @@ import (
 
 	ch "github.com/a840817a/sluice/internal/channel"
 	"github.com/a840817a/sluice/internal/config"
+	"github.com/a840817a/sluice/internal/store"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -351,7 +352,15 @@ func TestHandleUpdateChannel_NotFound(t *testing.T) {
 }
 
 func TestHandleUpdateChannel_PreservesInternalVODState(t *testing.T) {
-	admin := newTestAdminServer(t)
+	admin, dataDir := newTestAdminServerIn(t)
+	// The origin MPD its VOD transition saved, which a restart reads back.
+	mpd, err := os.ReadFile("../../testdata/manifest.mpd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Write(filepath.Join(store.ChannelDir(dataDir, "vodch"), "upstream.mpd"), mpd); err != nil {
+		t.Fatal(err)
+	}
 	oldCfg := ch.Config{
 		MPDURL:              "http://example.com/original.mpd",
 		PlayReadyLicenseURL: "http://example.com/pr",

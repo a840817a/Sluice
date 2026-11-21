@@ -213,17 +213,6 @@ func (r *Registry) Convert(ctx context.Context, c Conversion, exclusive Exclusiv
 	return err
 }
 
-// Refuse records that c is left stored as ciphertext for reason, in a
-// conversion_failed warning, and leaves it out of Convertible until AddKeys
-// adds any key: a refusal names no KID whose key would end it.
-func (r *Registry) Refuse(c Conversion, reason string) {
-	r.mu.Lock()
-	r.failed[c.AS] = nil
-	r.recordLocked(c.AS, Warning{Kind: KindConversionFailed,
-		Message: "stored AdaptationSet not converted to clear, so it stays encrypted: " + reason})
-	r.mu.Unlock()
-}
-
 func (r *Registry) convert(ctx context.Context, c Conversion, paths staging, exclusive Exclusive) error {
 	conv := &converter{ctx: ctx, registry: r, src: c.dir, dst: paths.staged, known: make(map[string]bool),
 		reps: make(map[string]cenc.TrackProtection), stamps: make(map[string]fileStamp)}

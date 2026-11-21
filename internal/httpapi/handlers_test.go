@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"testing"
 
 	ch "github.com/a840817a/sluice/internal/channel"
@@ -117,38 +115,5 @@ func TestHandleChannelHealth_UnknownChannel(t *testing.T) {
 	}
 	if resp.ChannelID != "noexist" {
 		t.Errorf("expected channel_id=noexist, got %q", resp.ChannelID)
-	}
-}
-
-func TestHandleManifest_VODFallsBackToSavedManifest(t *testing.T) {
-	dir := t.TempDir()
-	channelID := "vod1"
-	manifestPath := filepath.Join(dir, channelID, "manifest.mpd")
-	if err := os.MkdirAll(filepath.Dir(manifestPath), 0o755); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	want := []byte("<MPD type=\"static\"></MPD>")
-	if err := os.WriteFile(manifestPath, want, 0o644); err != nil {
-		t.Fatalf("write manifest: %v", err)
-	}
-
-	cfg := config.Config{Store: config.StoreConfig{DataDir: dir}}
-	mgr := newTestManager(t, cfg)
-	if _, err := createChannel(mgr, context.Background(), channelID, ch.Config{
-		MPDURL:  "http://example.com/final.mpd",
-		Enabled: true,
-		IsVOD:   true,
-	}); err != nil {
-		t.Fatalf("start vod channel: %v", err)
-	}
-	srv := NewServer(cfg, mgr)
-
-	w := executeRequest(srv.handleManifest, http.MethodGet, "/v1/channels/vod1/manifest.mpd",
-		map[string]string{"channelID": channelID})
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
-	}
-	if body := w.Body.Bytes(); string(body) != string(want) {
-		t.Fatalf("unexpected manifest body: %s", string(body))
 	}
 }
