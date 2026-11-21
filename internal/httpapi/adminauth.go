@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/a840817a/sluice/internal/errkind"
 )
 
 const (
@@ -151,14 +153,8 @@ func (a *adminAuth) middleware(next http.Handler) http.Handler {
 			http.Redirect(w, r, "/admin/login", http.StatusFound)
 			return
 		}
-		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+		writeError(w, errkind.New(errkind.Unauthorized, "unauthorized", "unauthorized"))
 	})
-}
-
-func writeJSONError(w http.ResponseWriter, status int, msg string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_, _ = w.Write([]byte(`{"error":"` + msg + `"}`))
 }
 
 // handleLoginPage serves the login form, or sends an already logged-in

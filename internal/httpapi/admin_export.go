@@ -2,31 +2,24 @@ package httpapi
 
 import (
 	"encoding/json"
-	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
 	"os"
 	"time"
 
-	ch "github.com/a840817a/sluice/internal/channel"
+	"github.com/a840817a/sluice/internal/errkind"
 	"github.com/a840817a/sluice/internal/export"
 	"github.com/go-chi/chi/v5"
 )
-
-// exportRefusal is the body of a 409 or 507 answer to a refused Export.
-type exportRefusal struct {
-	Error   string          `json:"error"`
-	Reasons []export.Reason `json:"reasons"`
-	Holes   []export.Hole   `json:"holes,omitempty"`
-}
 
 // decodeSelection reads a selection from the body. An empty body is the
 // empty selection, which preflight takes to mean the default.
 func decodeSelection(r *http.Request) (export.Selection, error) {
 	var sel export.Selection
 	err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20)).Decode(&sel)
-	if errors.Is(err, io.EOF) {
+	if err == io.EOF {
 		return sel, nil
 	}
 	return sel, err
@@ -40,12 +33,12 @@ func decodeSelection(r *http.Request) (export.Selection, error) {
 func (a *AdminServer) handleExportPreflight(w http.ResponseWriter, r *http.Request) {
 	sel, err := decodeSelection(r)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		writeError(w, errkind.New(errkind.Invalid, "invalid_request", "invalid JSON: "+err.Error()))
 		return
 	}
 	p, err := a.manager.PreflightExport(chi.URLParam(r, "channelID"), sel)
 	if err != nil {
-		writeErr(w, http.StatusNotFound, "channel not found")
+		writeError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, p)
@@ -58,31 +51,19 @@ func (a *AdminServer) handleExportPreflight(w http.ResponseWriter, r *http.Reque
 func (a *AdminServer) handleStartExport(w http.ResponseWriter, r *http.Request) {
 	sel, err := decodeSelection(r)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		writeError(w, errkind.New(errkind.Invalid, "invalid_request", "invalid JSON: "+err.Error()))
 		return
 	}
 	if sel.VideoRep == "" {
-		writeErr(w, http.StatusBadRequest, "video_rep is required")
+		writeError(w, errkind.New(errkind.Invalid, "invalid_request", "video_rep is required"))
 		return
 	}
 	job, err := a.manager.StartExport(chi.URLParam(r, "channelID"), sel)
-	var rej *ch.ExportRejected
-	switch {
-	case err == nil:
-		writeJSON(w, http.StatusAccepted, job)
-	case errors.Is(err, ch.ErrChannelNotFound):
-		writeErr(w, http.StatusNotFound, "channel not found")
-	case errors.As(err, &rej):
-		code := http.StatusConflict
-		if rej.DiskOnly() {
-			code = http.StatusInsufficientStorage
-		}
-		writeJSON(w, code, exportRefusal{Error: rej.Error(), Reasons: rej.Preflight.Reasons, Holes: rej.Preflight.Holes})
-	case errors.Is(err, export.ErrClosed):
-		writeErr(w, http.StatusServiceUnavailable, err.Error())
-	default:
-		writeErr(w, http.StatusInternalServerError, err.Error())
+	if err != nil {
+		writeError(w, err)
+		return
 	}
+	writeJSON(w, http.StatusAccepted, job)
 }
 
 // handleListExports lists Exports, newest first; ?channel= limits them to
@@ -99,7 +80,7 @@ func (a *AdminServer) handleListExports(w http.ResponseWriter, r *http.Request) 
 func (a *AdminServer) handleGetExport(w http.ResponseWriter, r *http.Request) {
 	job, ok := a.manager.GetExport(chi.URLParam(r, "exportID"))
 	if !ok {
-		writeErr(w, http.StatusNotFound, "export not found")
+		writeError(w, export.ErrNotFound)
 		return
 	}
 	writeJSON(w, http.StatusOK, job)
@@ -111,33 +92,23 @@ func (a *AdminServer) handleGetExport(w http.ResponseWriter, r *http.Request) {
 // POST /admin/api/exports/{exportID}/cancel
 func (a *AdminServer) handleCancelExport(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "exportID")
-	switch err := a.manager.CancelExport(id); {
-	case err == nil:
-		job, _ := a.manager.GetExport(id)
-		writeJSON(w, http.StatusAccepted, job)
-	case errors.Is(err, export.ErrNotFound):
-		writeErr(w, http.StatusNotFound, "export not found")
-	case errors.Is(err, export.ErrNotActive):
-		writeErr(w, http.StatusConflict, err.Error())
-	default:
-		writeErr(w, http.StatusInternalServerError, err.Error())
+	if err := a.manager.CancelExport(id); err != nil {
+		writeError(w, err)
+		return
 	}
+	job, _ := a.manager.GetExport(id)
+	writeJSON(w, http.StatusAccepted, job)
 }
 
 // handleDeleteExport deletes an ended Export and its file.
 //
 // DELETE /admin/api/exports/{exportID}
 func (a *AdminServer) handleDeleteExport(w http.ResponseWriter, r *http.Request) {
-	switch err := a.manager.DeleteExport(chi.URLParam(r, "exportID")); {
-	case err == nil:
-		w.WriteHeader(http.StatusNoContent)
-	case errors.Is(err, export.ErrNotFound):
-		writeErr(w, http.StatusNotFound, "export not found")
-	case errors.Is(err, export.ErrActive):
-		writeErr(w, http.StatusConflict, err.Error())
-	default:
-		writeErr(w, http.StatusInternalServerError, err.Error())
+	if err := a.manager.DeleteExport(chi.URLParam(r, "exportID")); err != nil {
+		writeError(w, err)
+		return
 	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // handleExportFile downloads a completed Export, with Range support.
@@ -145,26 +116,22 @@ func (a *AdminServer) handleDeleteExport(w http.ResponseWriter, r *http.Request)
 // GET /admin/api/exports/{exportID}/file
 func (a *AdminServer) handleExportFile(w http.ResponseWriter, r *http.Request) {
 	path, job, err := a.manager.ExportFile(chi.URLParam(r, "exportID"))
-	switch {
-	case errors.Is(err, export.ErrNotFound):
-		writeErr(w, http.StatusNotFound, "export not found")
-		return
-	case errors.Is(err, export.ErrNoFile):
-		writeErr(w, http.StatusConflict, "export has no file (state "+job.State+")")
-		return
-	case err != nil:
-		writeErr(w, http.StatusInternalServerError, err.Error())
+	if err != nil {
+		if job.State != "" { // only ErrNoFile comes with the job
+			err = fmt.Errorf("%w (state %s)", err, job.State)
+		}
+		writeError(w, err)
 		return
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		writeErr(w, http.StatusNotFound, "export file not found")
+		writeError(w, errkind.New(errkind.NotFound, "export_file_missing", "export file not found"))
 		return
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeError(w, err)
 		return
 	}
 	// The server's WriteTimeout would cut a large file off mid-download.
