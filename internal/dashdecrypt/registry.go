@@ -98,11 +98,15 @@ type Registry struct {
 	// decrypted holds the AdaptationSets with a decrypt.json.
 	decrypted map[ASKey]asState
 	// kept holds the AdaptationSets this run decided to store as the origin
-	// produced them. It closes the window between that decision and the first
-	// stored file, which the on-disk check cannot see.
-	kept map[ASKey]bool
-	// warnings holds one warning per AdaptationSet and kind.
-	warnings map[warningKey]Warning
+	// produced them, each with the KIDs its inits need. It closes the window
+	// between that decision and the first stored file, which the on-disk
+	// check cannot see.
+	kept map[ASKey][]cenc.KID
+	// lacked holds, per AdaptationSet stored as ciphertext, the KIDs whose
+	// missing keys failed its latest conversion.
+	lacked map[ASKey][]cenc.KID
+	// notes holds one warning per AdaptationSet and kind.
+	notes map[warningKey]Warning
 	// seen is every KID an init of this channel has carried.
 	seen map[cenc.KID]bool
 	// failed holds the AdaptationSets whose conversion failed, which
@@ -143,8 +147,9 @@ func NewRegistry(dataDir, channelID string, keys cenc.KeySet) *Registry {
 		channelID:   channelID,
 		keys:        make(cenc.KeySet, len(keys)),
 		decrypted:   make(map[ASKey]asState),
-		kept:        make(map[ASKey]bool),
-		warnings:    make(map[warningKey]Warning),
+		kept:        make(map[ASKey][]cenc.KID),
+		lacked:      make(map[ASKey][]cenc.KID),
+		notes:       make(map[warningKey]Warning),
 		seen:        make(map[cenc.KID]bool),
 		failed:      make(map[ASKey][]cenc.KID),
 		wake:        make(chan struct{}, 1),
@@ -386,11 +391,10 @@ func (r *Registry) loadAS(key ASKey, as store.ASDir) {
 		}
 		inits = append(inits, repInit{repID: rep.RepID, data: data})
 	}
-	r.mu.Lock()
-	r.kept[key] = true
+	r.mu.RLock()
 	d := decide(inits, r.keys)
-	r.markSeen(d.kids)
-	r.mu.Unlock()
+	r.mu.RUnlock()
+	r.keepDecided(key, d)
 	if d.warning != nil {
 		r.record(key, *d.warning)
 	}
@@ -437,7 +441,7 @@ func (r *Registry) PrepareInit(ctx context.Context, task *queue.SegmentTask, ori
 
 	r.mu.RLock()
 	st, decrypted := r.decrypted[key]
-	kept := r.kept[key]
+	_, kept := r.kept[key]
 	r.mu.RUnlock()
 
 	if decrypted {
@@ -450,11 +454,11 @@ func (r *Registry) PrepareInit(ctx context.Context, task *queue.SegmentTask, ori
 	}
 	loc := location(r.dataDir, r.channelID, task)
 	if kept || held || repDirsHoldFiles(loc.ASDir()) {
-		r.keep(key, []repInit{{repID: task.RepID, data: orig}})
 		// Stored as ciphertext, but perhaps convertible now.
 		r.mu.RLock()
 		d := decide([]repInit{{repID: task.RepID, data: orig}}, r.keys)
 		r.mu.RUnlock()
+		r.keepDecided(key, d)
 		// A clear init can complete one too: every representation's init
 		// must be stored (Convertible), so the converter is woken only once
 		// this one is (InitStored).
@@ -476,7 +480,12 @@ func (r *Registry) PrepareInit(ctx context.Context, task *queue.SegmentTask, ori
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			r.keep(key, inits)
+			r.mu.Lock()
+			for _, in := range inits {
+				r.markSeen(cenc.JudgeInit(in.data, nil).KIDs)
+			}
+			r.mu.Unlock()
+			r.keep(key, nil)
 			r.record(key, Warning{Kind: KindMalformed,
 				Message: fmt.Sprintf("init of representation %s unavailable, so the AdaptationSet is kept encrypted: %v", ref.RepID, err)})
 			return orig, nil
@@ -488,10 +497,7 @@ func (r *Registry) PrepareInit(ctx context.Context, task *queue.SegmentTask, ori
 	d := decide(inits, r.keys)
 	r.mu.RUnlock()
 	if d.warning != nil || len(d.reps) == 0 {
-		r.keep(key, nil)
-		r.mu.Lock()
-		r.markSeen(d.kids)
-		r.mu.Unlock()
+		r.keepDecided(key, d)
 		if d.warning != nil {
 			r.record(key, *d.warning)
 		}
@@ -621,7 +627,7 @@ func (r *Registry) syncMissing(key ASKey) {
 		}
 	}
 	if len(kids) == 0 {
-		delete(r.warnings, warningKey{as: key, kind: KindMissingKey})
+		delete(r.notes, warningKey{as: key, kind: KindMissingKey})
 		return
 	}
 	r.recordLocked(key, missingKeyWarning(kids, refused, withheld))
@@ -631,16 +637,16 @@ func (r *Registry) syncMissing(key ASKey) {
 // warning once it names no KID. Caller holds r.mu.
 func (r *Registry) dropMissingKID(key ASKey, kid cenc.KID) {
 	wk := warningKey{as: key, kind: KindMissingKey}
-	w, ok := r.warnings[wk]
+	w, ok := r.notes[wk]
 	if !ok {
 		return
 	}
 	w.KIDs = slices.DeleteFunc(slices.Clone(w.KIDs), func(k string) bool { return k == kid.String() })
 	if len(w.KIDs) == 0 {
-		delete(r.warnings, wk)
+		delete(r.notes, wk)
 		return
 	}
-	r.warnings[wk] = w
+	r.notes[wk] = w
 }
 
 // clone returns a copy of st that shares nothing with it.
@@ -667,15 +673,32 @@ func cloneKIDLists(m map[string][]cenc.KID) map[string][]cenc.KID {
 	return out
 }
 
-// keep records that key is stored as the origin produced it, noting the KIDs
-// inits carry.
-func (r *Registry) keep(key ASKey, inits []repInit) {
+// keep records that key is stored as the origin produced it, with need
+// among the KIDs its inits need.
+func (r *Registry) keep(key ASKey, need []cenc.KID) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.kept[key] = true
-	for _, in := range inits {
-		r.markSeen(cenc.JudgeInit(in.data, nil).KIDs)
+	kids := r.kept[key]
+	for _, k := range need {
+		if !slices.Contains(kids, k) {
+			kids = append(kids, k)
+		}
 	}
+	r.kept[key] = kids
+}
+
+// keepDecided keeps key as d decided it, marking the KIDs of its inits
+// seen. They count as needed unless d failed for a reason other than a
+// missing key.
+func (r *Registry) keepDecided(key ASKey, d decision) {
+	var need []cenc.KID
+	if d.warning == nil || d.warning.Kind == KindMissingKey {
+		need = d.kids
+	}
+	r.keep(key, need)
+	r.mu.Lock()
+	r.markSeen(d.kids)
+	r.mu.Unlock()
 }
 
 // markSeen records kids as used by this channel's inits. Caller holds r.mu.
@@ -822,7 +845,7 @@ func (r *Registry) record(as ASKey, w Warning) {
 // recordLocked sets as's warning of w's kind. Caller holds r.mu.
 func (r *Registry) recordLocked(as ASKey, w Warning) {
 	w.Period, w.AdaptationSet = as.PeriodID, as.ASID
-	r.warnings[warningKey{as: as, kind: w.Kind}] = w
+	r.notes[warningKey{as: as, kind: w.Kind}] = w
 }
 
 // A sibling init is fetched this many times, this far apart at first.

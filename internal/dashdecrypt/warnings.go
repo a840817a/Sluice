@@ -55,8 +55,8 @@ type Warning struct {
 func (r *Registry) Warnings() []Warning {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	out := make([]Warning, 0, len(r.warnings)+1)
-	for _, w := range r.warnings {
+	out := make([]Warning, 0, len(r.notes)+1)
+	for _, w := range r.notes {
 		w.KIDs = slices.Clone(w.KIDs)
 		out = append(out, w)
 	}
