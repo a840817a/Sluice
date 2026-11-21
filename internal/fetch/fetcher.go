@@ -108,7 +108,7 @@ func (f *Fetcher) FetchInit(ctx context.Context, task *queue.SegmentTask) Result
 func (f *Fetcher) get(ctx context.Context, url string) ([]byte, error) {
 	data, err := f.origin.Get(ctx, f.client, url, f.maxSegmentBytes)
 	if errors.Is(err, ErrTooLarge) {
-		slog.Warn("upstream segment exceeds the size limit; refusing",
+		slog.Warn("origin segment exceeds the size limit; refusing",
 			"url", url, "limit", f.maxSegmentBytes)
 	}
 	return data, err
@@ -120,7 +120,7 @@ func (f *Fetcher) get(ctx context.Context, url string) ([]byte, error) {
 func (f *Fetcher) getRange(ctx context.Context, url string, start, end uint64) ([]byte, error) {
 	data, err := f.origin.GetRange(ctx, f.client, url, start, end, f.maxSegmentBytes)
 	if errors.Is(err, ErrTooLarge) {
-		slog.Warn("upstream returned more than the requested byte range; refusing",
+		slog.Warn("origin returned more than the requested byte range; refusing",
 			"url", url, "range_start", start, "range_end", end)
 	}
 	return data, err

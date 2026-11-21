@@ -23,7 +23,7 @@ func TestHLSLiveRestartResumesWithoutCollapse(t *testing.T) {
 	h1 := boot(t, dataDir)
 	if err := h1.store.Put("live1", ch.Config{
 		SourceType: ch.SourceHLS,
-		MPDURL:     origin.URL + "/master.m3u8",
+		SourceURL:  origin.URL + "/master.m3u8",
 		Enabled:    true,
 	}); err != nil {
 		t.Fatalf("put: %v", err)

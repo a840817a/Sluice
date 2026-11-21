@@ -20,12 +20,12 @@ func startDASHChannel(t *testing.T, id string, originMPD []byte) http.Handler {
 	t.Helper()
 	dataDir := t.TempDir()
 	cfg := config.Config{Store: config.StoreConfig{DataDir: dataDir}, Server: config.ServerConfig{BaseURL: "http://gw.test"}}
-	chCfg := ch.Config{MPDURL: "http://127.0.0.1:1/never.mpd", Enabled: true}
+	chCfg := ch.Config{SourceURL: "http://127.0.0.1:1/never.mpd", Enabled: true}
 	if originMPD != nil {
 		if err := os.MkdirAll(filepath.Join(dataDir, id), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dataDir, id, "upstream.mpd"), originMPD, 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dataDir, id, "origin.mpd"), originMPD, 0o644); err != nil {
 			t.Fatal(err)
 		}
 		chCfg.IsVOD = true

@@ -94,9 +94,9 @@ func TestClearDASHServesHLS(t *testing.T) {
 		Window: config.WindowConfig{Depth: time.Hour},
 	}
 	mgr := newTestManager(t, cfg)
-	// A DASH channel: SourceType empty/dash, MPDURL is the MPD.
+	// A DASH channel: SourceType empty/dash, SourceURL is the MPD.
 	if _, err := createChannel(mgr, context.Background(), "d2h", ch.Config{
-		MPDURL: origin.URL + "/manifest.mpd", Enabled: true,
+		SourceURL: origin.URL + "/manifest.mpd", Enabled: true,
 	}); err != nil {
 		t.Fatalf("start: %v", err)
 	}
@@ -183,7 +183,7 @@ func TestClearDASHHealthAdvertisesHLS(t *testing.T) {
 	}
 	mgr := newTestManager(t, cfg)
 	if _, err := createChannel(mgr, context.Background(), "d2h", ch.Config{
-		MPDURL: origin.URL + "/manifest.mpd", Enabled: true,
+		SourceURL: origin.URL + "/manifest.mpd", Enabled: true,
 	}); err != nil {
 		t.Fatalf("start: %v", err)
 	}

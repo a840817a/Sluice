@@ -37,7 +37,7 @@ admin:
   username: "admin"
   password: "changeme"
 
-upstream:
+origin:
   # 上游輪詢間隔（dynamic MPD / HLS live playlist；static 來源忽略）
   poll_interval: "2s"
   # 送往上游的認證 header（選填）：每個取得影片的請求都會帶，
@@ -46,7 +46,7 @@ upstream:
   # auth_header: "Authorization"
   # auth_value: "Bearer <token>"
   #
-  # 註：來源 URL 是 per-channel 設定（建立 channel 時的 mpd_url），
+  # 註：來源 URL 是 per-channel 設定（建立 channel 時的 source_url），
   #     不在這裡設定。
 
 worker:

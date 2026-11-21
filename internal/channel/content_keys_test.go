@@ -21,33 +21,33 @@ func TestValidateContentKeyRules(t *testing.T) {
 		cfg     Config
 		wantErr string // substring; "" means accepted
 	}{
-		{"empty source type counts as dash", Config{MPDURL: url, KeyMode: KeyModeDecrypt},
+		{"empty source type counts as dash", Config{SourceURL: url, KeyMode: KeyModeDecrypt},
 			"needs at least one key"},
-		{"dash decrypt with a key", Config{MPDURL: url, KeyMode: KeyModeDecrypt, ContentKeys: []string{testKeyA}},
+		{"dash decrypt with a key", Config{SourceURL: url, KeyMode: KeyModeDecrypt, ContentKeys: []string{testKeyA}},
 			""},
-		{"dash decrypt with two keys", Config{MPDURL: url, SourceType: SourceDASH, KeyMode: KeyModeDecrypt,
+		{"dash decrypt with two keys", Config{SourceURL: url, SourceType: SourceDASH, KeyMode: KeyModeDecrypt,
 			ContentKeys: []string{testKeyA, testKeyB}}, ""},
-		{"dash decrypt with upper-case hex", Config{MPDURL: url, KeyMode: KeyModeDecrypt,
+		{"dash decrypt with upper-case hex", Config{SourceURL: url, KeyMode: KeyModeDecrypt,
 			ContentKeys: []string{strings.ToUpper(testKeyA)}}, ""},
-		{"dash decrypt malformed key", Config{MPDURL: url, KeyMode: KeyModeDecrypt, ContentKeys: []string{"abc"}},
+		{"dash decrypt malformed key", Config{SourceURL: url, KeyMode: KeyModeDecrypt, ContentKeys: []string{"abc"}},
 			"content_keys[0]"},
-		{"dash decrypt short hex", Config{MPDURL: url, KeyMode: KeyModeDecrypt,
+		{"dash decrypt short hex", Config{SourceURL: url, KeyMode: KeyModeDecrypt,
 			ContentKeys: []string{testKeyA, "0011:2233"}}, "content_keys[1]"},
-		{"duplicate KID with a different key", Config{MPDURL: url, KeyMode: KeyModeDecrypt,
+		{"duplicate KID with a different key", Config{SourceURL: url, KeyMode: KeyModeDecrypt,
 			ContentKeys: []string{testKeyA, testKeyAOtherValue}}, "duplicate KID"},
-		{"duplicate KID differing only in case", Config{MPDURL: url, KeyMode: KeyModeDecrypt,
+		{"duplicate KID differing only in case", Config{SourceURL: url, KeyMode: KeyModeDecrypt,
 			ContentKeys: []string{testKeyA, strings.ToUpper(testKeyA)}}, "duplicate KID"},
-		{"dash passthrough with keys", Config{MPDURL: url, KeyMode: KeyModePassthrough, ContentKeys: []string{testKeyA}},
+		{"dash passthrough with keys", Config{SourceURL: url, KeyMode: KeyModePassthrough, ContentKeys: []string{testKeyA}},
 			"only allowed for a dash source with key_mode decrypt"},
-		{"dash default mode with keys", Config{MPDURL: url, ContentKeys: []string{testKeyA}},
+		{"dash default mode with keys", Config{SourceURL: url, ContentKeys: []string{testKeyA}},
 			"only allowed for a dash source with key_mode decrypt"},
-		{"hls decrypt with keys", Config{MPDURL: url, SourceType: SourceHLS, KeyMode: KeyModeDecrypt,
+		{"hls decrypt with keys", Config{SourceURL: url, SourceType: SourceHLS, KeyMode: KeyModeDecrypt,
 			ContentKeys: []string{testKeyA}}, "only allowed for a dash source with key_mode decrypt"},
-		{"hls passthrough with keys", Config{MPDURL: url, SourceType: SourceHLS, KeyMode: KeyModePassthrough,
+		{"hls passthrough with keys", Config{SourceURL: url, SourceType: SourceHLS, KeyMode: KeyModePassthrough,
 			ContentKeys: []string{testKeyA}}, "only allowed for a dash source with key_mode decrypt"},
-		{"hls decrypt without keys stays valid", Config{MPDURL: url, SourceType: SourceHLS, KeyMode: KeyModeDecrypt},
+		{"hls decrypt without keys stays valid", Config{SourceURL: url, SourceType: SourceHLS, KeyMode: KeyModeDecrypt},
 			""},
-		{"dash passthrough stays valid", Config{MPDURL: url, KeyMode: KeyModePassthrough}, ""},
+		{"dash passthrough stays valid", Config{SourceURL: url, KeyMode: KeyModePassthrough}, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -77,7 +77,7 @@ func TestStoreKeepsContentKeysAndClonesThem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	in := Config{MPDURL: "http://o/a.mpd", KeyMode: KeyModeDecrypt, ContentKeys: []string{testKeyA}}
+	in := Config{SourceURL: "http://o/a.mpd", KeyMode: KeyModeDecrypt, ContentKeys: []string{testKeyA}}
 	if err := s.Put("c", in); err != nil {
 		t.Fatal(err)
 	}
@@ -102,8 +102,8 @@ func TestStoreKeepsContentKeysAndClonesThem(t *testing.T) {
 
 // An edit replaces what the operator owns, but not the key mode or the keys.
 func TestMergedOperatorConfigPreservesKeyModeAndKeys(t *testing.T) {
-	current := Config{MPDURL: "http://o/a.mpd", KeyMode: KeyModeDecrypt, ContentKeys: []string{testKeyA}}
-	requested := Config{MPDURL: "http://o/b.mpd", KeyMode: KeyModePassthrough,
+	current := Config{SourceURL: "http://o/a.mpd", KeyMode: KeyModeDecrypt, ContentKeys: []string{testKeyA}}
+	requested := Config{SourceURL: "http://o/b.mpd", KeyMode: KeyModePassthrough,
 		ContentKeys: []string{testKeyB}, Title: "new"}
 	got := mergedOperatorConfig(requested, current, false)
 	if got.KeyMode != KeyModeDecrypt {
@@ -112,7 +112,7 @@ func TestMergedOperatorConfigPreservesKeyModeAndKeys(t *testing.T) {
 	if len(got.ContentKeys) != 1 || got.ContentKeys[0] != testKeyA {
 		t.Errorf("ContentKeys = %v, want the stored key only", got.ContentKeys)
 	}
-	if got.Title != "new" || got.MPDURL != "http://o/b.mpd" {
+	if got.Title != "new" || got.SourceURL != "http://o/b.mpd" {
 		t.Error("operator-owned fields were not applied")
 	}
 	got.ContentKeys[0] = "mutated"
@@ -122,7 +122,7 @@ func TestMergedOperatorConfigPreservesKeyModeAndKeys(t *testing.T) {
 }
 
 func TestPublicConfigHidesKeyValues(t *testing.T) {
-	cfg := Config{MPDURL: "http://o/a.mpd", KeyMode: KeyModeDecrypt, ContentKeys: []string{testKeyA, testKeyB}}
+	cfg := Config{SourceURL: "http://o/a.mpd", KeyMode: KeyModeDecrypt, ContentKeys: []string{testKeyA, testKeyB}}
 	b, err := json.Marshal(cfg.Public())
 	if err != nil {
 		t.Fatal(err)

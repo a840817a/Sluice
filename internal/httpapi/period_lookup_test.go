@@ -63,7 +63,7 @@ func TestSegmentAndInitURLsNameOnePeriod(t *testing.T) {
 	cfg := config.Config{Store: config.StoreConfig{DataDir: dataDir}, Server: config.ServerConfig{BaseURL: "http://gw.test"}}
 	mgr := newTestManager(t, cfg)
 	t.Cleanup(mgr.StopAll)
-	if _, err := createChannel(mgr, context.Background(), id, ch.Config{MPDURL: "http://origin.invalid/a.mpd", IsVOD: true}); err != nil {
+	if _, err := createChannel(mgr, context.Background(), id, ch.Config{SourceURL: "http://origin.invalid/a.mpd", IsVOD: true}); err != nil {
 		t.Fatal(err)
 	}
 	h := periodRouter(t, cfg, mgr)
@@ -152,7 +152,7 @@ func TestLivePlaylistFollowsOriginReset(t *testing.T) {
 	mgr := newTestManager(t, cfg)
 	t.Cleanup(mgr.StopAll)
 	if _, err := createChannel(mgr, context.Background(), "live", ch.Config{
-		SourceType: ch.SourceHLS, MPDURL: origin.URL + "/master.m3u8", Enabled: true,
+		SourceType: ch.SourceHLS, SourceURL: origin.URL + "/master.m3u8", Enabled: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +244,7 @@ func TestUnusualPeriodIDReachesItsSegment(t *testing.T) {
 	cfg := config.Config{Store: config.StoreConfig{DataDir: dataDir}, Server: config.ServerConfig{BaseURL: "http://gw.test"}}
 	mgr := newTestManager(t, cfg)
 	t.Cleanup(mgr.StopAll)
-	if _, err := createChannel(mgr, context.Background(), id, ch.Config{MPDURL: "http://origin.invalid/a.mpd", IsVOD: true}); err != nil {
+	if _, err := createChannel(mgr, context.Background(), id, ch.Config{SourceURL: "http://origin.invalid/a.mpd", IsVOD: true}); err != nil {
 		t.Fatal(err)
 	}
 	h := periodRouter(t, cfg, mgr)

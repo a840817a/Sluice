@@ -34,17 +34,17 @@ func TestGatewayAuthHeaderReachesHLSKeyAndSegments(t *testing.T) {
 	t.Cleanup(front.Close)
 
 	cfg := config.Config{
-		Server:   config.ServerConfig{BaseURL: "http://gw.test"},
-		Store:    config.StoreConfig{DataDir: t.TempDir()},
-		Worker:   config.WorkerConfig{FetchWorkers: 2, MaxRetriesStatic: 2},
-		Window:   config.WindowConfig{Depth: time.Hour},
-		Upstream: config.UpstreamConfig{AuthHeader: "X-Gateway-Auth", AuthValue: "gw-secret"},
+		Server: config.ServerConfig{BaseURL: "http://gw.test"},
+		Store:  config.StoreConfig{DataDir: t.TempDir()},
+		Worker: config.WorkerConfig{FetchWorkers: 2, MaxRetriesStatic: 2},
+		Window: config.WindowConfig{Depth: time.Hour},
+		Origin: config.OriginConfig{AuthHeader: "X-Gateway-Auth", AuthValue: "gw-secret"},
 	}
 	mgr := newTestManager(t, cfg)
 	if _, err := createChannel(mgr, context.Background(), "enc", ch.Config{
 		SourceType: ch.SourceHLS,
 		KeyMode:    ch.KeyModeDecrypt,
-		MPDURL:     front.URL + "/master.m3u8",
+		SourceURL:  front.URL + "/master.m3u8",
 		Enabled:    true,
 	}); err != nil {
 		t.Fatalf("start channel: %v", err)

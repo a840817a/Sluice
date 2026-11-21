@@ -54,7 +54,7 @@ func NewGenerator(cfg config.Config) *Generator {
 		baseURL:        cfg.Server.BaseURL,
 		windowDepth:    cfg.Window.Depth,
 		safeEdgeBuffer: cfg.Window.SafeEdgeBuffer,
-		pollInterval:   cfg.Upstream.PollInterval,
+		pollInterval:   cfg.Origin.PollInterval,
 	}
 }
 

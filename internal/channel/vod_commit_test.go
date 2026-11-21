@@ -47,7 +47,7 @@ func TestVODConfigFailureCompletesWithWarning(t *testing.T) {
 	if cfg, _ := st.Get("ch"); cfg.IsVOD {
 		t.Fatal("failed rename committed VOD config")
 	}
-	for _, name := range []string{vodManifestFile, vodUpstreamFile} {
+	for _, name := range []string{vodManifestFile, vodOriginFile} {
 		if _, err := os.Stat(filepath.Join(m.vod.dir("ch"), name)); err != nil {
 			t.Fatal(err)
 		}

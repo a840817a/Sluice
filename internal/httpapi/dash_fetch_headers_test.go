@@ -111,8 +111,8 @@ func TestDASHFetchHeadersReachManifestAndSegments(t *testing.T) {
 	}
 	mgr := newTestManager(t, cfg)
 	if _, err := createChannel(mgr, context.Background(), "hdr", ch.Config{
-		MPDURL:  origin.URL + "/manifest.mpd",
-		Enabled: true,
+		SourceURL: origin.URL + "/manifest.mpd",
+		Enabled:   true,
 		FetchHeaders: []ch.Header{
 			{Name: "X-Origin-Token", Value: "s3cret"},
 			{Name: "X-Tenant", Value: "acme"},
@@ -148,7 +148,7 @@ func TestDASHFetchHeadersReachManifestAndSegments(t *testing.T) {
 	}
 }
 
-// The gateway-wide Upstream.AuthHeader goes on every request for the
+// The gateway-wide Origin.AuthHeader goes on every request for the
 // channel's video — the MPD, inits and segments alike (ADR-0009) — and wins
 // over a same-named per-channel header.
 func TestGatewayAuthHeaderReachesEveryVideoRequest(t *testing.T) {
@@ -160,14 +160,14 @@ func TestGatewayAuthHeaderReachesEveryVideoRequest(t *testing.T) {
 		Store:  config.StoreConfig{DataDir: t.TempDir()},
 		Worker: config.WorkerConfig{FetchWorkers: 1, MaxRetriesStatic: 1},
 		Window: config.WindowConfig{Depth: time.Hour},
-		Upstream: config.UpstreamConfig{
+		Origin: config.OriginConfig{
 			AuthHeader: "Authorization",
 			AuthValue:  "Bearer gateway",
 		},
 	}
 	mgr := newTestManager(t, cfg)
 	if _, err := createChannel(mgr, context.Background(), "hdr2", ch.Config{
-		MPDURL:       origin.URL + "/manifest.mpd",
+		SourceURL:    origin.URL + "/manifest.mpd",
 		Enabled:      true,
 		FetchHeaders: []ch.Header{{Name: "Authorization", Value: "Bearer channel"}},
 	}); err != nil {

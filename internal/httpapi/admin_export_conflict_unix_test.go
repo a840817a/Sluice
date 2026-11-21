@@ -52,7 +52,7 @@ func TestExportConflictsOverHTTP(t *testing.T) {
 		{"restore", http.MethodPost, "/admin/api/channels/c/restore-to-live", nil},
 		{"restart", http.MethodPost, "/admin/api/channels/c/restart", nil},
 		{"update with a restart", http.MethodPut, "/admin/api/channels/c",
-			map[string]any{"mpd_url": "http://127.0.0.1:1/m.mpd", "source_type": ch.SourceHLS}},
+			map[string]any{"source_url": "http://127.0.0.1:1/m.mpd", "source_type": ch.SourceHLS}},
 		{"delete export", http.MethodDelete, "/admin/api/exports/" + job.ID, nil},
 		{"file", http.MethodGet, "/admin/api/exports/" + job.ID + "/file", nil},
 	} {
@@ -61,7 +61,7 @@ func TestExportConflictsOverHTTP(t *testing.T) {
 		}
 	}
 	// An edit that applies in place goes through.
-	if w := h.do(t, http.MethodPut, "/admin/api/channels/c", map[string]any{"mpd_url": "http://127.0.0.1:1/m.mpd", "title": "renamed"}); w.Code != http.StatusOK {
+	if w := h.do(t, http.MethodPut, "/admin/api/channels/c", map[string]any{"source_url": "http://127.0.0.1:1/m.mpd", "title": "renamed"}); w.Code != http.StatusOK {
 		t.Errorf("hot edit while exporting = %d %s", w.Code, w.Body.String())
 	}
 

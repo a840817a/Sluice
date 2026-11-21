@@ -30,7 +30,7 @@ func keyKID(k string) string   { kid, _, _ := strings.Cut(k, ":"); return kid }
 // straight to the store when the channel need not run.
 func dashDecryptChannel(keys ...string) ch.Config {
 	return ch.Config{
-		MPDURL:      "http://127.0.0.1:1/live.mpd",
+		SourceURL:   "http://127.0.0.1:1/live.mpd",
 		KeyMode:     ch.KeyModeDecrypt,
 		ContentKeys: keys,
 		Enabled:     true,
@@ -107,7 +107,7 @@ func TestAdminCreateRejectsContentKeysOnHLS(t *testing.T) {
 	t.Cleanup(admin.manager.StopAll)
 
 	for name, body := range map[string]map[string]any{
-		"keys on an hls channel": {"id": "bad", "mpd_url": "http://127.0.0.1:1/m.m3u8", "source_type": "hls",
+		"keys on an hls channel": {"id": "bad", "source_url": "http://127.0.0.1:1/m.m3u8", "source_type": "hls",
 			"content_keys": []string{keyA}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -130,7 +130,7 @@ func TestAdminCreateDASHDecryptChecksKeys(t *testing.T) {
 	t.Cleanup(admin.manager.StopAll)
 	create := func(id string, keys []string) *httptest.ResponseRecorder {
 		return adminExec(admin, http.MethodPost, "/admin/api/channels", map[string]any{
-			"id": id, "mpd_url": "http://127.0.0.1:1/m.mpd", "key_mode": "decrypt", "content_keys": keys,
+			"id": id, "source_url": "http://127.0.0.1:1/m.mpd", "key_mode": "decrypt", "content_keys": keys,
 		}, nil)
 	}
 
@@ -172,7 +172,7 @@ func TestAdminUpdateKeyModeIsImmutable(t *testing.T) {
 	}
 	t.Cleanup(admin.manager.StopAll)
 	put := func(extra map[string]any) *httptest.ResponseRecorder {
-		body := map[string]any{"mpd_url": cfg.MPDURL, "source_type": "hls"}
+		body := map[string]any{"source_url": cfg.SourceURL, "source_type": "hls"}
 		for k, v := range extra {
 			body[k] = v
 		}
@@ -217,7 +217,7 @@ func TestAdminUpdateKeepsStoredContentKeys(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(admin.manager.StopAll)
-			body["mpd_url"] = "http://127.0.0.1:1/other.mpd"
+			body["source_url"] = "http://127.0.0.1:1/other.mpd"
 			body["title"] = "edited"
 			w := adminExec(admin, http.MethodPut, "/admin/api/channels/d", body, map[string]string{"channelID": "d"})
 			if w.Code != http.StatusOK {
@@ -239,7 +239,7 @@ func TestAdminUpdateSourceTypeCannotStrandKeys(t *testing.T) {
 	}
 	t.Cleanup(admin.manager.StopAll)
 	w := adminExec(admin, http.MethodPut, "/admin/api/channels/d",
-		map[string]any{"mpd_url": "http://127.0.0.1:1/m.m3u8", "source_type": "hls"}, map[string]string{"channelID": "d"})
+		map[string]any{"source_url": "http://127.0.0.1:1/m.m3u8", "source_type": "hls"}, map[string]string{"channelID": "d"})
 	if w.Code != http.StatusBadRequest {
 		t.Errorf("dash decrypt -> hls: got %d %s, want 400", w.Code, w.Body.String())
 	}
@@ -262,8 +262,8 @@ func TestAdminFixedSettingErrorsSayRecreate(t *testing.T) {
 	}
 	t.Cleanup(admin.manager.StopAll)
 	for name, body := range map[string]map[string]any{
-		"key_mode":    {"mpd_url": "http://127.0.0.1:1/m.mpd", "key_mode": "passthrough"},
-		"source_type": {"mpd_url": "http://127.0.0.1:1/m.m3u8", "source_type": "hls"},
+		"key_mode":    {"source_url": "http://127.0.0.1:1/m.mpd", "key_mode": "passthrough"},
+		"source_type": {"source_url": "http://127.0.0.1:1/m.m3u8", "source_type": "hls"},
 	} {
 		w := adminExec(admin, http.MethodPut, "/admin/api/channels/d", body, map[string]string{"channelID": "d"})
 		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), recreateHint) {
@@ -304,9 +304,9 @@ func TestAdminAddKeys(t *testing.T) {
 			want{http.StatusBadRequest, nil, []string{keyA}}},
 		{"not json", dashDecryptChannel(keyA), "{",
 			want{http.StatusBadRequest, nil, []string{keyA}}},
-		{"dash passthrough channel", ch.Config{MPDURL: "http://127.0.0.1:1/a.mpd", Enabled: true},
+		{"dash passthrough channel", ch.Config{SourceURL: "http://127.0.0.1:1/a.mpd", Enabled: true},
 			map[string]any{"content_keys": []string{keyB}}, want{http.StatusBadRequest, nil, nil}},
-		{"hls decrypt channel", ch.Config{MPDURL: "http://127.0.0.1:1/a.m3u8", SourceType: ch.SourceHLS,
+		{"hls decrypt channel", ch.Config{SourceURL: "http://127.0.0.1:1/a.m3u8", SourceType: ch.SourceHLS,
 			KeyMode: ch.KeyModeDecrypt, Enabled: true},
 			map[string]any{"content_keys": []string{keyB}}, want{http.StatusBadRequest, nil, nil}},
 	}
@@ -370,7 +370,7 @@ func TestAdminAddKeysHotAppliesToRunningChannel(t *testing.T) {
 	}
 
 	w := adminExec(admin, http.MethodPut, "/admin/api/channels/d",
-		map[string]any{"mpd_url": "http://127.0.0.1:1/live.mpd", "title": "x"}, map[string]string{"channelID": "d"})
+		map[string]any{"source_url": "http://127.0.0.1:1/live.mpd", "title": "x"}, map[string]string{"channelID": "d"})
 	if w.Code != http.StatusOK {
 		t.Fatalf("put: %d %s", w.Code, w.Body.String())
 	}

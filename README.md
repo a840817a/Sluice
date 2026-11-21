@@ -159,11 +159,11 @@ differ between hosts running the same image — tuning knobs stay in the file.
 | `SLUICE_SERVER_BASE_URL` | `server.base_url` |
 | `SLUICE_ADMIN_USERNAME` / `SLUICE_ADMIN_PASSWORD` | `admin.*` |
 | `SLUICE_STORE_DATA_DIR` | `store.data_dir` |
-| `SLUICE_UPSTREAM_AUTH_HEADER` / `SLUICE_UPSTREAM_AUTH_VALUE` | `upstream.*` |
+| `SLUICE_ORIGIN_AUTH_HEADER` / `SLUICE_ORIGIN_AUTH_VALUE` | `origin.*` |
 | `SLUICE_TLS_SELF_SIGNED` / `SLUICE_TLS_IP` | `server.tls.*` |
 | `SLUICE_TLS_CERT_FILE` / `SLUICE_TLS_KEY_FILE` | `server.tls.*` |
 
-`SLUICE_ADMIN_PASSWORD` and `SLUICE_UPSTREAM_AUTH_VALUE` also accept a `_FILE`
+`SLUICE_ADMIN_PASSWORD` and `SLUICE_ORIGIN_AUTH_VALUE` also accept a `_FILE`
 suffix naming a path to read the value from, so Docker and Kubernetes secrets —
 which arrive as mounted files — need no wrapper.
 
@@ -236,7 +236,7 @@ admin:
   username: "admin"                # Admin login (login page or HTTP Basic Auth)
   password: "changeme"
 
-upstream:
+origin:
   poll_interval: "2s"              # Manifest/playlist refresh interval
   auth_header: "Authorization"     # Optional; sent on every video request (ADR-0009)
   auth_value: "Bearer <token>"
@@ -262,7 +262,7 @@ reverse proxy simultaneously — nothing to change when the address does. Set it
 only for a proxy that mounts the gateway under a sub-path (`/sluice/`), where a
 root-relative `/v1/...` would escape the prefix.
 
-The source URL is **not** a gateway-level setting — it is per channel (`mpd_url`), set through the Admin API. Per-channel config is persisted in `{data_dir}/channels.json`.
+The source URL is **not** a gateway-level setting — it is per channel (`source_url`), set through the Admin API. Per-channel config is persisted in `{data_dir}/channels.json`.
 
 ## API
 
@@ -340,12 +340,12 @@ curl -u admin:changeme -X POST http://localhost:8080/admin/api/channels \
   -H "Content-Type: application/json" \
   -d '{
     "id": "my-channel",
-    "mpd_url": "https://origin.example.com/live/stream.mpd",
+    "source_url": "https://origin.example.com/live/stream.mpd",
     "enabled": true
   }'
 ```
 
-`mpd_url` holds the source URL for both protocols — for an HLS channel it is the playlist URL. The field keeps its original name so existing `channels.json` files stay valid.
+`source_url` holds the source URL for both protocols — for an HLS channel it is the playlist URL.
 
 Optional fields:
 
@@ -375,7 +375,7 @@ The channel status lists `decrypt_warnings`, each with a `kind`: `missing_key` (
 Limits to know about:
 
 - Withheld segments of a channel that has already transitioned to VOD are not fetched when their key is added, since a VOD ingests nothing: they stay holes. To fill them, add the key, then `POST /admin/api/channels/{id}/restore-to-live`; the channel ingests again, fetches every segment its origin still lists that is not stored (a static origin lists the whole asset), and stays live until you `POST /admin/api/channels/{id}/transition-to-vod`.
-- A DASH VOD restarts from the `upstream.mpd` its transition saved, never from `manifest.mpd`. One whose `upstream.mpd` is missing or unreadable comes back VOD failed, with the reason in `vod_warnings`, and serves no manifest; retrying the VOD transition reads `upstream.mpd` again. `manifest.mpd` is still written at the transition, for you to take as it is.
+- A DASH VOD restarts from the `origin.mpd` its transition saved, never from `manifest.mpd`. One whose `origin.mpd` is missing or unreadable comes back VOD failed, with the reason in `vod_warnings`, and serves no manifest; retrying the VOD transition reads `origin.mpd` again. `manifest.mpd` is still written at the transition, for you to take as it is.
 - A Representation that joins an AdaptationSet already stored clear, with a KID that has no key (or a scheme that cannot be decrypted), is not stored: its init is refused, none of its segments are stored, and it gets a `missing_key` (or `unsupported_scheme`) warning. It is hidden until then: the DASH manifest and the HLS master playlist leave it out, also after a restart. When its key is added, a live channel that is still polling its origin fetches its init and the segments the origin lists again right away; the Representation then appears and the warning clears. A live or static-ingest channel that fetches nothing more (a stalled stream, or a static MPD already enumerated) tries again only when it is restarted while still ingesting; a channel that is already VOD fetches nothing, so the Representation stays hidden.
 - Playback was checked in Chromium with dash.js 4.7.4 and hls.js 1.5.17: `cbcs` with every key, and `cenc` converted after a key was added, over DASH and HLS, including `?c=1` URLs. Whether Safari/AVFoundation accepts the `free` boxes inside `traf` is untested.
 
@@ -479,7 +479,7 @@ curl -u admin:changeme -X POST \
   address that is not loopback. Distributing an image means nobody is forced to
   look at `admin.password` before running it, so the check is made at startup
   instead. Loopback is exempt, so local development is unaffected
-- `mpd_url` is validated to allow only `http://` and `https://` schemes
+- `source_url` is validated to allow only `http://` and `https://` schemes
 - DRM license requests are forwarded with configurable auth headers; client IP forwarding is opt-in
 - The AES-128 key proxy resolves only key URIs seen in the channel's own playlists, never a URL supplied by the caller
 - In passthrough mode the content key is cached on the gateway disk (`keys.json`, mode 0600) so playback survives the key server going away. Content stays encrypted over the wire and to the CDN, but is no longer protected at rest on the gateway — use `decrypt` mode only where storing cleartext is acceptable

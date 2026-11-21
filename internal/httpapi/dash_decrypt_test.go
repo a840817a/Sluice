@@ -172,7 +172,7 @@ func newCENCChannel(t *testing.T, o *cencOrigin, dataDir string, keys ...string)
 	}
 	mgr := newTestManager(t, cfg)
 	if _, err := createChannel(mgr, context.Background(), "c", ch.Config{
-		MPDURL:      o.srv.URL + "/manifest.mpd",
+		SourceURL:   o.srv.URL + "/manifest.mpd",
 		KeyMode:     ch.KeyModeDecrypt,
 		ContentKeys: keys,
 		Enabled:     true,

@@ -116,7 +116,7 @@ func TestDASHVODKeepsPeriodsTheLastMPDDoesNotList(t *testing.T) {
 			const id = "periods"
 			h1 := boot(t, dataDir)
 			t.Cleanup(h1.mgr.StopAll)
-			if err := h1.store.Put(id, ch.Config{MPDURL: origin.URL + "/manifest.mpd", Enabled: true}); err != nil {
+			if err := h1.store.Put(id, ch.Config{SourceURL: origin.URL + "/manifest.mpd", Enabled: true}); err != nil {
 				t.Fatal(err)
 			}
 			h1.start(t)

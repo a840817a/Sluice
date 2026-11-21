@@ -61,7 +61,7 @@ func (c *Config) applyEnv() error {
 	str("SLUICE_SERVER_BASE_URL", &c.Server.BaseURL)
 	str("SLUICE_ADMIN_USERNAME", &c.Admin.Username)
 	str("SLUICE_STORE_DATA_DIR", &c.Store.DataDir)
-	str("SLUICE_UPSTREAM_AUTH_HEADER", &c.Upstream.AuthHeader)
+	str("SLUICE_ORIGIN_AUTH_HEADER", &c.Origin.AuthHeader)
 	str("SLUICE_TLS_IP", &c.Server.TLS.IP)
 	str("SLUICE_TLS_CERT_FILE", &c.Server.TLS.CertFile)
 	str("SLUICE_TLS_KEY_FILE", &c.Server.TLS.KeyFile)
@@ -69,7 +69,7 @@ func (c *Config) applyEnv() error {
 	if err := secret("SLUICE_ADMIN_PASSWORD", &c.Admin.Password); err != nil {
 		return err
 	}
-	if err := secret("SLUICE_UPSTREAM_AUTH_VALUE", &c.Upstream.AuthValue); err != nil {
+	if err := secret("SLUICE_ORIGIN_AUTH_VALUE", &c.Origin.AuthValue); err != nil {
 		return err
 	}
 	return boolean("SLUICE_TLS_SELF_SIGNED", &c.Server.TLS.SelfSigned)

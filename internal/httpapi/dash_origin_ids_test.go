@@ -37,7 +37,7 @@ func TestDASHOriginIDsStayPlayableAndContained(t *testing.T) {
 			}
 			mgr := newTestManager(t, cfg)
 			if _, err := createChannel(mgr, context.Background(), "d", ch.Config{
-				MPDURL: origin.URL + "/manifest.mpd", Enabled: true,
+				SourceURL: origin.URL + "/manifest.mpd", Enabled: true,
 			}); err != nil {
 				t.Fatalf("start: %v", err)
 			}
@@ -106,7 +106,7 @@ func testDASHRepresentationIDsAreServed(t *testing.T, v1, a0 string) {
 	}
 	mgr := newTestManager(t, cfg)
 	if _, err := createChannel(mgr, context.Background(), "d", ch.Config{
-		MPDURL: origin.URL + "/manifest.mpd", Enabled: true,
+		SourceURL: origin.URL + "/manifest.mpd", Enabled: true,
 	}); err != nil {
 		t.Fatalf("start: %v", err)
 	}

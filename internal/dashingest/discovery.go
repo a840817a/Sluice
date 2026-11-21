@@ -374,7 +374,7 @@ func segmentNumbersFromDuration(p *imdp.ParsedMPD, period *imdp.ParsedPeriod, tm
 
 	truncated := false
 	if end-start >= maxSegmentsPerPass {
-		slog.Warn("upstream segment range truncated",
+		slog.Warn("origin segment range truncated",
 			"start", start, "end", end, "cap", maxSegmentsPerPass)
 		end = start + maxSegmentsPerPass - 1
 		truncated = true
@@ -408,7 +408,7 @@ func segmentNumbersFromTimeline(p *imdp.ParsedMPD, period *imdp.ParsedPeriod, tm
 		}
 		for range repeat + 1 {
 			if uint64(len(refs)) >= maxSegmentsPerPass {
-				slog.Warn("upstream SegmentTimeline truncated",
+				slog.Warn("origin SegmentTimeline truncated",
 					"entries", len(tmpl.Timeline), "cap", maxSegmentsPerPass)
 				return refs, true
 			}

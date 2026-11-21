@@ -61,7 +61,7 @@ type ingestPipeline struct {
 // instead of a config plus a scattering of overrides.
 func channelGatewayConfig(gwCfg gocfg.Config, cfg Config) gocfg.Config {
 	chGwCfg := gwCfg
-	chGwCfg.Upstream.MPDURL = cfg.MPDURL
+	chGwCfg.Origin.SourceURL = cfg.SourceURL
 	chGwCfg.Store.KeepAllSegments = cfg.KeepsAllSegments()
 	return chGwCfg
 }
@@ -126,7 +126,7 @@ func newIngestPipeline(gwCfg gocfg.Config, id string, cfg Config) *ingestPipelin
 	broker := queue.NewBroker(4096)
 	// Every request for the channel's video carries its headers and the
 	// gateway auth header, whatever host it goes to (ADR-0009).
-	origin := fetch.NewOrigin(headers, chGwCfg.Upstream.AuthHeader, chGwCfg.Upstream.AuthValue)
+	origin := fetch.NewOrigin(headers, chGwCfg.Origin.AuthHeader, chGwCfg.Origin.AuthValue)
 	fetcher := fetch.NewFetcher(nil, origin, chGwCfg.Worker.MaxSegmentBytes, chGwCfg.Worker.SegmentTimeout)
 	pool := fetch.NewPool(fetcher, broker, chGwCfg.Worker.FetchWorkers)
 	processor := pipeline.NewProcessor(chGwCfg, id, ci, broker)
@@ -173,7 +173,7 @@ func (p *ingestPipeline) attachSource(id string, cfg Config, chGwCfg gocfg.Confi
 		return
 	}
 
-	hw := hlsingest.NewWatcher(chGwCfg, id, cfg.MPDURL, p.origin, cfg.DecryptOnIngest(),
+	hw := hlsingest.NewWatcher(chGwCfg, id, cfg.SourceURL, p.origin, cfg.DecryptOnIngest(),
 		hlsingest.SourceStatePath(chGwCfg.Store.DataDir, id), p.index, p.broker)
 	hw.SetProgress(p.progress)
 	p.hls = hw
@@ -380,7 +380,7 @@ func (m *Manager) awaitStaticOrigin(ctx context.Context, rt *Runtime) {
 			}
 			if _, ok := rt.modes.PromoteStatic(); ok {
 				rt.setStaticIngestStart(time.Now())
-				slog.Info("upstream is a finished asset, ingesting", "channel", rt.ID)
+				slog.Info("origin is a finished asset, ingesting", "channel", rt.ID)
 			}
 			return
 		}
@@ -419,7 +419,7 @@ func (m *Manager) superviseSource(ctx context.Context, rt *Runtime, cfg Config) 
 			// does come back is picked up (and lifts the suppression) instead
 			// of the restore being undone within seconds.
 			if !rt.autoVODAllowed() {
-				slog.Info("source completed while auto-VOD is suppressed, waiting for upstream to resume",
+				slog.Info("source completed while auto-VOD is suppressed, waiting for origin to resume",
 					"channel", rt.ID, "backoff", backoff)
 				select {
 				case <-ctx.Done():

@@ -17,9 +17,9 @@ import (
 func TestDASHArtifactsSurviveRestartWithOriginOffline(t *testing.T) {
 	// A blocked artifact must not stop the channel completing as VOD. A
 	// required one is reported as a warning; the optional local export is
-	// isolated and reports nothing. Without upstream.mpd the VOD is served
+	// isolated and reports nothing. Without origin.mpd the VOD is served
 	// until the gateway restarts, and comes back VOD failed (ADR-0012).
-	for _, name := range []string{"all_outputs", "local.mpd", "upstream.mpd", "manifest.mpd"} {
+	for _, name := range []string{"all_outputs", "local.mpd", "origin.mpd", "manifest.mpd"} {
 		blocked := name
 		if name == "all_outputs" {
 			blocked = ""
@@ -37,7 +37,7 @@ func TestDASHArtifactsSurviveRestartWithOriginOffline(t *testing.T) {
 			t.Cleanup(h1.mgr.StopAll)
 			done := make(chan struct{})
 			h1.mgr.SetOnVODReady(func(*ch.Runtime) { close(done) })
-			if err := h1.store.Put(id, ch.Config{MPDURL: origin.URL + "/manifest.mpd", Enabled: true}); err != nil {
+			if err := h1.store.Put(id, ch.Config{SourceURL: origin.URL + "/manifest.mpd", Enabled: true}); err != nil {
 				t.Fatal(err)
 			}
 			h1.start(t)
@@ -51,12 +51,12 @@ func TestDASHArtifactsSurviveRestartWithOriginOffline(t *testing.T) {
 			if status.Mode != "vod" {
 				t.Fatalf("mode = %q, want vod", status.Mode)
 			}
-			wantWarning := blocked == "manifest.mpd" || blocked == "upstream.mpd"
+			wantWarning := blocked == "manifest.mpd" || blocked == "origin.mpd"
 			if got := len(status.VODWarnings) > 0; got != wantWarning {
 				t.Fatalf("vod_warnings = %q, want warning: %v", status.VODWarnings, wantWarning)
 			}
 			h1.stop(id)
-			for _, file := range []string{"manifest.mpd", "local.mpd", "upstream.mpd"} {
+			for _, file := range []string{"manifest.mpd", "local.mpd", "origin.mpd"} {
 				if file == blocked {
 					continue
 				}
@@ -69,7 +69,7 @@ func TestDASHArtifactsSurviveRestartWithOriginOffline(t *testing.T) {
 			h2 := boot(t, dataDir)
 			t.Cleanup(h2.mgr.StopAll)
 			h2.start(t)
-			if blocked == "upstream.mpd" {
+			if blocked == "origin.mpd" {
 				if mode := h2.mgr.Get(id).Mode(); mode != ch.ModeVODFailed {
 					t.Fatalf("mode after a restart without the origin MPD = %v, want VOD failed", mode)
 				}
@@ -113,7 +113,7 @@ func TestHLSArtifactFailureDoesNotPublishMaster(t *testing.T) {
 	t.Cleanup(h.mgr.StopAll)
 	done := make(chan struct{})
 	h.mgr.SetOnVODReady(func(*ch.Runtime) { close(done) })
-	if err := h.store.Put(id, ch.Config{SourceType: ch.SourceHLS, MPDURL: origin.URL + "/master.m3u8", Enabled: true}); err != nil {
+	if err := h.store.Put(id, ch.Config{SourceType: ch.SourceHLS, SourceURL: origin.URL + "/master.m3u8", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	h.start(t)
@@ -146,7 +146,7 @@ func TestRestoredDASHVODWithoutOriginMPDIsVODFailed(t *testing.T) {
 	t.Cleanup(h1.mgr.StopAll)
 	done := make(chan struct{})
 	h1.mgr.SetOnVODReady(func(*ch.Runtime) { close(done) })
-	if err := h1.store.Put(id, ch.Config{MPDURL: origin.URL + "/manifest.mpd", Enabled: true}); err != nil {
+	if err := h1.store.Put(id, ch.Config{SourceURL: origin.URL + "/manifest.mpd", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	h1.start(t)
@@ -158,7 +158,7 @@ func TestRestoredDASHVODWithoutOriginMPDIsVODFailed(t *testing.T) {
 	h1.stop(id)
 	origin.Close()
 
-	upstream := filepath.Join(dataDir, id, "upstream.mpd")
+	upstream := filepath.Join(dataDir, id, "origin.mpd")
 	saved, err := os.ReadFile(upstream)
 	if err != nil {
 		t.Fatal(err)
@@ -185,10 +185,10 @@ func TestRestoredDASHVODWithoutOriginMPDIsVODFailed(t *testing.T) {
 	}
 	failedForUpstream := func() bool {
 		s := status()
-		return s.Mode == "vod_failed" && len(s.VODWarnings) == 1 && strings.Contains(s.VODWarnings[0], "upstream.mpd")
+		return s.Mode == "vod_failed" && len(s.VODWarnings) == 1 && strings.Contains(s.VODWarnings[0], "origin.mpd")
 	}
 	if !failedForUpstream() {
-		t.Fatalf("after restart: mode %q, vod_warnings %q; want vod_failed naming upstream.mpd", status().Mode, status().VODWarnings)
+		t.Fatalf("after restart: mode %q, vod_warnings %q; want vod_failed naming origin.mpd", status().Mode, status().VODWarnings)
 	}
 	w := executeRequest(h2.srv.handleManifest, http.MethodGet,
 		"/v1/channels/"+id+"/manifest.mpd", map[string]string{"channelID": id})

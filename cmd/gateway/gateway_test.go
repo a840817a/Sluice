@@ -147,8 +147,8 @@ func TestNewGatewayPersistsVODArtifacts(t *testing.T) {
 	dataDir := t.TempDir()
 	writeChannelsJSON(t, dataDir, map[string]channel.Config{
 		"gwvod": {
-			MPDURL:  origin.URL + "/manifest.mpd",
-			Enabled: true,
+			SourceURL: origin.URL + "/manifest.mpd",
+			Enabled:   true,
 		},
 	})
 

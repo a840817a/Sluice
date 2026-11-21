@@ -11,7 +11,7 @@ func base() Config {
 		Title:               "t",
 		SourceType:          SourceDASH,
 		KeyMode:             KeyModePassthrough,
-		MPDURL:              "http://example.com/a.mpd",
+		SourceURL:           "http://example.com/a.mpd",
 		PlayReadyLicenseURL: "http://drm.example.com/pr",
 		WidevineLicenseURL:  "http://drm.example.com/wv",
 		EnablePlayReady:     BoolPtr(true),
@@ -46,7 +46,7 @@ func TestRestartRequired(t *testing.T) {
 		{"is vod", func(c *Config) { c.IsVOD = true }, []string{"is_vod"}, []string{"is_vod"}},
 
 		// Ingest-only: inert once the channel is serving from disk in VOD mode.
-		{"mpd url", func(c *Config) { c.MPDURL = "http://example.com/b.mpd" }, []string{"mpd_url"}, nil},
+		{"mpd url", func(c *Config) { c.SourceURL = "http://example.com/b.mpd" }, []string{"source_url"}, nil},
 		{"keep all", func(c *Config) { c.KeepAllSegments = BoolPtr(false) }, []string{"keep_all_segments"}, nil},
 	}
 
@@ -129,7 +129,7 @@ func TestRestartRequiredTreatsEmptyAsDefault(t *testing.T) {
 func TestVODBlockersAreSubsetOfLive(t *testing.T) {
 	mutations := []func(*Config){
 		func(c *Config) { c.SourceType = SourceHLS },
-		func(c *Config) { c.MPDURL = "http://other" },
+		func(c *Config) { c.SourceURL = "http://other" },
 		func(c *Config) { c.KeepAllSegments = BoolPtr(false) },
 		func(c *Config) { c.IsVOD = true },
 		func(c *Config) { c.Title = "x" },

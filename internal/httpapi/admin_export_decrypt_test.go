@@ -62,7 +62,7 @@ func TestExportDecryptsCiphertextWhoseKeyArrivedAfterVOD(t *testing.T) {
 	}
 	mgr := newTestManager(t, cfg)
 	if _, err := createChannel(mgr, context.Background(), "c", ch.Config{
-		MPDURL: o.srv.URL + "/manifest.mpd", KeyMode: ch.KeyModeDecrypt,
+		SourceURL: o.srv.URL + "/manifest.mpd", KeyMode: ch.KeyModeDecrypt,
 		ContentKeys: []string{cencVideoKey}, Enabled: true,
 	}); err != nil {
 		t.Fatal(err)
@@ -72,7 +72,7 @@ func TestExportDecryptsCiphertextWhoseKeyArrivedAfterVOD(t *testing.T) {
 	if err := mgr.Stop("c"); err != nil {
 		t.Fatal(err)
 	}
-	upstream := filepath.Join(store.ChannelDir(dataDir, "c"), "upstream.mpd")
+	upstream := filepath.Join(store.ChannelDir(dataDir, "c"), "origin.mpd")
 	raw, err := os.ReadFile(upstream)
 	if err != nil {
 		t.Fatal(err)

@@ -10,12 +10,12 @@ import (
 )
 
 type Config struct {
-	Server   ServerConfig   `yaml:"server"`
-	Admin    AdminConfig    `yaml:"admin"`
-	Upstream UpstreamConfig `yaml:"upstream"`
-	Worker   WorkerConfig   `yaml:"worker"`
-	Store    StoreConfig    `yaml:"store"`
-	Window   WindowConfig   `yaml:"window"`
+	Server ServerConfig `yaml:"server"`
+	Admin  AdminConfig  `yaml:"admin"`
+	Origin OriginConfig `yaml:"origin"`
+	Worker WorkerConfig `yaml:"worker"`
+	Store  StoreConfig  `yaml:"store"`
+	Window WindowConfig `yaml:"window"`
 }
 
 type AdminConfig struct {
@@ -40,14 +40,13 @@ type TLSConfig struct {
 	IP         string `yaml:"ip"`
 }
 
-type UpstreamConfig struct {
-	// MPDURL 是 per-channel only：channel manager 會用 channel config 覆寫它
+type OriginConfig struct {
+	// SourceURL 是 per-channel only：channel manager 會用 channel config 覆寫它
 	// （見 channel.Manager.Start），所以放在 config.yaml 沒有作用，標成
 	// yaml:"-" 以免誤導。
 	//
-	// MPDURL 是 origin 的 URL；HLS channel 放的是 playlist URL，欄位名沿用
-	// 歷史名稱以維持既有 channels.json 相容。
-	MPDURL string `yaml:"-"`
+	// SourceURL 是 origin 的 URL；HLS channel 放的是 playlist URL。
+	SourceURL string `yaml:"-"`
 	// origin 認證 header，例如 "Authorization: Bearer <token>"。每個取得影片
 	// 的請求都會帶（fetch.Origin，ADR-0009），license 請求不帶。
 	AuthHeader string `yaml:"auth_header"`
@@ -147,8 +146,8 @@ func (c *Config) applyDefaults() {
 	if c.Worker.SegmentTimeout <= 0 {
 		c.Worker.SegmentTimeout = 30 * time.Second
 	}
-	if c.Upstream.PollInterval <= 0 {
-		c.Upstream.PollInterval = 2 * time.Second
+	if c.Origin.PollInterval <= 0 {
+		c.Origin.PollInterval = 2 * time.Second
 	}
 	if c.Window.Depth <= 0 {
 		c.Window.Depth = 120 * time.Second

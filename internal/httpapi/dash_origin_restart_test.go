@@ -71,14 +71,14 @@ func TestDASHOriginRestartStartsANewPeriod(t *testing.T) {
 	t.Cleanup(origin.Close)
 
 	cfg := config.Config{
-		Server:   config.ServerConfig{BaseURL: "http://gw.test"},
-		Store:    config.StoreConfig{DataDir: t.TempDir()},
-		Upstream: config.UpstreamConfig{PollInterval: 100 * time.Millisecond},
-		Worker:   config.WorkerConfig{FetchWorkers: 2, MaxRetriesStatic: 2},
-		Window:   config.WindowConfig{Depth: time.Hour},
+		Server: config.ServerConfig{BaseURL: "http://gw.test"},
+		Store:  config.StoreConfig{DataDir: t.TempDir()},
+		Origin: config.OriginConfig{PollInterval: 100 * time.Millisecond},
+		Worker: config.WorkerConfig{FetchWorkers: 2, MaxRetriesStatic: 2},
+		Window: config.WindowConfig{Depth: time.Hour},
 	}
 	mgr := newTestManager(t, cfg)
-	if _, err := createChannel(mgr, context.Background(), "dr", ch.Config{MPDURL: origin.URL + "/manifest.mpd", Enabled: true}); err != nil {
+	if _, err := createChannel(mgr, context.Background(), "dr", ch.Config{SourceURL: origin.URL + "/manifest.mpd", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = mgr.Stop("dr") })

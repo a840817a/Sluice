@@ -280,7 +280,7 @@ func TestDecorateDASHTracksKeysOnFullTriple(t *testing.T) {
 
 func TestChannelStatusKeepsItsOriginalKeys(t *testing.T) {
 	raw, err := json.Marshal(ChannelStatus{
-		ID: "ch1", MPDURL: "http://x/live.mpd", Running: true, Mode: "live",
+		ID: "ch1", SourceURL: "http://x/live.mpd", Running: true, Mode: "live",
 		Periods: []PeriodStats{{PeriodID: "p0"}},
 	})
 	if err != nil {
@@ -290,7 +290,7 @@ func TestChannelStatusKeepsItsOriginalKeys(t *testing.T) {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	for _, k := range []string{"id", "mpd_url", "running", "mode", "periods"} {
+	for _, k := range []string{"id", "source_url", "running", "mode", "periods"} {
 		if _, ok := m[k]; !ok {
 			t.Errorf("key %q missing from ChannelStatus JSON", k)
 		}
@@ -303,15 +303,15 @@ func TestChannelStatusKeepsItsOriginalKeys(t *testing.T) {
 func TestChannelReturnsOnlyTheRequestedChannel(t *testing.T) {
 	m := newTestManager(t, configForTest(t))
 	for id, url := range map[string]string{"ch1": "http://x/1.mpd", "ch2": "http://x/2.mpd", "ch3": "http://x/3.mpd"} {
-		if err := m.store.Put(id, Config{MPDURL: url}); err != nil {
+		if err := m.store.Put(id, Config{SourceURL: url}); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	rt1 := &Runtime{ID: "ch1", Index: statusIndex(t), Progress: progress.New()}
-	rt1.setConfig(Config{MPDURL: "http://x/1.mpd"})
+	rt1.setConfig(Config{SourceURL: "http://x/1.mpd"})
 	rt2 := &Runtime{ID: "ch2", Index: index.NewChannelIndex(index.PublishAVBarrier), Progress: progress.New()}
-	rt2.setConfig(Config{MPDURL: "http://x/2.mpd"})
+	rt2.setConfig(Config{SourceURL: "http://x/2.mpd"})
 	m.runtimes["ch1"] = rt1
 	m.runtimes["ch2"] = rt2
 
@@ -319,14 +319,14 @@ func TestChannelReturnsOnlyTheRequestedChannel(t *testing.T) {
 	if !ok || !got.Status.Running {
 		t.Fatalf("Channel(ch1) = %+v, %v; want it running", got, ok)
 	}
-	if got.Status.ID != "ch1" || got.Status.MPDURL != "http://x/1.mpd" {
+	if got.Status.ID != "ch1" || got.Status.SourceURL != "http://x/1.mpd" {
 		t.Errorf("Channel(ch1) status = %+v", got.Status)
 	}
 	if len(got.Status.Tracks) != 3 {
 		t.Errorf("got %d tracks, want 3", len(got.Status.Tracks))
 	}
 
-	if got, ok := m.Channel("ch3"); !ok || got.Status.Running || got.Status.MPDURL != "http://x/3.mpd" {
+	if got, ok := m.Channel("ch3"); !ok || got.Status.Running || got.Status.SourceURL != "http://x/3.mpd" {
 		t.Errorf("Channel(ch3), configured but stopped = %+v, %v", got, ok)
 	}
 	if _, ok := m.Channel("nope"); ok {

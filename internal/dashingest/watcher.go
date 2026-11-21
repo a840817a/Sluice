@@ -114,7 +114,7 @@ func (w *Watcher) Run(ctx context.Context) error {
 	// Dynamic: poll at MinimumUpdatePeriod.
 	interval := p.MinimumUpdatePeriod
 	if interval <= 0 {
-		interval = w.cfg.Upstream.PollInterval
+		interval = w.cfg.Origin.PollInterval
 	}
 	if interval <= 0 {
 		interval = 5 * time.Second
@@ -130,7 +130,7 @@ func (w *Watcher) Run(ctx context.Context) error {
 			if err != nil {
 				slog.Warn("MPD poll failed",
 					"channel", w.channelID,
-					"url", w.cfg.Upstream.MPDURL,
+					"url", w.cfg.Origin.SourceURL,
 					"err", err,
 				)
 				// A failing origin is a live condition, not a historical event:
@@ -149,13 +149,13 @@ func (w *Watcher) Run(ctx context.Context) error {
 			// whole timeline, so any tail segments the last dynamic MPD had
 			// already rolled out of its window get enqueued before we stop.
 			if p.Type == imdp.PresentationStatic {
-				slog.Info("upstream stream ended", "channel", w.channelID)
+				slog.Info("origin stream ended", "channel", w.channelID)
 				return nil
 			}
 			// Adjust interval if the MPD changed it.
 			newInterval := p.MinimumUpdatePeriod
 			if newInterval <= 0 {
-				newInterval = w.cfg.Upstream.PollInterval
+				newInterval = w.cfg.Origin.PollInterval
 			}
 			if newInterval > 0 && newInterval != interval {
 				interval = newInterval
@@ -272,9 +272,9 @@ func (w *Watcher) SetParsedMPD(p *imdp.ParsedMPD, raw []byte) {
 }
 
 func (w *Watcher) fetchMPD(ctx context.Context) (*imdp.ParsedMPD, error) {
-	data, err := w.origin.Get(ctx, w.client, w.cfg.Upstream.MPDURL, fetch.MaxManifestBytes)
+	data, err := w.origin.Get(ctx, w.client, w.cfg.Origin.SourceURL, fetch.MaxManifestBytes)
 	if se := (*fetch.StatusError)(nil); errors.As(err, &se) {
-		return nil, fmt.Errorf("upstream MPD status %d", se.Code)
+		return nil, fmt.Errorf("origin MPD status %d", se.Code)
 	}
 	if err != nil {
 		return nil, err
@@ -354,7 +354,7 @@ func (w *Watcher) processMPD(ctx context.Context, p *imdp.ParsedMPD) {
 // segments as DiscoverTasks describes.
 func (w *Watcher) discoverTasks(ctx context.Context, p *imdp.ParsedMPD, lastKnown, presentMax map[string]uint64, knownSegs map[string]map[uint64]struct{}) ([]*queue.SegmentTask, bool) {
 	// Prefer MPD-level BaseURL over computed directory URL.
-	baseURL := mpdDirURL(w.cfg.Upstream.MPDURL)
+	baseURL := mpdDirURL(w.cfg.Origin.SourceURL)
 	if p.BaseURL != "" {
 		baseURL = resolveBaseURL(baseURL, p.BaseURL)
 	}

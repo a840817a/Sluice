@@ -41,7 +41,7 @@ func RestartRequired(old, next Config, mode ChannelMode) []string {
 	// keeps the stored value, so an edit can never change it.
 
 	// Frozen into the watcher at construction.
-	add(!vod && old.MPDURL != next.MPDURL, "mpd_url")
+	add(!vod && old.SourceURL != next.SourceURL, "source_url")
 
 	// Sizes the segment ring buffer, which is allocated once per representation
 	// and cannot be resized in place. A VOD channel's index is already

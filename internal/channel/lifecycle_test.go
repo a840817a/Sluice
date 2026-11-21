@@ -28,7 +28,7 @@ func configForTest(t *testing.T) gocfg.Config {
 // real origin, and the ingest goroutines are genuinely running.
 func deadChannel() Config {
 	return Config{
-		MPDURL:     "http://127.0.0.1:1/index.m3u8",
+		SourceURL:  "http://127.0.0.1:1/index.m3u8",
 		SourceType: SourceHLS,
 		Enabled:    true,
 	}
@@ -207,16 +207,16 @@ func TestUpdateConfigRestartsFrozenFields(t *testing.T) {
 	}
 
 	next := deadChannel()
-	next.MPDURL = "http://127.0.0.1:2/other.m3u8"
+	next.SourceURL = "http://127.0.0.1:2/other.m3u8"
 
 	result, err := m.UpdateConfig(context.Background(), "ch1", next)
 	if err != nil {
 		t.Fatalf("UpdateConfig: %v", err)
 	}
-	if !result.Restarted || len(result.RestartFields) != 1 || result.RestartFields[0] != "mpd_url" {
-		t.Fatalf("result = %+v, want restarted [mpd_url]", result)
+	if !result.Restarted || len(result.RestartFields) != 1 || result.RestartFields[0] != "source_url" {
+		t.Fatalf("result = %+v, want restarted [source_url]", result)
 	}
-	if got := m.Get("ch1"); got == rt || got.Config().MPDURL != next.MPDURL {
+	if got := m.Get("ch1"); got == rt || got.Config().SourceURL != next.SourceURL {
 		t.Error("frozen edit was not applied by a replacement runtime")
 	}
 }

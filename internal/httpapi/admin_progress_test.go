@@ -61,7 +61,7 @@ func startVODChannelWithAdmin(t *testing.T, originURL, channelID string) *AdminS
 	}
 	chCfg := ch.Config{
 		SourceType: ch.SourceHLS,
-		MPDURL:     originURL + "/master.m3u8",
+		SourceURL:  originURL + "/master.m3u8",
 		Enabled:    true,
 	}
 	mgr := newTestManager(t, cfg)
@@ -225,8 +225,8 @@ func TestAdminStatusOmitsProgressForStoppedChannel(t *testing.T) {
 		t.Fatalf("store init: %v", err)
 	}
 	if err := store.Put("stopped1", ch.Config{
-		MPDURL:  "http://origin.invalid/live.mpd",
-		Enabled: false,
+		SourceURL: "http://origin.invalid/live.mpd",
+		Enabled:   false,
 	}); err != nil {
 		t.Fatalf("store put: %v", err)
 	}

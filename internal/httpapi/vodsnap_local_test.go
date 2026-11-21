@@ -33,8 +33,8 @@ func TestVODTransitionWritesResolvableLocalManifest(t *testing.T) {
 	t.Cleanup(func() { _ = mgr.Stop("localsnap") })
 
 	if _, err := createChannel(mgr, context.Background(), "localsnap", ch.Config{
-		MPDURL:  origin.URL + "/manifest.mpd",
-		Enabled: true,
+		SourceURL: origin.URL + "/manifest.mpd",
+		Enabled:   true,
 	}); err != nil {
 		t.Fatalf("start: %v", err)
 	}
