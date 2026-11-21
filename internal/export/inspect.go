@@ -535,14 +535,12 @@ func (in *inspection) encryptionProblem(info *initInfo, r func(code, detail stri
 	if info.protErr != nil || len(info.prot) == 0 {
 		return r(CodeUnsupportedScheme, "its init segment carries protection this gateway does not understand")
 	}
-	if len(info.prot) > 1 {
-		// The same limit as the channel's own decryption (dashdecrypt).
-		return r(CodeUnsupportedScheme, fmt.Sprintf("its init segment has %d encrypted tracks; this gateway decrypts one per init", len(info.prot)))
+	v := cenc.JudgeInit(info.raw, in.v.Keys)
+	if v.Err != nil {
+		return r(CodeUnsupportedScheme, "its init segment: "+v.Err.Error())
 	}
-	for _, tp := range info.prot {
-		if tp.Scheme != "cenc" && tp.Scheme != "cbcs" {
-			return r(CodeUnsupportedScheme, fmt.Sprintf("protection scheme %q is not supported", tp.Scheme))
-		}
+	if v.Protection == nil {
+		return r(CodeUnsupportedScheme, "its init segment carries protection this gateway does not understand")
 	}
 	if in.v.IsHLS {
 		return r(CodeHLSCENC, "CENC-protected HLS is not exported")
@@ -550,18 +548,12 @@ func (in *inspection) encryptionProblem(info *initInfo, r func(code, detail stri
 	if !in.v.DecryptMode {
 		return r(CodePassthroughEncrypted, "the channel stores this content encrypted (key mode passthrough)")
 	}
-	var missing []string
-	for _, tp := range info.prot {
-		for _, kid := range tp.KIDs() {
-			if in.v.Keys == nil {
-				missing = append(missing, kid.String())
-			} else if _, ok := in.v.Keys(kid); !ok {
-				missing = append(missing, kid.String())
-			}
+	if len(v.Missing) > 0 {
+		kids := make([]string, len(v.Missing))
+		for i, kid := range v.Missing {
+			kids[i] = kid.String()
 		}
-	}
-	if len(missing) > 0 {
-		return r(CodeMissingKey, "the channel holds no content key for KID "+strings.Join(missing, ", "))
+		return r(CodeMissingKey, "the channel holds no content key for KID "+strings.Join(kids, ", "))
 	}
 	return nil
 }
