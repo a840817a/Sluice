@@ -37,7 +37,7 @@ admin:
   username: "admin"
   password: "changeme"
 
-upstream:
+origin:
   # 上游輪詢間隔（dynamic MPD / HLS live playlist；static 來源忽略）
   poll_interval: "2s"
   # 送往上游的認證 header（選填）：每個取得影片的請求都會帶，

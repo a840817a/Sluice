@@ -59,10 +59,10 @@ func startFlippingOrigin(t *testing.T, flip *atomic.Bool) *httptest.Server {
 func newEndOfStreamWatcher(t *testing.T, mpdURL string) *Watcher {
 	t.Helper()
 	cfg := config.Config{
-		Store:    config.StoreConfig{DataDir: t.TempDir()},
-		Upstream: config.UpstreamConfig{SourceURL: mpdURL, PollInterval: 100 * time.Millisecond},
-		Worker:   config.WorkerConfig{FetchWorkers: 1, MaxRetriesStatic: 1},
-		Window:   config.WindowConfig{Depth: time.Hour},
+		Store:  config.StoreConfig{DataDir: t.TempDir()},
+		Origin: config.OriginConfig{SourceURL: mpdURL, PollInterval: 100 * time.Millisecond},
+		Worker: config.WorkerConfig{FetchWorkers: 1, MaxRetriesStatic: 1},
+		Window: config.WindowConfig{Depth: time.Hour},
 	}
 	return NewWatcher(cfg, "eos", nil, index.NewChannelIndex(index.PublishAVBarrier), queue.NewBroker(0))
 }

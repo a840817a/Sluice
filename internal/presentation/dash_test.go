@@ -23,7 +23,7 @@ func testGenerator() *Generator {
 	cfg.Server.BaseURL = "http://gw.test"
 	cfg.Window.Depth = 120 * time.Second
 	cfg.Window.SafeEdgeBuffer = 6 * time.Second
-	cfg.Upstream.PollInterval = 2 * time.Second
+	cfg.Origin.PollInterval = 2 * time.Second
 	return NewGenerator(cfg)
 }
 

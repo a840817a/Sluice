@@ -61,7 +61,7 @@ type ingestPipeline struct {
 // instead of a config plus a scattering of overrides.
 func channelGatewayConfig(gwCfg gocfg.Config, cfg Config) gocfg.Config {
 	chGwCfg := gwCfg
-	chGwCfg.Upstream.SourceURL = cfg.SourceURL
+	chGwCfg.Origin.SourceURL = cfg.SourceURL
 	chGwCfg.Store.KeepAllSegments = cfg.KeepsAllSegments()
 	return chGwCfg
 }
@@ -126,7 +126,7 @@ func newIngestPipeline(gwCfg gocfg.Config, id string, cfg Config) *ingestPipelin
 	broker := queue.NewBroker(4096)
 	// Every request for the channel's video carries its headers and the
 	// gateway auth header, whatever host it goes to (ADR-0009).
-	origin := fetch.NewOrigin(headers, chGwCfg.Upstream.AuthHeader, chGwCfg.Upstream.AuthValue)
+	origin := fetch.NewOrigin(headers, chGwCfg.Origin.AuthHeader, chGwCfg.Origin.AuthValue)
 	fetcher := fetch.NewFetcher(nil, origin, chGwCfg.Worker.MaxSegmentBytes, chGwCfg.Worker.SegmentTimeout)
 	pool := fetch.NewPool(fetcher, broker, chGwCfg.Worker.FetchWorkers)
 	processor := pipeline.NewProcessor(chGwCfg, id, ci, broker)

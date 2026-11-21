@@ -59,10 +59,10 @@ func TestTasksAreEnqueuedInPresentationOrder(t *testing.T) {
 
 	broker := queue.NewBroker(brokerCap)
 	cfg := config.Config{
-		Store:    config.StoreConfig{DataDir: t.TempDir()},
-		Upstream: config.UpstreamConfig{SourceURL: origin.URL + "/manifest.mpd", PollInterval: 100 * time.Millisecond},
-		Worker:   config.WorkerConfig{FetchWorkers: 1, MaxRetriesStatic: 1},
-		Window:   config.WindowConfig{Depth: time.Hour},
+		Store:  config.StoreConfig{DataDir: t.TempDir()},
+		Origin: config.OriginConfig{SourceURL: origin.URL + "/manifest.mpd", PollInterval: 100 * time.Millisecond},
+		Worker: config.WorkerConfig{FetchWorkers: 1, MaxRetriesStatic: 1},
+		Window: config.WindowConfig{Depth: time.Hour},
 	}
 	w := NewWatcher(cfg, "order", nil, index.NewChannelIndex(index.PublishAVBarrier), broker)
 

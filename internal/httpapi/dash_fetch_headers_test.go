@@ -148,7 +148,7 @@ func TestDASHFetchHeadersReachManifestAndSegments(t *testing.T) {
 	}
 }
 
-// The gateway-wide Upstream.AuthHeader goes on every request for the
+// The gateway-wide Origin.AuthHeader goes on every request for the
 // channel's video — the MPD, inits and segments alike (ADR-0009) — and wins
 // over a same-named per-channel header.
 func TestGatewayAuthHeaderReachesEveryVideoRequest(t *testing.T) {
@@ -160,7 +160,7 @@ func TestGatewayAuthHeaderReachesEveryVideoRequest(t *testing.T) {
 		Store:  config.StoreConfig{DataDir: t.TempDir()},
 		Worker: config.WorkerConfig{FetchWorkers: 1, MaxRetriesStatic: 1},
 		Window: config.WindowConfig{Depth: time.Hour},
-		Upstream: config.UpstreamConfig{
+		Origin: config.OriginConfig{
 			AuthHeader: "Authorization",
 			AuthValue:  "Bearer gateway",
 		},

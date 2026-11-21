@@ -159,11 +159,11 @@ differ between hosts running the same image — tuning knobs stay in the file.
 | `SLUICE_SERVER_BASE_URL` | `server.base_url` |
 | `SLUICE_ADMIN_USERNAME` / `SLUICE_ADMIN_PASSWORD` | `admin.*` |
 | `SLUICE_STORE_DATA_DIR` | `store.data_dir` |
-| `SLUICE_UPSTREAM_AUTH_HEADER` / `SLUICE_UPSTREAM_AUTH_VALUE` | `upstream.*` |
+| `SLUICE_ORIGIN_AUTH_HEADER` / `SLUICE_ORIGIN_AUTH_VALUE` | `origin.*` |
 | `SLUICE_TLS_SELF_SIGNED` / `SLUICE_TLS_IP` | `server.tls.*` |
 | `SLUICE_TLS_CERT_FILE` / `SLUICE_TLS_KEY_FILE` | `server.tls.*` |
 
-`SLUICE_ADMIN_PASSWORD` and `SLUICE_UPSTREAM_AUTH_VALUE` also accept a `_FILE`
+`SLUICE_ADMIN_PASSWORD` and `SLUICE_ORIGIN_AUTH_VALUE` also accept a `_FILE`
 suffix naming a path to read the value from, so Docker and Kubernetes secrets —
 which arrive as mounted files — need no wrapper.
 
@@ -236,7 +236,7 @@ admin:
   username: "admin"                # Admin login (login page or HTTP Basic Auth)
   password: "changeme"
 
-upstream:
+origin:
   poll_interval: "2s"              # Manifest/playlist refresh interval
   auth_header: "Authorization"     # Optional; sent on every video request (ADR-0009)
   auth_value: "Bearer <token>"
