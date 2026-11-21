@@ -2,10 +2,12 @@ package cenc
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"slices"
 	"testing"
 
+	"github.com/a840817a/sluice/internal/cenc/cenctest"
 	"github.com/a840817a/sluice/internal/validate"
 )
 
@@ -218,5 +220,20 @@ func TestDecryptSegmentErrors(t *testing.T) {
 			}
 			assertNoKey(t, err.Error(), key)
 		})
+	}
+}
+
+// A trun with no per-sample fields and no default size describes count
+// empty samples in a handful of bytes. A count larger than the segment
+// itself cannot be real and must not be allocated.
+func TestDecryptSegmentRefusesAnUnboundedTrun(t *testing.T) {
+	be32 := func(v uint32) []byte { return binary.BigEndian.AppendUint32(nil, v) }
+	tfhd := cenctest.Box("tfhd", slices.Concat(be32(0x20000), be32(1)))
+	trun := cenctest.Box("trun", slices.Concat(be32(0x1), be32(4096), be32(0)))
+	seg := slices.Concat(cenctest.Box("moof", cenctest.Box("traf", slices.Concat(tfhd, trun))), cenctest.Box("mdat", nil))
+
+	err := DecryptSegment(seg, TrackProtection{TrackID: 1}, onlyKey([16]byte{}))
+	if !errors.Is(err, ErrMalformed) {
+		t.Fatalf("err = %v, want %v", err, ErrMalformed)
 	}
 }

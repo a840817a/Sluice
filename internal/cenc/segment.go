@@ -334,7 +334,7 @@ func readTrun(data []byte, b box, base, pos int, defaultSize uint32, out *[]samp
 			per += 4
 		}
 	}
-	if uint64(count)*uint64(per) > uint64(r.End-r.Off) {
+	if uint64(count) > uint64(len(data)) || uint64(count)*uint64(per) > uint64(r.End-r.Off) {
 		return 0, malformed("trun sample count %d runs past the box", count)
 	}
 	for range count {
