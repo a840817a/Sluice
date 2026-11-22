@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
@@ -15,10 +14,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	ch "github.com/a840817a/sluice/internal/channel"
-	"github.com/a840817a/sluice/internal/config"
 	"github.com/a840817a/sluice/internal/export"
 	"github.com/a840817a/sluice/internal/hlskey"
 	"github.com/a840817a/sluice/internal/mp4mux/mp4muxtest"
@@ -88,58 +85,46 @@ func segList(prefix string, n int) []string {
 	return out
 }
 
-// tsHarness starts HLS channel "c" on origin and waits for VOD.
-func tsHarness(t *testing.T, o *tsOrigin, keyMode string) *exportHarness {
+// newTSFixture starts HLS channel "c" on origin and waits for VOD.
+func newTSFixture(t *testing.T, o *tsOrigin, keyMode string) *fixture {
 	t.Helper()
-	dataDir := t.TempDir()
-	cfg := config.Config{
-		Server: config.ServerConfig{BaseURL: "http://gw.test"},
-		Store:  config.StoreConfig{DataDir: dataDir},
-		Admin:  config.AdminConfig{Username: testAdminUser, Password: testAdminPass},
-		Worker: config.WorkerConfig{FetchWorkers: 4, MaxRetriesStatic: 2},
-		Window: config.WindowConfig{Depth: time.Hour},
-	}
-	mgr := newTestManager(t, cfg)
-	if _, err := createChannel(mgr, context.Background(), "c", ch.Config{
+	f := newFixture(t)
+	f.createChannel("c", ch.Config{
 		SourceType: ch.SourceHLS, KeyMode: keyMode, SourceURL: o.srv.URL + "/master.m3u8", Enabled: true,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(mgr.StopAll)
-	waitVOD(t, mgr)
-	return &exportHarness{cfg: cfg, mgr: mgr, dataDir: dataDir,
-		router: NewRouter(cfg, NewServer(cfg, mgr), NewAdminServer(context.Background(), mgr), UI{})}
+	})
+	f.waitVODReady("c")
+	return f
 }
 
-func (h *exportHarness) preflight(t *testing.T, sel any) export.Preflight {
-	t.Helper()
-	w := h.do(t, http.MethodPost, "/admin/api/channels/c/exports/preflight", sel)
+func (f *fixture) preflight(sel any) export.Preflight {
+	f.t.Helper()
+	w := f.admin(http.MethodPost, "/admin/api/channels/c/exports/preflight", sel)
 	if w.Code != http.StatusOK {
-		t.Fatalf("preflight = %d %s", w.Code, w.Body.String())
+		f.t.Fatalf("preflight = %d %s", w.Code, w.Body.String())
 	}
-	return decode[export.Preflight](t, w)
+	return decode[export.Preflight](f.t, w)
 }
 
 // exportFile runs an export of sel and returns the downloaded file.
-func (h *exportHarness) exportFile(t *testing.T, sel export.Selection) ([]byte, *mp4muxtest.File) {
-	t.Helper()
-	w := h.do(t, http.MethodPost, "/admin/api/channels/c/exports", sel)
+func (f *fixture) exportFile(sel export.Selection) ([]byte, *mp4muxtest.File) {
+	f.t.Helper()
+	w := f.admin(http.MethodPost, "/admin/api/channels/c/exports", sel)
 	if w.Code != http.StatusAccepted {
-		t.Fatalf("create = %d %s", w.Code, w.Body.String())
+		f.t.Fatalf("create = %d %s", w.Code, w.Body.String())
 	}
-	done := h.wait(t, decode[export.Job](t, w).ID)
+	done := f.waitExport(decode[export.Job](f.t, w).ID)
 	if done.State != export.StateCompleted {
-		t.Fatalf("job = %+v %+v", done, done.Error)
+		f.t.Fatalf("job = %+v %+v", done, done.Error)
 	}
-	file := h.do(t, http.MethodGet, "/admin/api/exports/"+done.ID+"/file", nil)
+	file := f.admin(http.MethodGet, "/admin/api/exports/"+done.ID+"/file", nil)
 	if file.Code != http.StatusOK {
-		t.Fatalf("download = %d", file.Code)
+		f.t.Fatalf("download = %d", file.Code)
 	}
-	f, err := mp4muxtest.Read(file.Body.Bytes())
+	out, err := mp4muxtest.Read(file.Body.Bytes())
 	if err != nil {
-		t.Fatal(err)
+		f.t.Fatal(err)
 	}
-	return file.Body.Bytes(), f
+	return file.Body.Bytes(), out
 }
 
 func refTS(t *testing.T, dir string) *mp4muxtest.File {
@@ -220,9 +205,9 @@ const tsMasterMuxed = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100000,RESOLUTION=16
 // file holds the stream's access units.
 func TestExportMPEGTSChannelEndToEnd(t *testing.T) {
 	o := startTSOrigin(t, tsMasterMuxed, map[string][]string{"media.m3u8": segList("seg-", 4)}, "h264_aac", "")
-	h := tsHarness(t, o, ch.KeyModeDecrypt)
+	f := newTSFixture(t, o, ch.KeyModeDecrypt)
 
-	p := h.preflight(t, nil)
+	p := f.preflight(nil)
 	if !p.Eligible || len(p.Included) != 2 {
 		t.Fatalf("preflight = %+v", p)
 	}
@@ -235,8 +220,8 @@ func TestExportMPEGTSChannelEndToEnd(t *testing.T) {
 	if opt.Format != "ts" || opt.Kind != "video" || !opt.Muxed || opt.Codec != "avc1" || opt.AudioCodec != "mp4a" || opt.Width != 160 {
 		t.Fatalf("option = %+v", opt)
 	}
-	data, f := h.exportFile(t, p.Default)
-	assertSamplesOfRef(t, f, refTS(t, "h264_aac"))
+	data, out := f.exportFile(p.Default)
+	assertSamplesOfRef(t, out, refTS(t, "h264_aac"))
 	decodesClean(t, data)
 }
 
@@ -247,9 +232,9 @@ func TestExportMPEGTSDemuxedRenditionsEndToEnd(t *testing.T) {
 		`#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="English",LANGUAGE="en",DEFAULT=YES,URI="audio.m3u8"` + "\n" +
 		`#EXT-X-STREAM-INF:BANDWIDTH=100000,RESOLUTION=160x90,CODECS="avc1.4d400c,mp4a.40.2",AUDIO="aud"` + "\nvideo.m3u8\n"
 	o := startTSOrigin(t, master, map[string][]string{"video.m3u8": segList("video-", 4), "audio.m3u8": segList("audio-", 5)}, "demuxed", "")
-	h := tsHarness(t, o, ch.KeyModeDecrypt)
+	f := newTSFixture(t, o, ch.KeyModeDecrypt)
 
-	p := h.preflight(t, nil)
+	p := f.preflight(nil)
 	if !p.Eligible || len(p.Default.AudioReps) != 1 {
 		t.Fatalf("preflight = %+v", p)
 	}
@@ -260,8 +245,8 @@ func TestExportMPEGTSDemuxedRenditionsEndToEnd(t *testing.T) {
 	if kinds[p.Default.VideoRep] != "video" || kinds[p.Default.AudioReps[0]] != "audio" {
 		t.Fatalf("kinds = %v default = %+v", kinds, p.Default)
 	}
-	data, f := h.exportFile(t, p.Default)
-	assertSamplesOfRef(t, f, refTS(t, "h264_aac"))
+	data, out := f.exportFile(p.Default)
+	assertSamplesOfRef(t, out, refTS(t, "h264_aac"))
 	decodesClean(t, data)
 }
 
@@ -271,10 +256,10 @@ func TestExportMPEGTSDemuxedRenditionsEndToEnd(t *testing.T) {
 func TestExportMPEGTSAES128Passthrough(t *testing.T) {
 	key := `#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00112233445566778899aabbccddeeff`
 	o := startTSOrigin(t, tsMasterMuxed, map[string][]string{"media.m3u8": segList("seg-", 4)}, "aes128", key)
-	h := tsHarness(t, o, ch.KeyModePassthrough)
+	f := newTSFixture(t, o, ch.KeyModePassthrough)
 
 	var stored int
-	dir := store.ChannelDir(h.dataDir, "c")
+	dir := store.ChannelDir(f.DataDir, "c")
 	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 		if err == nil && strings.HasSuffix(path, ".ts") {
 			b, _ := os.ReadFile(path)
@@ -292,22 +277,22 @@ func TestExportMPEGTSAES128Passthrough(t *testing.T) {
 	// channel reports VOD before the transition writes its local playlists,
 	// and those writes would land between the two hashes.
 	snapshot := func() string {
-		keys, err := os.ReadFile(hlskey.KeyStorePath(h.dataDir, "c"))
+		keys, err := os.ReadFile(hlskey.KeyStorePath(f.DataDir, "c"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		return hashDir(t, store.PeriodsDir(h.dataDir, "c")) + fmt.Sprintf("%x", sha256.Sum256(keys))
+		return hashDir(t, store.PeriodsDir(f.DataDir, "c")) + fmt.Sprintf("%x", sha256.Sum256(keys))
 	}
 	before := snapshot()
 	// The key server goes away: the export must not need it.
 	o.srv.Close()
 
-	p := h.preflight(t, nil)
+	p := f.preflight(nil)
 	if !p.Eligible {
 		t.Fatalf("preflight = %+v", p.Reasons)
 	}
-	data, f := h.exportFile(t, p.Default)
-	assertSamplesOfRef(t, f, refTS(t, "aes128_clear"))
+	data, out := f.exportFile(p.Default)
+	assertSamplesOfRef(t, out, refTS(t, "aes128_clear"))
 	decodesClean(t, data)
 	if o.keyHits.Load() != hits {
 		t.Fatalf("the key server was asked %d times during the export", o.keyHits.Load()-hits)
@@ -321,12 +306,12 @@ func TestExportMPEGTSAES128Passthrough(t *testing.T) {
 func TestExportMPEGTSSampleAESIsRefused(t *testing.T) {
 	key := `#EXT-X-KEY:METHOD=SAMPLE-AES,URI="key.bin",IV=0xD0751EDFB003EA35C389ADD87958526F`
 	o := startTSOrigin(t, tsMasterMuxed, map[string][]string{"media.m3u8": segList("seg-", 2)}, "sample_aes", key)
-	h := tsHarness(t, o, ch.KeyModeDecrypt)
-	p := h.preflight(t, nil)
+	f := newTSFixture(t, o, ch.KeyModeDecrypt)
+	p := f.preflight(nil)
 	if p.Eligible {
 		t.Fatal("SAMPLE-AES must not be eligible")
 	}
-	w := h.do(t, http.MethodPost, "/admin/api/channels/c/exports", map[string]any{"video_rep": p.Options[0].RepID, "audio_reps": []string{}})
+	w := f.admin(http.MethodPost, "/admin/api/channels/c/exports", map[string]any{"video_rep": p.Options[0].RepID, "audio_reps": []string{}})
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "ts_sample_aes") {
 		t.Fatalf("create = %d %s", w.Code, w.Body.String())
 	}
@@ -335,8 +320,8 @@ func TestExportMPEGTSSampleAESIsRefused(t *testing.T) {
 // MPEG-2 video is refused with the codec named.
 func TestExportMPEGTSUnsupportedCodecIsRefused(t *testing.T) {
 	o := startTSOrigin(t, tsMasterMuxed, map[string][]string{"media.m3u8": segList("seg-", 4)}, "mpeg2", "")
-	h := tsHarness(t, o, ch.KeyModeDecrypt)
-	p := h.preflight(t, map[string]any{"video_rep": h.preflight(t, nil).Options[0].RepID, "audio_reps": []string{}})
+	f := newTSFixture(t, o, ch.KeyModeDecrypt)
+	p := f.preflight(map[string]any{"video_rep": f.preflight(nil).Options[0].RepID, "audio_reps": []string{}})
 	found := false
 	for _, r := range p.Reasons {
 		found = found || (r.Code == export.CodeUnsupportedCodec && strings.Contains(r.Detail, "mpeg2video"))
