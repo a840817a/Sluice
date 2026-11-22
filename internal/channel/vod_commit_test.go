@@ -22,7 +22,7 @@ func TestVODConfigFailureCompletesWithWarning(t *testing.T) {
 	m.store = st
 	rt := registerRuntime(t, m, "ch", ModeLive)
 	var calls atomic.Int32
-	m.SetOnVODReady(func(*Runtime) { calls.Add(1) })
+	m.SetOnVODReady(func(string) { calls.Add(1) })
 	// Force the configuration rename to fail after required artifacts are saved.
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)

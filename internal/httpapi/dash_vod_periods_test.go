@@ -125,7 +125,7 @@ func TestDASHVODKeepsPeriodsTheLastMPDDoesNotList(t *testing.T) {
 			h1.waitForSegments(t, id, 13)
 
 			done := make(chan struct{})
-			h1.mgr.SetOnVODReady(func(*ch.Runtime) { close(done) })
+			h1.mgr.SetOnVODReady(func(string) { close(done) })
 			if err := h1.mgr.TransitionToVOD(id); err != nil {
 				t.Fatal(err)
 			}

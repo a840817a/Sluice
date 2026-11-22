@@ -20,7 +20,9 @@ import (
 	"time"
 
 	"github.com/a840817a/sluice/internal/config"
+	"github.com/a840817a/sluice/internal/httpapi"
 	"github.com/a840817a/sluice/internal/store"
+	"github.com/a840817a/sluice/internal/web"
 )
 
 // sanEntries builds the Subject Alternative Name set for the self-signed
@@ -148,7 +150,7 @@ func main() {
 	// regardless of what password the eventual gateway would run with. It is
 	// what deploy/bootstrap.sh runs before installing a unit, so that a mount
 	// the gateway cannot use fails at install time rather than becoming a
-	// service that restarts forever. newGateway performs the same check, so a
+	// service that restarts forever. httpapi.NewGateway performs the same check, so a
 	// gateway started any other way still refuses.
 	if *checkStore {
 		if err := store.CheckWritable(cfg.Store.DataDir); err != nil {
@@ -172,9 +174,13 @@ func main() {
 	defer cancel()
 
 	// Everything the gateway is made of — store, manager, callbacks, restored
-	// channels, router — is composed in newGateway (gateway.go), which is where
+	// channels, router — is composed in httpapi.NewGateway, which is where
 	// the tests can reach it.
-	gw, err := newGateway(ctx, *cfg)
+	gw, err := httpapi.NewGateway(ctx, *cfg, httpapi.GatewayOptions{UI: httpapi.UI{
+		Admin:        web.AdminHandler(),
+		Player:       web.PlayerHandler(),
+		PlayerAssets: web.PlayerAssetsHandler(),
+	}})
 	if err != nil {
 		slog.Error("gateway init failed", "err", err)
 		os.Exit(1)
@@ -183,7 +189,7 @@ func main() {
 	// --- HTTP server ---
 	httpServer := &http.Server{
 		Addr:         cfg.Server.Addr,
-		Handler:      gw.handler,
+		Handler:      gw.Handler,
 		ReadTimeout:  15 * time.Second,
 		WriteTimeout: 30 * time.Second,
 		IdleTimeout:  60 * time.Second,
@@ -230,5 +236,5 @@ func main() {
 		slog.Error("http shutdown error", "err", err)
 	}
 
-	gw.manager.StopAll()
+	gw.Manager.StopAll()
 }
