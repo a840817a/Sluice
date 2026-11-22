@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"fmt"
 	"io/fs"
@@ -11,10 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	ch "github.com/a840817a/sluice/internal/channel"
-	"github.com/a840817a/sluice/internal/config"
 	"github.com/a840817a/sluice/internal/export"
 	"github.com/a840817a/sluice/internal/mp4mux/mp4muxtest"
 	"github.com/a840817a/sluice/internal/store"
@@ -52,27 +49,13 @@ func hashDir(t *testing.T, dir string) string {
 // the channel holds now, and the stored files stay as they were.
 func TestExportDecryptsCiphertextWhoseKeyArrivedAfterVOD(t *testing.T) {
 	o := startCENCOrigin(t, "cenc", nil)
-	dataDir := t.TempDir()
-	cfg := config.Config{
-		Server: config.ServerConfig{BaseURL: "http://gw.test"},
-		Store:  config.StoreConfig{DataDir: dataDir},
-		Admin:  config.AdminConfig{Username: testAdminUser, Password: testAdminPass},
-		Worker: config.WorkerConfig{FetchWorkers: 4, MaxRetriesStatic: 2},
-		Window: config.WindowConfig{Depth: time.Hour},
-	}
-	mgr := newTestManager(t, cfg)
-	if _, err := createChannel(mgr, context.Background(), "c", ch.Config{
-		SourceURL: o.srv.URL + "/manifest.mpd", KeyMode: ch.KeyModeDecrypt,
-		ContentKeys: []string{cencVideoKey}, Enabled: true,
-	}); err != nil {
+	f := newFixture(t)
+	f.createChannel("c", cencChannelConfig(o, cencVideoKey))
+	f.waitVODReady("c")
+	if err := f.mgr.Stop("c"); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(mgr.StopAll)
-	waitVOD(t, mgr)
-	if err := mgr.Stop("c"); err != nil {
-		t.Fatal(err)
-	}
-	upstream := filepath.Join(store.ChannelDir(dataDir, "c"), "origin.mpd")
+	upstream := filepath.Join(store.ChannelDir(f.DataDir, "c"), "origin.mpd")
 	raw, err := os.ReadFile(upstream)
 	if err != nil {
 		t.Fatal(err)
@@ -87,24 +70,20 @@ func TestExportDecryptsCiphertextWhoseKeyArrivedAfterVOD(t *testing.T) {
 	if err := os.WriteFile(upstream, []byte(unstored), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mgr.AddContentKeys(context.Background(), "c", []string{cencAudioKey}); err != nil {
-		t.Fatal(err)
+	addKeys(f, cencAudioKey)
+	if w := f.admin(http.MethodPost, "/admin/api/channels/c/restart", nil); w.Code != http.StatusOK {
+		t.Fatalf("POST restart: %d %s", w.Code, w.Body)
 	}
-	if err := mgr.Restart(context.Background(), "c"); err != nil {
-		t.Fatal(err)
-	}
-	waitVOD(t, mgr)
-	h := &exportHarness{cfg: cfg, mgr: mgr, dataDir: dataDir,
-		router: NewRouter(cfg, NewServer(cfg, mgr), NewAdminServer(context.Background(), mgr), UI{})}
+	f.waitMode("c", ch.ModeVOD.String())
 
-	audio := cencAudioLoc(dataDir)
+	audio := cencAudioLoc(f.DataDir)
 	stored, err := os.ReadFile(audio.SegmentPath(1, store.ExtFMP4))
 	if err != nil || !bytes.Equal(stored, o.fixture(t, "cenc", cencReps[1], "seg-1.m4s")) {
 		t.Fatalf("the audio must be stored as the origin's ciphertext: %v", err)
 	}
-	before := hashDir(t, store.PeriodsDir(dataDir, "c"))
+	before := hashDir(t, store.PeriodsDir(f.DataDir, "c"))
 
-	p := decode[export.Preflight](t, h.do(t, http.MethodPost, "/admin/api/channels/c/exports/preflight", nil))
+	p := decode[export.Preflight](t, f.admin(http.MethodPost, "/admin/api/channels/c/exports/preflight", nil))
 	if !p.Eligible {
 		t.Fatalf("preflight = %+v", p.Reasons)
 	}
@@ -117,15 +96,15 @@ func TestExportDecryptsCiphertextWhoseKeyArrivedAfterVOD(t *testing.T) {
 	if !sawEncrypted {
 		t.Fatalf("the audio option is not reported as encrypted: %+v", p.Options)
 	}
-	w := h.do(t, http.MethodPost, "/admin/api/channels/c/exports", p.Default)
+	w := f.admin(http.MethodPost, "/admin/api/channels/c/exports", p.Default)
 	if w.Code != http.StatusAccepted {
 		t.Fatalf("create = %d %s", w.Code, w.Body.String())
 	}
-	done := h.wait(t, decode[export.Job](t, w).ID)
+	done := f.waitExport(decode[export.Job](t, w).ID)
 	if done.State != export.StateCompleted {
 		t.Fatalf("job = %+v %+v", done, done.Error)
 	}
-	file := h.do(t, http.MethodGet, "/admin/api/exports/"+done.ID+"/file", nil)
+	file := f.admin(http.MethodGet, "/admin/api/exports/"+done.ID+"/file", nil)
 	out, err := mp4muxtest.Read(file.Body.Bytes())
 	if err != nil || len(out.Tracks) != 2 {
 		t.Fatalf("output: %v", err)
@@ -158,7 +137,7 @@ func TestExportDecryptsCiphertextWhoseKeyArrivedAfterVOD(t *testing.T) {
 			t.Errorf("moov holds %s", typ)
 		}
 	}
-	if after := hashDir(t, store.PeriodsDir(dataDir, "c")); after != before {
+	if after := hashDir(t, store.PeriodsDir(f.DataDir, "c")); after != before {
 		t.Error("the export changed the periods/ tree")
 	}
 }
