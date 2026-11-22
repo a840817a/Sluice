@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -57,9 +56,10 @@ func mustParseKey(t *testing.T, s string) cenc.Key {
 
 // servedClear reports whether the gateway serves video segment n with the
 // clear fixture's samples.
-func servedClear(t *testing.T, h http.Handler, o *cencOrigin, n int) bool {
+func servedClear(f *fixture, o *cencOrigin, n int) bool {
+	t := f.t
 	t.Helper()
-	code, seg := get(t, h, segmentURL(cencReps[0], n))
+	code, seg := f.get(segmentURL(cencReps[0], n))
 	if code != http.StatusOK {
 		return false
 	}
@@ -79,6 +79,21 @@ func missingKeyWarning(ws []dashdecrypt.Warning) (dashdecrypt.Warning, bool) {
 	return dashdecrypt.Warning{}, false
 }
 
+// decryptWarningsOf reads channel c's decrypt warnings from its status.
+func decryptWarningsOf(f *fixture) []dashdecrypt.Warning {
+	f.t.Helper()
+	return f.status("c").DecryptWarnings
+}
+
+// postAdmin posts to an admin route of channel c and fails the test unless
+// it answers want.
+func postAdmin(f *fixture, route string, want int) {
+	f.t.Helper()
+	if w := f.admin(http.MethodPost, "/admin/api/channels/c/"+route, nil); w.Code != want {
+		f.t.Fatalf("POST %s: %d %s, want %d", route, w.Code, w.Body, want)
+	}
+}
+
 // A live origin whose video segments 3 and 4 rotate to a KID no init names.
 // With that key held they are decrypted like the rest. Without it they are
 // withheld, the AdaptationSet stays clear and missing_key lists the KID;
@@ -86,78 +101,65 @@ func missingKeyWarning(ws []dashdecrypt.Warning) (dashdecrypt.Warning, bool) {
 // clears.
 func TestDASHDecryptKeyRotation(t *testing.T) {
 	rotKID := mustParseKey(t, cencRotationKey).KID.String()
-	start := func(t *testing.T, keys ...string) (*cencOrigin, http.Handler, func() []dashdecrypt.Warning, func(context.Context, []string) error) {
+	start := func(t *testing.T, keys ...string) (*cencOrigin, *fixture) {
 		o := startCENCOrigin(t, "cenc", liveCENC(false))
 		for _, n := range []int{3, 4} {
 			o.extra.Store(fmt.Sprintf("v/seg-%d.m4s", n), rotatedVideo(t, o, n))
 		}
-		mgr, h := newCENCChannel(t, o, t.TempDir(), keys...)
-		warnings := func() []dashdecrypt.Warning { return decryptWarnings(t, mgr) }
-		add := func(ctx context.Context, k []string) error {
-			_, err := mgr.AddContentKeys(ctx, "c", k)
-			return err
-		}
-		return o, h, warnings, add
+		f := newFixture(t)
+		f.createChannel("c", cencChannelConfig(o, keys...))
+		return o, f
 	}
 
 	t.Run("key held", func(t *testing.T) {
-		o, h, warnings, _ := start(t, cencVideoKey, cencAudioKey, cencRotationKey)
-		waitFor(t, "video segment 4 to be served", func() bool { return servedClear(t, h, o, 4) })
+		o, f := start(t, cencVideoKey, cencAudioKey, cencRotationKey)
+		waitFor(t, "video segment 4 to be served", func() bool { return servedClear(f, o, 4) })
 		for n := 1; n <= 4; n++ {
-			if !servedClear(t, h, o, n) {
+			if !servedClear(f, o, n) {
 				t.Errorf("video segment %d not served", n)
 			}
 		}
-		if ws := warnings(); len(ws) != 0 {
+		if ws := decryptWarningsOf(f); len(ws) != 0 {
 			t.Errorf("decrypt warnings = %+v, want none", ws)
 		}
 	})
 
 	t.Run("key added later", func(t *testing.T) {
-		o, h, warnings, add := start(t, cencVideoKey, cencAudioKey)
-		waitFor(t, "missing_key for the rotation KID", func() bool {
-			w, ok := missingKeyWarning(warnings())
+		o, f := start(t, cencVideoKey, cencAudioKey)
+		f.waitStatus("c", "missing_key for the rotation KID", func(st ch.ChannelStatus) bool {
+			w, ok := missingKeyWarning(st.DecryptWarnings)
 			return ok && slices.Contains(w.KIDs, rotKID)
 		})
-		waitFor(t, "video segment 2 to be served", func() bool { return servedClear(t, h, o, 2) })
-		w, _ := missingKeyWarning(warnings())
+		waitFor(t, "video segment 2 to be served", func() bool { return servedClear(f, o, 2) })
+		w, _ := missingKeyWarning(decryptWarningsOf(f))
 		if w.AdaptationSet != "0" || !slices.Equal(w.KIDs, []string{rotKID}) {
 			t.Errorf("missing_key = %+v, want the video AdaptationSet and only %s", w, rotKID)
 		}
 		// Give the later polls time to show nothing changes without the key.
-		time.Sleep(1500 * time.Millisecond)
-		for _, n := range []int{3, 4} {
-			if code, _ := get(t, h, segmentURL(cencReps[0], n)); code == http.StatusOK {
-				t.Errorf("video segment %d served without its key", n)
+		stays(t, "video segments 3 and 4 unserved without their key", 1500*time.Millisecond, func() bool {
+			for _, n := range []int{3, 4} {
+				if code, _ := f.get(segmentURL(cencReps[0], n)); code == http.StatusOK {
+					return false
+				}
 			}
-		}
-		if code, _ := get(t, h, "/v1/channels/c/manifest.mpd"); code != http.StatusOK {
+			return true
+		})
+		if code, _ := f.get("/v1/channels/c/manifest.mpd"); code != http.StatusOK {
 			t.Errorf("manifest: %d", code)
 		}
 
-		if err := add(context.Background(), []string{cencRotationKey}); err != nil {
-			t.Fatal(err)
-		}
+		addKeys(f, cencRotationKey)
 		waitFor(t, "video segments 3 and 4 to be served after the key was added", func() bool {
-			return servedClear(t, h, o, 3) && servedClear(t, h, o, 4)
+			return servedClear(f, o, 3) && servedClear(f, o, 4)
 		})
-		waitFor(t, "the missing_key warning to clear", func() bool {
-			_, ok := missingKeyWarning(warnings())
+		f.waitStatus("c", "the missing_key warning to clear", func(st ch.ChannelStatus) bool {
+			_, ok := missingKeyWarning(st.DecryptWarnings)
 			return !ok
 		})
-		if ws := warnings(); len(ws) != 0 {
+		if ws := decryptWarningsOf(f); len(ws) != 0 {
 			t.Errorf("decrypt warnings = %+v, want none", ws)
 		}
 	})
-}
-
-// postKey adds key to channel "c" through the admin API.
-func postKey(t *testing.T, mgr *ch.Manager, key string) {
-	t.Helper()
-	w := postKeys(NewAdminServer(context.Background(), mgr), "c", map[string][]string{"content_keys": {key}})
-	if w.Code != http.StatusOK {
-		t.Fatalf("POST keys: %d %s", w.Code, w.Body)
-	}
 }
 
 // rotatingStaticOrigin is a static origin whose video segments 3 and 4
@@ -171,17 +173,16 @@ func rotatingStaticOrigin(t *testing.T) (*cencOrigin, func()) {
 	return o, o.hold(t, "a/seg-5.m4s")
 }
 
-// waitWithheld waits until video segments 3 and 4 were fetched and the
-// rotation KID is reported missing.
-func waitWithheld(t *testing.T, o *cencOrigin, warnings func() []dashdecrypt.Warning) {
-	t.Helper()
-	rotKID := mustParseKey(t, cencRotationKey).KID.String()
-	waitFor(t, "video segments 3 and 4 to be withheld", func() bool {
-		w, ok := missingKeyWarning(warnings())
-		return ok && slices.Contains(w.KIDs, rotKID) && o.requests("v/seg-3.m4s") > 0 && o.requests("v/seg-4.m4s") > 0
+// waitWithheld waits until video segments 3 and 4 were fetched and failed to
+// decrypt, and the rotation KID is reported missing.
+func waitWithheld(f *fixture, o *cencOrigin) {
+	f.t.Helper()
+	rotKID := mustParseKey(f.t, cencRotationKey).KID.String()
+	f.waitStatus("c", "video segments 3 and 4 to be withheld", func(st ch.ChannelStatus) bool {
+		w, ok := missingKeyWarning(st.DecryptWarnings)
+		return ok && slices.Contains(w.KIDs, rotKID) && o.requests("v/seg-3.m4s") > 0 && o.requests("v/seg-4.m4s") > 0 &&
+			st.Progress != nil && st.Progress.SegmentsFailed >= 2
 	})
-	// Both fetched; give the processor a moment to have seen both.
-	time.Sleep(300 * time.Millisecond)
 }
 
 // A static origin's segments withheld for a rotation key are fetched again
@@ -191,48 +192,44 @@ func waitWithheld(t *testing.T, o *cencOrigin, warnings func() []dashdecrypt.War
 func TestDASHDecryptStaticKeyRotation(t *testing.T) {
 	t.Run("key added while ingesting", func(t *testing.T) {
 		o, release := rotatingStaticOrigin(t)
-		mgr, h := newCENCChannel(t, o, t.TempDir(), cencVideoKey, cencAudioKey)
-		warnings := func() []dashdecrypt.Warning { return decryptWarnings(t, mgr) }
-		waitWithheld(t, o, warnings)
+		f := newFixture(t)
+		f.createChannel("c", cencChannelConfig(o, cencVideoKey, cencAudioKey))
+		waitWithheld(f, o)
 
-		postKey(t, mgr, cencRotationKey)
+		addKeys(f, cencRotationKey)
 		waitFor(t, "video segments 3 and 4 to be fetched again", func() bool {
 			return o.requests("v/seg-3.m4s") > 1 && o.requests("v/seg-4.m4s") > 1
 		})
 		release()
-		waitVOD(t, mgr)
+		f.waitMode("c", ch.ModeVOD.String())
 		for n := 1; n <= 4; n++ {
-			if !servedClear(t, h, o, n) {
+			if !servedClear(f, o, n) {
 				t.Errorf("video segment %d not served", n)
 			}
 		}
-		if ws := warnings(); len(ws) != 0 {
+		if ws := decryptWarningsOf(f); len(ws) != 0 {
 			t.Errorf("decrypt warnings = %+v, want none", ws)
 		}
 	})
 
 	t.Run("key added while stopped", func(t *testing.T) {
 		o, release := rotatingStaticOrigin(t)
-		mgr, h := newCENCChannel(t, o, t.TempDir(), cencVideoKey, cencAudioKey)
-		warnings := func() []dashdecrypt.Warning { return decryptWarnings(t, mgr) }
-		waitWithheld(t, o, warnings)
-		if err := mgr.Stop("c"); err != nil {
+		f := newFixture(t)
+		f.createChannel("c", cencChannelConfig(o, cencVideoKey, cencAudioKey))
+		waitWithheld(f, o)
+		if err := f.mgr.Stop("c"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := mgr.AddContentKeys(context.Background(), "c", []string{cencRotationKey}); err != nil {
-			t.Fatal(err)
-		}
+		addKeys(f, cencRotationKey)
 		release()
-		if err := mgr.Restart(context.Background(), "c"); err != nil {
-			t.Fatal(err)
-		}
-		waitVOD(t, mgr)
+		postAdmin(f, "restart", http.StatusOK)
+		f.waitMode("c", ch.ModeVOD.String())
 		for n := 1; n <= 4; n++ {
-			if !servedClear(t, h, o, n) {
+			if !servedClear(f, o, n) {
 				t.Errorf("video segment %d not served", n)
 			}
 		}
-		if ws := warnings(); len(ws) != 0 {
+		if ws := decryptWarningsOf(f); len(ws) != 0 {
 			t.Errorf("decrypt warnings = %+v, want none", ws)
 		}
 	})
@@ -244,33 +241,32 @@ func TestDASHDecryptStaticKeyRotation(t *testing.T) {
 func TestDASHDecryptStaticKeyRotationAfterVOD(t *testing.T) {
 	o, release := rotatingStaticOrigin(t)
 	release()
-	mgr, h := newCENCChannel(t, o, t.TempDir(), cencVideoKey, cencAudioKey)
-	waitVOD(t, mgr)
-	if _, ok := missingKeyWarning(decryptWarnings(t, mgr)); !ok {
-		t.Fatalf("warnings = %+v, want missing_key", decryptWarnings(t, mgr))
+	f := newFixture(t)
+	f.createChannel("c", cencChannelConfig(o, cencVideoKey, cencAudioKey))
+	f.waitMode("c", ch.ModeVOD.String())
+	if _, ok := missingKeyWarning(decryptWarningsOf(f)); !ok {
+		t.Fatalf("warnings = %+v, want missing_key", decryptWarningsOf(f))
 	}
-	postKey(t, mgr, cencRotationKey)
-	time.Sleep(300 * time.Millisecond)
-	for _, n := range []int{3, 4} {
-		if code, _ := get(t, h, segmentURL(cencReps[0], n)); code == http.StatusOK {
-			t.Errorf("video segment %d served by a VOD that ingested nothing", n)
+	addKeys(f, cencRotationKey)
+	stays(t, "video segments 3 and 4 unserved by a VOD that ingested nothing", 300*time.Millisecond, func() bool {
+		for _, n := range []int{3, 4} {
+			if code, _ := f.get(segmentURL(cencReps[0], n)); code == http.StatusOK {
+				return false
+			}
 		}
-	}
+		return true
+	})
 
-	if err := mgr.RestoreToLive(context.Background(), "c"); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "video segments 3 and 4 to be served", func() bool { return servedClear(t, h, o, 3) && servedClear(t, h, o, 4) })
-	if err := mgr.TransitionToVOD("c"); err != nil {
-		t.Fatal(err)
-	}
-	waitVOD(t, mgr)
+	postAdmin(f, "restore-to-live", http.StatusOK)
+	waitFor(t, "video segments 3 and 4 to be served", func() bool { return servedClear(f, o, 3) && servedClear(f, o, 4) })
+	postAdmin(f, "transition-to-vod", http.StatusAccepted)
+	f.waitMode("c", ch.ModeVOD.String())
 	for n := 1; n <= 4; n++ {
-		if !servedClear(t, h, o, n) {
+		if !servedClear(f, o, n) {
 			t.Errorf("video segment %d not served by the new VOD", n)
 		}
 	}
-	if ws := decryptWarnings(t, mgr); len(ws) != 0 {
+	if ws := decryptWarningsOf(f); len(ws) != 0 {
 		t.Errorf("decrypt warnings = %+v, want none", ws)
 	}
 }
@@ -285,14 +281,13 @@ func TestDASHDecryptWithheldSurvivesRestart(t *testing.T) {
 	for _, n := range []int{3, 4} {
 		o.extra.Store(fmt.Sprintf("v/seg-%d.m4s", n), rotatedVideo(t, o, n))
 	}
-	dataDir := t.TempDir()
-	mgr, _ := newCENCChannel(t, o, dataDir, cencVideoKey, cencAudioKey)
-	warnings := func() []dashdecrypt.Warning { return decryptWarnings(t, mgr) }
-	waitWithheld(t, o, warnings)
-	if err := mgr.Stop("c"); err != nil {
+	f := newFixture(t)
+	f.createChannel("c", cencChannelConfig(o, cencVideoKey, cencAudioKey))
+	waitWithheld(f, o)
+	if err := f.mgr.Stop("c"); err != nil {
 		t.Fatal(err)
 	}
-	state, err := os.ReadFile(filepath.Join(store.RepLocation{DataDir: dataDir, ChannelID: "c", MediaType: "video", ASID: "0", RepID: "v"}.ASDir(),
+	state, err := os.ReadFile(filepath.Join(store.RepLocation{DataDir: f.DataDir, ChannelID: "c", MediaType: "video", ASID: "0", RepID: "v"}.ASDir(),
 		dashdecrypt.StateFileName))
 	if err != nil {
 		t.Fatal(err)
@@ -303,16 +298,15 @@ func TestDASHDecryptWithheldSurvivesRestart(t *testing.T) {
 
 	// The segments have left the origin's window.
 	o.setEdit(liveCENC(true))
-	if err := mgr.Restart(context.Background(), "c"); err != nil {
-		t.Fatal(err)
-	}
-	w, ok := missingKeyWarning(warnings())
+	postAdmin(f, "restart", http.StatusOK)
+	ws := decryptWarningsOf(f)
+	w, ok := missingKeyWarning(ws)
 	if !ok || w.AdaptationSet != "0" || !slices.Equal(w.KIDs, []string{rotKID}) {
-		t.Fatalf("after the restart: warnings %+v, want missing_key for %s", warnings(), rotKID)
+		t.Fatalf("after the restart: warnings %+v, want missing_key for %s", ws, rotKID)
 	}
 
-	postKey(t, mgr, cencRotationKey)
-	if w, ok := missingKeyWarning(warnings()); ok {
+	addKeys(f, cencRotationKey)
+	if w, ok := missingKeyWarning(decryptWarningsOf(f)); ok {
 		t.Errorf("missing_key = %+v after its key was added", w)
 	}
 }
@@ -327,49 +321,47 @@ func TestDASHDecryptConversionMissingRotationKey(t *testing.T) {
 	for _, n := range []int{3, 4} {
 		o.extra.Store(fmt.Sprintf("v/seg-%d.m4s", n), rotatedVideo(t, o, n))
 	}
-	mgr, h := newCENCChannel(t, o, t.TempDir(), cencAudioKey)
-	waitVOD(t, mgr)
+	f := newFixture(t)
+	f.createChannel("c", cencChannelConfig(o, cencAudioKey))
+	f.waitMode("c", ch.ModeVOD.String())
 	video := cencReps[0]
 
 	onlyRotationMissing := func() bool {
-		ws := decryptWarnings(t, mgr)
+		ws := decryptWarningsOf(f)
 		w, ok := missingKeyWarning(ws)
 		return ok && w.AdaptationSet == "0" && slices.Equal(w.KIDs, []string{rotKID}) &&
 			!slices.ContainsFunc(ws, func(w dashdecrypt.Warning) bool { return w.Kind == dashdecrypt.KindConversionFailed })
 	}
 	stillCiphertext := func() {
 		t.Helper()
-		if code, init := get(t, h, initURL(video)); code != http.StatusOK || !bytes.Equal(init, o.fixture(t, "cenc", video, "init.mp4")) {
+		if code, init := f.get(initURL(video)); code != http.StatusOK || !bytes.Equal(init, o.fixture(t, "cenc", video, "init.mp4")) {
 			t.Errorf("video init: %d, want 200 with the origin's bytes", code)
 		}
-		if code, seg := get(t, h, segmentURL(video, 1)); code != http.StatusOK || !bytes.Equal(seg, o.fixture(t, "cenc", video, "seg-1.m4s")) {
+		if code, seg := f.get(segmentURL(video, 1)); code != http.StatusOK || !bytes.Equal(seg, o.fixture(t, "cenc", video, "seg-1.m4s")) {
 			t.Errorf("video segment 1: %d, want 200 with the origin's ciphertext", code)
 		}
 	}
 
-	postKey(t, mgr, cencVideoKey)
+	addKeys(f, cencVideoKey)
 	waitFor(t, "missing_key for the rotation KID only", onlyRotationMissing)
 	stillCiphertext()
 
-	postKey(t, mgr, cencUnusedKey)
-	time.Sleep(500 * time.Millisecond)
-	if !onlyRotationMissing() {
-		t.Errorf("after an unrelated key: warnings %+v, want only missing_key for %s", decryptWarnings(t, mgr), rotKID)
-	}
+	addKeys(f, cencUnusedKey)
+	stays(t, "only missing_key for the rotation KID after an unrelated key", 500*time.Millisecond, onlyRotationMissing)
 	stillCiphertext()
 
-	postKey(t, mgr, cencRotationKey)
+	addKeys(f, cencRotationKey)
 	waitFor(t, "the video AdaptationSet to be converted", func() bool {
-		code, mpd := get(t, h, "/v1/channels/c/manifest.mpd")
+		code, mpd := f.get("/v1/channels/c/manifest.mpd")
 		return code == http.StatusOK && !bytes.Contains(mpd, []byte("ContentProtection"))
 	})
 	for n := 1; n <= 4; n++ {
-		code, seg := get(t, h, segmentURL(video, n)+"?c=1")
+		code, seg := f.get(segmentURL(video, n) + "?c=1")
 		if code != http.StatusOK || !bytes.Equal(mdatOf(t, seg), mdatOf(t, o.fixture(t, "clear", video, fmt.Sprintf("seg-%d.m4s", n)))) {
 			t.Errorf("converted video segment %d: %d, want 200 with the clear samples", n, code)
 		}
 	}
-	for _, w := range decryptWarnings(t, mgr) {
+	for _, w := range decryptWarningsOf(f) {
 		if w.Kind != dashdecrypt.KindKeyUnmatched {
 			t.Errorf("warning %+v left after the conversion", w)
 		}
