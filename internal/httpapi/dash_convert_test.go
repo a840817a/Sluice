@@ -13,7 +13,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	ch "github.com/a840817a/sluice/internal/channel"
 	"github.com/a840817a/sluice/internal/dashdecrypt"
@@ -27,19 +26,6 @@ import (
 // representation.
 func cencAudioLoc(dataDir string) store.RepLocation {
 	return store.RepLocation{DataDir: dataDir, ChannelID: "c", MediaType: "audio", ASID: "1", RepID: "a"}
-}
-
-// waitFor polls cond until it holds, and fails the test after 20 seconds.
-func waitFor(t *testing.T, what string, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	t.Fatalf("timed out waiting for %s", what)
 }
 
 // waitConverted waits for the audio AdaptationSet to be swapped in clear:

@@ -160,6 +160,16 @@ func mdatOf(t *testing.T, seg []byte) []byte {
 	return nil
 }
 
+// cencChannelConfig is an enabled DASH decrypt channel on origin o with keys.
+func cencChannelConfig(o *cencOrigin, keys ...string) ch.Config {
+	return ch.Config{
+		SourceURL:   o.srv.URL + "/manifest.mpd",
+		KeyMode:     ch.KeyModeDecrypt,
+		ContentKeys: keys,
+		Enabled:     true,
+	}
+}
+
 // newCENCChannel starts DASH decrypt channel "c" on origin with keys and
 // returns its manager and a router serving it.
 func newCENCChannel(t *testing.T, o *cencOrigin, dataDir string, keys ...string) (*ch.Manager, http.Handler) {

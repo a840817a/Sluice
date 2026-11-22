@@ -68,15 +68,6 @@ func (h *exportHarness) do(t *testing.T, method, path string, body any, hdr ...s
 	return w
 }
 
-func decode[T any](t *testing.T, w *httptest.ResponseRecorder) T {
-	t.Helper()
-	var v T
-	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
-		t.Fatalf("body is not JSON: %v (%s)", err, w.Body.String())
-	}
-	return v
-}
-
 func (h *exportHarness) wait(t *testing.T, id string) export.Job {
 	t.Helper()
 	var j export.Job
