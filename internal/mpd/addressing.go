@@ -356,7 +356,7 @@ func segmentNumbersFromDuration(p *ParsedMPD, period *ParsedPeriod, tmpl *Parsed
 
 	if p.Type == PresentationStatic {
 		// Static: all segments from start to last.
-		last := tmpl.lastSegmentNumber(period.Duration)
+		last := tmpl.lastSegmentNumber(p.periodDuration(period))
 		if last == 0 || last < start {
 			return nil, false
 		}
@@ -386,6 +386,31 @@ func segmentNumbersFromDuration(p *ParsedMPD, period *ParsedPeriod, tmpl *Parsed
 		refs = append(refs, segRef{segNo: n})
 	}
 	return refs, truncated
+}
+
+// periodDuration is how long period lasts: its @duration, or when it
+// declares none, the gap to the next Period's start, or for the last Period
+// what remains of mediaPresentationDuration (ISO/IEC 23009-1 5.3.2.1). It is
+// 0 when none of these is known.
+func (p *ParsedMPD) periodDuration(period *ParsedPeriod) time.Duration {
+	if period.Duration > 0 {
+		return period.Duration
+	}
+	for i, pp := range p.Periods {
+		if pp != period {
+			continue
+		}
+		if i+1 < len(p.Periods) {
+			if next := p.Periods[i+1].Start; next > period.Start {
+				return next - period.Start
+			}
+			return 0
+		}
+		if p.MediaPresentationDuration > period.Start {
+			return p.MediaPresentationDuration - period.Start
+		}
+	}
+	return 0
 }
 
 func segmentNumbersFromTimeline(p *ParsedMPD, period *ParsedPeriod, tmpl *ParsedSegmentTemplate, now time.Time) ([]segRef, bool) {

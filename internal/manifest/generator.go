@@ -208,6 +208,24 @@ func Generate(
 	return encoded, nil
 }
 
+// adaptationSetMimeType is the mimeType the served AdaptationSet carries.
+// An origin may give it only on its Representations (ffmpeg does), and
+// go-mpd cannot write it there, so the Representations' common mimeType is
+// lifted onto the AdaptationSet. Representations that disagree leave it as
+// the origin wrote it.
+func adaptationSetMimeType(as *imdp.ParsedAdaptationSet) string {
+	if as.MimeType != "" || len(as.Representations) == 0 {
+		return as.MimeType
+	}
+	mime := as.Representations[0].MimeType
+	for _, rep := range as.Representations[1:] {
+		if rep.MimeType != mime {
+			return as.MimeType
+		}
+	}
+	return mime
+}
+
 func buildAdaptationSet(
 	orig *imdp.ParsedMPD,
 	origAS *imdp.ParsedAdaptationSet,
@@ -216,7 +234,7 @@ func buildAdaptationSet(
 	cfg GeneratorConfig,
 ) (*gompeg.AdaptationSet, error) {
 	as := &gompeg.AdaptationSet{
-		MimeType: origAS.MimeType,
+		MimeType: adaptationSetMimeType(origAS),
 	}
 	if origAS.Lang != "" {
 		as.Lang = &origAS.Lang
