@@ -86,12 +86,12 @@ type Addressing struct {
 func (p *ParsedMPD) Addressing(mpdURL string, period *ParsedPeriod, as *ParsedAdaptationSet, rep *ParsedRepresentation) *Addressing {
 	a := &Addressing{p: p, period: period, rep: rep}
 	switch {
-	case rep.EffectiveTemplate(as) != nil:
-		a.scheme, a.tmpl = SchemeTemplate, rep.EffectiveTemplate(as)
-	case rep.EffectiveSegmentList(as) != nil:
-		a.scheme, a.list = SchemeList, rep.EffectiveSegmentList(as)
-	case rep.EffectiveSegmentBase(as) != nil:
-		a.scheme, a.base = SchemeBase, rep.EffectiveSegmentBase(as)
+	case rep.effectiveTemplate(as) != nil:
+		a.scheme, a.tmpl = SchemeTemplate, rep.effectiveTemplate(as)
+	case rep.effectiveSegmentList(as) != nil:
+		a.scheme, a.list = SchemeList, rep.effectiveSegmentList(as)
+	case rep.effectiveSegmentBase(as) != nil:
+		a.scheme, a.base = SchemeBase, rep.effectiveSegmentBase(as)
 	}
 
 	start, err := url.Parse(mpdURL)
@@ -195,7 +195,7 @@ func (a *Addressing) Init() (Location, bool) {
 		if a.tmpl.Init == "" {
 			return Location{}, false
 		}
-		return a.locate(a.tmpl.InitURL(a.rep.ID), ByteRange{}), true
+		return a.locate(a.tmpl.initURL(a.rep.ID), ByteRange{}), true
 	case SchemeList:
 		if a.list.InitURL == "" && a.list.InitRange == "" {
 			return Location{}, false
@@ -269,7 +269,7 @@ func (a *Addressing) Segments(now time.Time) ([]Segment, bool) {
 				Time:      r.segTime,
 				Duration:  d,
 				Timescale: uint32(a.tmpl.Timescale),
-				Media:     a.locate(a.tmpl.SegmentURL(r.segNo, r.segTime, a.rep.ID), ByteRange{}),
+				Media:     a.locate(a.tmpl.segmentURL(r.segNo, r.segTime, a.rep.ID), ByteRange{}),
 			})
 		}
 		return segs, truncated
@@ -356,14 +356,14 @@ func segmentNumbersFromDuration(p *ParsedMPD, period *ParsedPeriod, tmpl *Parsed
 
 	if p.Type == PresentationStatic {
 		// Static: all segments from start to last.
-		last := tmpl.LastSegmentNumber(period.Duration)
+		last := tmpl.lastSegmentNumber(period.Duration)
 		if last == 0 || last < start {
 			return nil, false
 		}
 		end = last
 	} else {
 		// Dynamic: compute live window from wall clock.
-		// Do NOT guard on SegmentDuration() here — it returns 0 when Timescale is
+		// Do NOT guard on segmentDuration() here — it returns 0 when Timescale is
 		// absent (MPD default = 1), which would wrongly skip all tasks.
 		// liveTimelineCount handles both d==0 and timescale==0 internally.
 		count := liveTimelineCount(p, period, tmpl.Duration, tmpl.Timescale, now)

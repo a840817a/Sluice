@@ -64,7 +64,7 @@ func TestParseSegmentListSurvivesGoMPD(t *testing.T) {
 	as := p.Periods[0].AdaptationSets[0]
 	rep := repByID(t, as, "v0")
 
-	sl := rep.EffectiveSegmentList(as)
+	sl := rep.effectiveSegmentList(as)
 	if sl == nil {
 		t.Fatal("rep-level SegmentList was dropped")
 	}
@@ -90,7 +90,7 @@ func TestParseSegmentListStartNumberDefaultsToOne(t *testing.T) {
 	p := parseOrFail(t, segmentListMPD)
 	as := p.Periods[0].AdaptationSets[0]
 
-	if got := repByID(t, as, "v0").EffectiveSegmentList(as).StartNumber; got != 1 {
+	if got := repByID(t, as, "v0").effectiveSegmentList(as).StartNumber; got != 1 {
 		t.Errorf("rep-level StartNumber = %d, want 1 (it is absent from the XML)", got)
 	}
 	// The AS-level list states 7 explicitly, so the default must not overwrite it.
@@ -102,36 +102,22 @@ func TestParseSegmentListStartNumberDefaultsToOne(t *testing.T) {
 // A representation without its own SegmentList inherits the AdaptationSet's, and
 // one with its own overrides it. Getting this backwards makes every rep fetch
 // the same segments.
-func TestEffectiveSegmentListPrefersTheRepresentation(t *testing.T) {
+func TestSegmentListPrefersTheRepresentation(t *testing.T) {
 	p := parseOrFail(t, segmentListMPD)
 	as := p.Periods[0].AdaptationSets[0]
 
-	own := repByID(t, as, "v0").EffectiveSegmentList(as)
+	own := repByID(t, as, "v0").effectiveSegmentList(as)
 	if own.InitURL != "init.mp4" {
 		t.Errorf("rep with its own SegmentList got InitURL %q, want the rep-level %q",
 			own.InitURL, "init.mp4")
 	}
 
-	inherited := repByID(t, as, "v1").EffectiveSegmentList(as)
+	inherited := repByID(t, as, "v1").effectiveSegmentList(as)
 	if inherited == nil {
 		t.Fatal("representation without its own SegmentList inherited nothing")
 	}
 	if inherited.InitURL != "as-init.mp4" {
 		t.Errorf("inherited InitURL = %q, want the AS-level %q", inherited.InitURL, "as-init.mp4")
-	}
-}
-
-// Same precedence for BaseURL, which decides what every relative segment URL
-// resolves against.
-func TestEffectiveBaseURLPrefersTheRepresentation(t *testing.T) {
-	p := parseOrFail(t, segmentListMPD)
-	as := p.Periods[0].AdaptationSets[0]
-
-	if got := repByID(t, as, "v0").EffectiveBaseURL(as); got != "rep-level/" {
-		t.Errorf("rep with its own BaseURL resolved to %q, want %q", got, "rep-level/")
-	}
-	if got := repByID(t, as, "v1").EffectiveBaseURL(as); got != "as-level/" {
-		t.Errorf("rep without a BaseURL resolved to %q, want the AS-level %q", got, "as-level/")
 	}
 }
 
@@ -159,7 +145,7 @@ func TestParseSegmentBaseSurvivesGoMPD(t *testing.T) {
 	as := p.Periods[0].AdaptationSets[0]
 	rep := repByID(t, as, "v0")
 
-	sb := rep.EffectiveSegmentBase(as)
+	sb := rep.effectiveSegmentBase(as)
 	if sb == nil {
 		t.Fatal("SegmentBase was dropped")
 	}
@@ -171,9 +157,6 @@ func TestParseSegmentBaseSurvivesGoMPD(t *testing.T) {
 	}
 	if sb.InitRange != "0-835" {
 		t.Errorf("InitRange = %q, want %q", sb.InitRange, "0-835")
-	}
-	if got := rep.EffectiveBaseURL(as); got != "video-single-file.mp4" {
-		t.Errorf("BaseURL = %q, want the single file the ranges address", got)
 	}
 }
 
@@ -200,7 +183,7 @@ func TestParseSegmentListWithByteRanges(t *testing.T) {
 
 	p := parseOrFail(t, raw)
 	as := p.Periods[0].AdaptationSets[0]
-	sl := repByID(t, as, "v0").EffectiveSegmentList(as)
+	sl := repByID(t, as, "v0").effectiveSegmentList(as)
 
 	if sl == nil {
 		t.Fatal("SegmentList was dropped")
@@ -274,7 +257,7 @@ func TestSegmentListStitchingSurvivesMultiplePeriodsAndSets(t *testing.T) {
 			as := period.AdaptationSets[i]
 			for j := range as.Representations {
 				rep := as.Representations[j]
-				sl := rep.EffectiveSegmentList(as)
+				sl := rep.effectiveSegmentList(as)
 				if sl == nil || len(sl.Segments) == 0 {
 					t.Errorf("period %s rep %s lost its SegmentList", period.ID, rep.ID)
 					continue

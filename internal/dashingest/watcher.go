@@ -556,10 +556,8 @@ func (w *Watcher) discoverSegmentBaseTasks(
 				}
 				idx, ok := a.Index()
 				if !ok {
-					if sb := rep.EffectiveSegmentBase(as); sb.IndexRange != "" {
-						slog.Warn("SegmentBase rep has no addressable index, skipping",
-							"channel", w.channelID, "rep", rep.ID, "range", sb.IndexRange)
-					}
+					slog.Warn("SegmentBase rep has no addressable index, skipping",
+						"channel", w.channelID, "rep", rep.ID)
 					continue
 				}
 

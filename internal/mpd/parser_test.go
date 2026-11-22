@@ -25,21 +25,21 @@ func TestParseManifest(t *testing.T) {
 		for _, as := range period.AdaptationSets {
 			fmt.Printf("    AdaptationSet %q type=%s mime=%s reps=%d\n", as.ID, as.MediaType, as.MimeType, len(as.Representations))
 			for _, rep := range as.Representations {
-				tmpl := rep.EffectiveTemplate(as)
+				tmpl := rep.effectiveTemplate(as)
 				if tmpl == nil {
 					t.Errorf("rep %q has no segment template", rep.ID)
 					continue
 				}
-				lastSeg := tmpl.LastSegmentNumber(period.Duration)
-				fmt.Printf("      Rep %q bw=%d segDur=%s last=%d\n", rep.ID, rep.Bandwidth, tmpl.SegmentDuration(), lastSeg)
-				fmt.Printf("        initURL: %s\n", tmpl.InitURL(rep.ID))
-				fmt.Printf("        seg1URL: %s\n", tmpl.SegmentURL(1, 0, rep.ID))
-				fmt.Printf("        seg%dURL: %s\n", lastSeg, tmpl.SegmentURL(lastSeg, 0, rep.ID))
+				lastSeg := tmpl.lastSegmentNumber(period.Duration)
+				fmt.Printf("      Rep %q bw=%d segDur=%s last=%d\n", rep.ID, rep.Bandwidth, tmpl.segmentDuration(), lastSeg)
+				fmt.Printf("        initURL: %s\n", tmpl.initURL(rep.ID))
+				fmt.Printf("        seg1URL: %s\n", tmpl.segmentURL(1, 0, rep.ID))
+				fmt.Printf("        seg%dURL: %s\n", lastSeg, tmpl.segmentURL(lastSeg, 0, rep.ID))
 
 				if lastSeg == 0 {
 					t.Errorf("rep %q: lastSeg=0", rep.ID)
 				}
-				if tmpl.InitURL(rep.ID) == "" {
+				if tmpl.initURL(rep.ID) == "" {
 					t.Errorf("rep %q: empty initURL", rep.ID)
 				}
 			}

@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// LastSegmentNumber feeds the static-MPD discovery loop's upper bound. Returning
+// lastSegmentNumber feeds the static-MPD discovery loop's upper bound. Returning
 // a wrapped-around number there produces an effectively infinite segment range,
 // so "no segments" must come back as 0 rather than underflowing.
 func TestLastSegmentNumberNoUnderflow(t *testing.T) {
@@ -58,9 +58,9 @@ func TestLastSegmentNumberNoUnderflow(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := tc.tmpl.LastSegmentNumber(tc.periodDur)
+			got := tc.tmpl.lastSegmentNumber(tc.periodDur)
 			if got != tc.want {
-				t.Errorf("LastSegmentNumber(%v) = %d, want %d %s",
+				t.Errorf("lastSegmentNumber(%v) = %d, want %d %s",
 					tc.periodDur, got, tc.want, tc.wantComment)
 			}
 		})
@@ -79,7 +79,7 @@ func TestTemplatePresentationTimeOffsetInheritance(t *testing.T) {
 				t.Fatal(err)
 			}
 			as := p.Periods[0].AdaptationSets[0]
-			if got := as.Representations[0].EffectiveTemplate(as).PresentationTimeOffset; got != tc.want {
+			if got := as.Representations[0].effectiveTemplate(as).PresentationTimeOffset; got != tc.want {
 				t.Fatalf("offset=%d, want %d", got, tc.want)
 			}
 		})
@@ -101,10 +101,10 @@ func TestListAndBasePresentationTimeOffsetInheritance(t *testing.T) {
 				rep := as.Representations[0]
 				var offset, scale uint64
 				if kind == "SegmentList" {
-					v := rep.EffectiveSegmentList(as)
+					v := rep.effectiveSegmentList(as)
 					offset, scale = v.PresentationTimeOffset, v.Timescale
 				} else {
-					v := rep.EffectiveSegmentBase(as)
+					v := rep.effectiveSegmentBase(as)
 					offset, scale = v.PresentationTimeOffset, uint64(v.Timescale)
 				}
 				if offset != tc.want || scale != 10 {
