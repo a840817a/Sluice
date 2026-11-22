@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	ch "github.com/a840817a/sluice/internal/channel"
 	"github.com/a840817a/sluice/internal/dashdecrypt"
 )
 
@@ -66,60 +67,59 @@ func hasMissingJoinKey(ws []dashdecrypt.Warning) bool {
 // and serves it decrypted; the warning goes.
 func TestDASHDecryptJoiningRepWaitsForItsKey(t *testing.T) {
 	o := startCENCOrigin(t, "cenc", liveCENC(false))
-	mgr, h := newCENCChannel(t, o, t.TempDir(), cencVideoKey, cencAudioKey)
+	f := newFixture(t)
+	f.createChannel("c", cencChannelConfig(o, cencVideoKey, cencAudioKey))
 	for _, rep := range cencReps {
-		waitFor(t, rep.id+" segment 1", func() bool {
-			code, _ := get(t, h, segmentURL(rep, 1))
-			return code == http.StatusOK
-		})
+		f.waitServed(segmentURL(rep, 1))
 	}
 
 	serveJoiningRep(t, o)
-	waitFor(t, "the missing_key warning for w's KID", func() bool { return hasMissingJoinKey(decryptWarnings(t, mgr)) })
-	code, mpd := get(t, h, "/v1/channels/c/manifest.mpd")
+	f.waitStatus("c", "the missing_key warning for w's KID", func(st ch.ChannelStatus) bool {
+		return hasMissingJoinKey(st.DecryptWarnings)
+	})
+	code, mpd := f.get("/v1/channels/c/manifest.mpd")
 	if code != http.StatusOK || bytes.Contains(mpd, []byte(`id="w"`)) || !bytes.Contains(mpd, []byte(`id="v"`)) {
 		t.Errorf("manifest with w refused: %d, want 200 listing v but not w:\n%s", code, mpd)
 	}
-	code, master := get(t, h, "/v1/channels/c/master.m3u8")
+	code, master := f.get("/v1/channels/c/master.m3u8")
 	if code != http.StatusOK || bytes.Contains(master, []byte("w.m3u8")) || !bytes.Contains(master, []byte("v.m3u8")) {
 		t.Errorf("master with w refused: %d, want 200 listing v but not w:\n%s", code, master)
 	}
 	for _, rep := range cencReps {
-		assertDecrypted(t, h, o, rep, rep.segments)
+		assertDecrypted(t, f.router, o, rep, rep.segments)
 	}
-	if code, _ := get(t, h, initURL(joinRep)); code != http.StatusNotFound {
+	if code, _ := f.get(initURL(joinRep)); code != http.StatusNotFound {
 		t.Errorf("refused w's init: %d, want 404", code)
 	}
 
 	// The key arrives only after w's init preparation has given up and its
 	// segments were dropped, so nothing in flight can pick it up.
-	waitFor(t, "w's segments to be dropped", func() bool {
-		info, _ := mgr.Channel("c")
-		p := info.Status.Progress
+	f.waitStatus("c", "w's segments to be dropped", func(st ch.ChannelStatus) bool {
+		p := st.Progress
 		return p != nil && p.LastSegmentError != nil && p.LastSegmentError.RepID == joinRep.id &&
 			strings.Contains(p.LastSegmentError.Message, "init unavailable")
 	})
-	if w := postKeys(NewAdminServer(t.Context(), mgr), "c", map[string][]string{"content_keys": {joinKey}}); w.Code != http.StatusOK {
+	if w := f.admin(http.MethodPost, "/admin/api/channels/c/keys", map[string][]string{"content_keys": {joinKey}}); w.Code != http.StatusOK {
 		t.Fatalf("POST keys: %d %s", w.Code, w.Body)
 	}
 	waitFor(t, "w's init and segments", func() bool {
-		if code, _ := get(t, h, initURL(joinRep)); code != http.StatusOK {
+		if code, _ := f.get(initURL(joinRep)); code != http.StatusOK {
 			return false
 		}
 		for i := 1; i <= joinRep.segments; i++ {
-			if code, _ := get(t, h, segmentURL(joinRep, i)); code != http.StatusOK {
+			if code, _ := f.get(segmentURL(joinRep, i)); code != http.StatusOK {
 				return false
 			}
 		}
 		return true
 	})
-	assertDecrypted(t, h, o, joinRep, joinRep.segments)
+	assertDecrypted(t, f.router, o, joinRep, joinRep.segments)
 	waitFor(t, "w in the manifest and the master playlist", func() bool {
-		_, mpd := get(t, h, "/v1/channels/c/manifest.mpd")
-		_, master := get(t, h, "/v1/channels/c/master.m3u8")
+		_, mpd := f.get("/v1/channels/c/manifest.mpd")
+		_, master := f.get("/v1/channels/c/master.m3u8")
 		return bytes.Contains(mpd, []byte(`id="w"`)) && bytes.Contains(master, []byte("w.m3u8"))
 	})
-	if ws := decryptWarnings(t, mgr); len(ws) != 0 {
+	if ws := f.status("c").DecryptWarnings; len(ws) != 0 {
 		t.Errorf("decrypt warnings once w is stored = %+v, want none", ws)
 	}
 }
