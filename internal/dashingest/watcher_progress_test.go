@@ -113,8 +113,10 @@ func TestProcessMPDPublishesNoTotalForDynamic(t *testing.T) {
 // truncates its enumeration, the total reaching the counters is marked as a floor
 // so the UI suppresses the percentage and ETA derived from it.
 func TestProcessMPDFlagsTruncatedTotal(t *testing.T) {
+	// segmentCap is the mpd package's per-representation cap.
+	const segmentCap = 100_000
 	// A static period long enough that a single representation blows past
-	// maxSegmentsPerPass, which is what forces the truncation.
+	// segmentCap, which is what forces the truncation.
 	p := &imdp.ParsedMPD{
 		Type: imdp.PresentationStatic,
 		Periods: []*imdp.ParsedPeriod{{
@@ -144,8 +146,8 @@ func TestProcessMPDFlagsTruncatedTotal(t *testing.T) {
 	if !snap.TotalCapped {
 		t.Error("TotalCapped = false after a truncated enumeration, want true")
 	}
-	if snap.ExpectedSegments != maxSegmentsPerPass {
-		t.Errorf("ExpectedSegments = %d, want the cap %d", snap.ExpectedSegments, maxSegmentsPerPass)
+	if snap.ExpectedSegments != segmentCap {
+		t.Errorf("ExpectedSegments = %d, want the cap %d", snap.ExpectedSegments, segmentCap)
 	}
 	// A floor total must never yield an ETA, however healthy the rate looks.
 	prog.AddStored(1000, 1000)

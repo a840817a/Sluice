@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/a840817a/sluice/internal/config"
 	"github.com/a840817a/sluice/internal/index"
@@ -68,7 +69,7 @@ func TestDiscoverTasksListEveryInitOfAMixedAdaptationSet(t *testing.T) {
 			w := NewWatcher(config.Config{Origin: config.OriginConfig{SourceURL: origin.URL + "/manifest.mpd"}},
 				"ch", nil, index.NewChannelIndex(index.PublishAVBarrier), queue.NewBroker(0))
 
-			tasks, _ := w.discoverTasks(context.Background(), p, nil, nil, nil)
+			tasks, _ := w.discoverTasks(context.Background(), p, time.Now(), nil, nil, nil)
 
 			byRep := map[string]int{}
 			for _, task := range tasks {

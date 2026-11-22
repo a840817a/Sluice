@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/a840817a/sluice/internal/config"
 	"github.com/a840817a/sluice/internal/index"
@@ -30,7 +31,6 @@ func tasksByRep(tasks []*queue.SegmentTask) map[string][]*queue.SegmentTask {
 // segment. A SegmentList or SegmentBase representation with no BaseURL of its
 // own must not take that step a second time.
 func TestRelativeAdaptationSetBaseURLAppliesOnce(t *testing.T) {
-	t.Skip("W3-1 step 3")
 	file, idxStart, idxEnd := segmentBaseFile(t, 1000, 2000, 1500)
 	origin := startRangeOrigin(t, file, &rangeOrigin{})
 
@@ -61,7 +61,7 @@ func TestRelativeAdaptationSetBaseURLAppliesOnce(t *testing.T) {
 	p := parseMPD(t, raw)
 	w := baseURLWatcher(origin.URL + "/live/manifest.mpd")
 
-	tasks, _ := w.discoverTasks(context.Background(), p, nil, nil, nil)
+	tasks, _ := w.discoverTasks(context.Background(), p, time.Now(), nil, nil, nil)
 	byRep := tasksByRep(tasks)
 
 	a0 := byRep["a0"]
@@ -90,7 +90,6 @@ func TestRelativeAdaptationSetBaseURLAppliesOnce(t *testing.T) {
 // each segment has one URL per distinct base. A base that two paths through
 // the chain reach is one alternative, not two.
 func TestAlternativeBaseURLsBecomeDistinctFallbacks(t *testing.T) {
-	t.Skip("W3-1 step 3")
 	const raw = `<?xml version="1.0" encoding="utf-8"?>
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static"
      mediaPresentationDuration="PT4S" minBufferTime="PT2S">
@@ -119,7 +118,7 @@ func TestAlternativeBaseURLsBecomeDistinctFallbacks(t *testing.T) {
 	p := parseMPD(t, raw)
 	w := baseURLWatcher("https://origin.test/live/manifest.mpd")
 
-	tasks, _ := w.discoverTasks(context.Background(), p, nil, nil, nil)
+	tasks, _ := w.discoverTasks(context.Background(), p, time.Now(), nil, nil, nil)
 	byRep := tasksByRep(tasks)
 
 	v0 := byRep["v0"]

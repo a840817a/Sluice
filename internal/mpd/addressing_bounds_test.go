@@ -1,10 +1,8 @@
-package dashingest
+package mpd
 
 import (
 	"testing"
 	"time"
-
-	imdp "github.com/a840817a/sluice/internal/mpd"
 )
 
 // Segment counts are derived entirely from origin manifest numbers. A manifest
@@ -18,17 +16,17 @@ import (
 // be wrong — and wrong in the reassuring direction.
 func TestSegmentNumbersAreBounded(t *testing.T) {
 	t.Run("absurd timeShiftBufferDepth on a live stream", func(t *testing.T) {
-		p := &imdp.ParsedMPD{
-			Type:                  imdp.PresentationDynamic,
+		p := &ParsedMPD{
+			Type:                  PresentationDynamic,
 			AvailabilityStartTime: time.Now().Add(-24 * time.Hour),
 			TimeShiftBufferDepth:  100_000 * time.Hour,
 		}
-		period := &imdp.ParsedPeriod{}
-		tmpl := &imdp.ParsedSegmentTemplate{
+		period := &ParsedPeriod{}
+		tmpl := &ParsedSegmentTemplate{
 			Timescale: 1, Duration: 1, StartNumber: 1, Media: "$Number$.m4s",
 		}
 
-		refs, truncated := segmentNumbers(p, period, tmpl)
+		refs, truncated := segmentNumbers(p, period, tmpl, time.Now())
 		if uint64(len(refs)) > maxSegmentsPerPass {
 			t.Errorf("got %d segments, want at most %d", len(refs), maxSegmentsPerPass)
 		}
@@ -44,13 +42,13 @@ func TestSegmentNumbersAreBounded(t *testing.T) {
 	})
 
 	t.Run("static period long enough to overflow memory", func(t *testing.T) {
-		p := &imdp.ParsedMPD{Type: imdp.PresentationStatic}
-		period := &imdp.ParsedPeriod{Duration: 1_000_000 * time.Hour}
-		tmpl := &imdp.ParsedSegmentTemplate{
+		p := &ParsedMPD{Type: PresentationStatic}
+		period := &ParsedPeriod{Duration: 1_000_000 * time.Hour}
+		tmpl := &ParsedSegmentTemplate{
 			Timescale: 90000, Duration: 90000, StartNumber: 1, Media: "$Number$.m4s",
 		}
 
-		refs, truncated := segmentNumbers(p, period, tmpl)
+		refs, truncated := segmentNumbers(p, period, tmpl, time.Now())
 		if uint64(len(refs)) > maxSegmentsPerPass {
 			t.Errorf("got %d segments, want at most %d", len(refs), maxSegmentsPerPass)
 		}
@@ -60,13 +58,13 @@ func TestSegmentNumbersAreBounded(t *testing.T) {
 	})
 
 	t.Run("startNumber 0 with a sub-tick period does not run away", func(t *testing.T) {
-		p := &imdp.ParsedMPD{Type: imdp.PresentationStatic}
-		period := &imdp.ParsedPeriod{Duration: time.Microsecond}
-		tmpl := &imdp.ParsedSegmentTemplate{
+		p := &ParsedMPD{Type: PresentationStatic}
+		period := &ParsedPeriod{Duration: time.Microsecond}
+		tmpl := &ParsedSegmentTemplate{
 			Timescale: 1000, Duration: 1, StartNumber: 0, Media: "$Number$.m4s",
 		}
 
-		refs, truncated := segmentNumbers(p, period, tmpl)
+		refs, truncated := segmentNumbers(p, period, tmpl, time.Now())
 		if len(refs) != 0 {
 			t.Errorf("got %d segments for an empty period, want 0", len(refs))
 		}
@@ -77,16 +75,16 @@ func TestSegmentNumbersAreBounded(t *testing.T) {
 	})
 
 	t.Run("SegmentTimeline with a huge repeat count", func(t *testing.T) {
-		p := &imdp.ParsedMPD{Type: imdp.PresentationStatic}
-		period := &imdp.ParsedPeriod{}
-		tmpl := &imdp.ParsedSegmentTemplate{
+		p := &ParsedMPD{Type: PresentationStatic}
+		period := &ParsedPeriod{}
+		tmpl := &ParsedSegmentTemplate{
 			Timescale: 90000, StartNumber: 1, Media: "$Time$.m4s",
-			Timeline: []imdp.SegmentTimelineEntry{
+			Timeline: []SegmentTimelineEntry{
 				{T: 0, D: 90000, R: 100_000_000_000},
 			},
 		}
 
-		refs, truncated := segmentNumbers(p, period, tmpl)
+		refs, truncated := segmentNumbers(p, period, tmpl, time.Now())
 		if uint64(len(refs)) > maxSegmentsPerPass {
 			t.Errorf("got %d segments, want at most %d", len(refs), maxSegmentsPerPass)
 		}
@@ -96,17 +94,17 @@ func TestSegmentNumbersAreBounded(t *testing.T) {
 	})
 
 	t.Run("repeat counts summed across entries stay capped", func(t *testing.T) {
-		p := &imdp.ParsedMPD{Type: imdp.PresentationStatic}
-		period := &imdp.ParsedPeriod{}
-		tl := make([]imdp.SegmentTimelineEntry, 50)
+		p := &ParsedMPD{Type: PresentationStatic}
+		period := &ParsedPeriod{}
+		tl := make([]SegmentTimelineEntry, 50)
 		for i := range tl {
-			tl[i] = imdp.SegmentTimelineEntry{D: 90000, R: 1_000_000}
+			tl[i] = SegmentTimelineEntry{D: 90000, R: 1_000_000}
 		}
-		tmpl := &imdp.ParsedSegmentTemplate{
+		tmpl := &ParsedSegmentTemplate{
 			Timescale: 90000, StartNumber: 1, Media: "$Time$.m4s", Timeline: tl,
 		}
 
-		refs, truncated := segmentNumbers(p, period, tmpl)
+		refs, truncated := segmentNumbers(p, period, tmpl, time.Now())
 		if uint64(len(refs)) > maxSegmentsPerPass {
 			t.Errorf("got %d segments, want at most %d", len(refs), maxSegmentsPerPass)
 		}
@@ -120,13 +118,13 @@ func TestSegmentNumbersAreBounded(t *testing.T) {
 // matters most for the progress UI: if an ordinary asset were flagged as
 // truncated, every channel would silently lose its percentage and its ETA.
 func TestSegmentNumbersNormalManifestUncapped(t *testing.T) {
-	p := &imdp.ParsedMPD{Type: imdp.PresentationStatic}
-	period := &imdp.ParsedPeriod{Duration: 40 * time.Second}
-	tmpl := &imdp.ParsedSegmentTemplate{
+	p := &ParsedMPD{Type: PresentationStatic}
+	period := &ParsedPeriod{Duration: 40 * time.Second}
+	tmpl := &ParsedSegmentTemplate{
 		Timescale: 90000, Duration: 4 * 90000, StartNumber: 1, Media: "$Number$.m4s",
 	}
 
-	refs, truncated := segmentNumbers(p, period, tmpl)
+	refs, truncated := segmentNumbers(p, period, tmpl, time.Now())
 	if len(refs) != 10 {
 		t.Fatalf("got %d segments, want 10", len(refs))
 	}
