@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"bytes"
-	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
@@ -20,7 +19,6 @@ import (
 	"unicode/utf16"
 
 	ch "github.com/a840817a/sluice/internal/channel"
-	"github.com/a840817a/sluice/internal/config"
 	"github.com/a840817a/sluice/internal/dashdecrypt"
 	"github.com/a840817a/sluice/internal/store"
 )
@@ -170,37 +168,6 @@ func cencChannelConfig(o *cencOrigin, keys ...string) ch.Config {
 	}
 }
 
-// newCENCChannel starts DASH decrypt channel "c" on origin with keys and
-// returns its manager and a router serving it.
-func newCENCChannel(t *testing.T, o *cencOrigin, dataDir string, keys ...string) (*ch.Manager, http.Handler) {
-	t.Helper()
-	cfg := config.Config{
-		Server: config.ServerConfig{BaseURL: "http://gw.test"},
-		Store:  config.StoreConfig{DataDir: dataDir},
-		Worker: config.WorkerConfig{FetchWorkers: 4, MaxRetriesStatic: 2},
-		Window: config.WindowConfig{Depth: time.Hour},
-	}
-	mgr := newTestManager(t, cfg)
-	if _, err := createChannel(mgr, context.Background(), "c", ch.Config{
-		SourceURL:   o.srv.URL + "/manifest.mpd",
-		KeyMode:     ch.KeyModeDecrypt,
-		ContentKeys: keys,
-		Enabled:     true,
-	}); err != nil {
-		t.Fatalf("create: %v", err)
-	}
-	t.Cleanup(mgr.StopAll)
-	return mgr, periodRouter(t, cfg, mgr)
-}
-
-func waitVOD(t *testing.T, mgr *ch.Manager) {
-	t.Helper()
-	waitFor(t, "the channel to reach VOD", func() bool {
-		rt := mgr.Get("c")
-		return rt != nil && rt.Mode() == ch.ModeVOD
-	})
-}
-
 func segmentURL(rep cencRep, n int) string {
 	return fmt.Sprintf("/v1/channels/c/segments/%s/%s/%d.m4s", cencPeriod, rep.id, n)
 }
@@ -236,15 +203,6 @@ func assertDecrypted(t *testing.T, h http.Handler, o *cencOrigin, rep cencRep, n
 			t.Errorf("%s segment %d: length changed by decryption", rep.id, i)
 		}
 	}
-}
-
-func decryptWarnings(t *testing.T, mgr *ch.Manager) []dashdecrypt.Warning {
-	t.Helper()
-	info, ok := mgr.Channel("c")
-	if !ok {
-		t.Fatal("channel c missing")
-	}
-	return info.Status.DecryptWarnings
 }
 
 // A DASH decrypt channel holding every key stores both AdaptationSets clear:

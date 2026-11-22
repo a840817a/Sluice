@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,71 +16,9 @@ import (
 	"time"
 
 	ch "github.com/a840817a/sluice/internal/channel"
-	"github.com/a840817a/sluice/internal/config"
 	"github.com/a840817a/sluice/internal/export"
 	"github.com/a840817a/sluice/internal/mp4mux/mp4muxtest"
 )
-
-// exportHarness is a clear DASH channel "c" that reached VOD from a test
-// origin serving testdata/cenc/clear, behind the real router.
-type exportHarness struct {
-	cfg     config.Config
-	mgr     *ch.Manager
-	router  http.Handler
-	dataDir string
-}
-
-func newExportHarness(t *testing.T) *exportHarness {
-	t.Helper()
-	o := startCENCOrigin(t, "clear", nil)
-	dataDir := t.TempDir()
-	cfg := config.Config{
-		Server: config.ServerConfig{BaseURL: "http://gw.test"},
-		Store:  config.StoreConfig{DataDir: dataDir},
-		Admin:  config.AdminConfig{Username: testAdminUser, Password: testAdminPass},
-		Worker: config.WorkerConfig{FetchWorkers: 4, MaxRetriesStatic: 2},
-		Window: config.WindowConfig{Depth: time.Hour},
-	}
-	mgr := newTestManager(t, cfg)
-	if _, err := createChannel(mgr, context.Background(), "c", ch.Config{SourceURL: o.srv.URL + "/manifest.mpd", Enabled: true}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(mgr.StopAll)
-	waitVOD(t, mgr)
-	return &exportHarness{cfg: cfg, mgr: mgr, dataDir: dataDir,
-		router: NewRouter(cfg, NewServer(cfg, mgr), NewAdminServer(context.Background(), mgr), UI{})}
-}
-
-func (h *exportHarness) do(t *testing.T, method, path string, body any, hdr ...string) *httptest.ResponseRecorder {
-	t.Helper()
-	var rd io.Reader
-	if body != nil {
-		b, _ := json.Marshal(body)
-		rd = bytes.NewReader(b)
-	}
-	req := httptest.NewRequest(method, path, rd)
-	req.SetBasicAuth(testAdminUser, testAdminPass)
-	for i := 0; i+1 < len(hdr); i += 2 {
-		req.Header.Set(hdr[i], hdr[i+1])
-	}
-	w := httptest.NewRecorder()
-	h.router.ServeHTTP(w, req)
-	return w
-}
-
-func (h *exportHarness) wait(t *testing.T, id string) export.Job {
-	t.Helper()
-	var j export.Job
-	waitFor(t, "the export to end", func() bool {
-		w := h.do(t, http.MethodGet, "/admin/api/exports/"+id, nil)
-		if w.Code != http.StatusOK {
-			t.Fatalf("GET export = %d %s", w.Code, w.Body.String())
-		}
-		j = decode[export.Job](t, w)
-		return !j.Active()
-	})
-	return j
-}
 
 // newExportFixture is a gateway running a clear DASH channel "c" that reached
 // VOD from a test origin serving testdata/cenc/clear.
