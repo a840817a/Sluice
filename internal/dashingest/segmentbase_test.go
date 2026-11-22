@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	mp4 "github.com/abema/go-mp4"
 
@@ -134,7 +135,7 @@ func TestDiscoverSegmentBaseTasksAddressesEachSubsegment(t *testing.T) {
 	p := parseMPD(t, segmentBaseMPDFor(origin.URL+"/video.mp4", idxStart, idxEnd))
 	w := segmentBaseWatcher(t)
 
-	tasks, _ := w.discoverSegmentBaseTasks(context.Background(), p, origin.URL, nil, nil, nil)
+	tasks, _ := w.discoverSegmentBaseTasks(context.Background(), p, origin.URL+"/manifest.mpd", time.Now(), nil, nil, nil)
 
 	if len(tasks) != 3 {
 		t.Fatalf("got %d tasks, want one per sidx reference (3)", len(tasks))
@@ -181,7 +182,7 @@ func TestDiscoverSegmentBaseTasksCarryTheInitRange(t *testing.T) {
 
 	p := parseMPD(t, segmentBaseMPDFor(origin.URL+"/video.mp4", idxStart, idxEnd))
 	tasks, _ := segmentBaseWatcher(t).discoverSegmentBaseTasks(
-		context.Background(), p, origin.URL, nil, nil, nil)
+		context.Background(), p, origin.URL+"/manifest.mpd", time.Now(), nil, nil, nil)
 
 	if len(tasks) == 0 {
 		t.Fatal("no tasks discovered")
@@ -236,13 +237,13 @@ func TestDiscoverSegmentBaseTasksSkipsUnreadableRepresentations(t *testing.T) {
 			file, idxStart, idxEnd := segmentBaseFile(t, 500)
 			origin := startRangeOrigin(t, file, &rangeOrigin{})
 
-			mpdBase := origin.URL
+			mpdBase := origin.URL + "/manifest.mpd"
 			if tc.emptyMPDBase {
 				mpdBase = ""
 			}
 			p := parseMPD(t, tc.mpd(origin.URL, idxStart, idxEnd))
 			tasks, _ := segmentBaseWatcher(t).discoverSegmentBaseTasks(
-				context.Background(), p, mpdBase, nil, nil, nil)
+				context.Background(), p, mpdBase, time.Now(), nil, nil, nil)
 
 			if len(tasks) != 0 {
 				t.Errorf("got %d tasks, want none: this representation is not addressable", len(tasks))
@@ -268,7 +269,7 @@ func TestDiscoverSegmentBaseTasksIgnoresOtherAddressingModes(t *testing.T) {
 
 	p := parseMPD(t, raw)
 	tasks, _ := segmentBaseWatcher(t).discoverSegmentBaseTasks(
-		context.Background(), p, "http://origin", nil, nil, nil)
+		context.Background(), p, "http://origin/manifest.mpd", time.Now(), nil, nil, nil)
 
 	if len(tasks) != 0 {
 		t.Errorf("got %d tasks from a SegmentTemplate representation, want none", len(tasks))

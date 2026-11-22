@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -214,7 +213,7 @@ func (w *Watcher) Rediscover(repKeys []string) {
 // rediscoverStatic pushes the segments of static MPD p for the
 // representations want names that are not on disk.
 func (w *Watcher) rediscoverStatic(ctx context.Context, p *imdp.ParsedMPD, want map[string]bool) {
-	tasks, _ := w.discoverTasks(ctx, p, nil, nil, nil)
+	tasks, _ := w.discoverTasks(ctx, p, time.Now(), nil, nil, nil)
 	for _, t := range tasks {
 		if !want[t.RepKey()] {
 			continue
@@ -290,10 +289,11 @@ func (w *Watcher) fetchMPD(ctx context.Context) (*imdp.ParsedMPD, error) {
 }
 
 func (w *Watcher) processMPD(ctx context.Context, p *imdp.ParsedMPD) {
+	now := time.Now()
 	presentMax, knownSegs := snapshotTrackedSegments(w.channelID, w.ci)
 
 	w.mu.Lock()
-	w.adoptPeriods(p, presentMax)
+	w.adoptPeriods(p, presentMax, now)
 	w.lastMPD = p
 	first := w.firstMPD
 	w.firstMPD = nil
@@ -309,7 +309,7 @@ func (w *Watcher) processMPD(ctx context.Context, p *imdp.ParsedMPD) {
 	}
 	w.savePeriodMPDs(toSave, raw)
 
-	tasks, truncated := w.discoverTasks(ctx, p, snapshot, presentMax, knownSegs)
+	tasks, truncated := w.discoverTasks(ctx, p, now, snapshot, presentMax, knownSegs)
 
 	// A static MPD names its whole asset in one pass, and static discovery does
 	// not filter out what is already on disk, so the task count here is the
@@ -350,20 +350,14 @@ func (w *Watcher) processMPD(ctx context.Context, p *imdp.ParsedMPD) {
 
 // discoverTasks returns the segment tasks p lists, of every addressing
 // scheme, in presentation order (lowest Priority first), and whether
-// DiscoverTasks truncated them. The arguments after p filter a dynamic MPD's
-// segments as DiscoverTasks describes.
-func (w *Watcher) discoverTasks(ctx context.Context, p *imdp.ParsedMPD, lastKnown, presentMax map[string]uint64, knownSegs map[string]map[uint64]struct{}) ([]*queue.SegmentTask, bool) {
-	// Prefer MPD-level BaseURL over computed directory URL.
-	baseURL := mpdDirURL(w.cfg.Origin.SourceURL)
-	if p.BaseURL != "" {
-		baseURL = resolveBaseURL(baseURL, p.BaseURL)
-	}
-
+// DiscoverTasks truncated them. now and the arguments after it filter a
+// dynamic MPD's segments as DiscoverTasks describes.
+func (w *Watcher) discoverTasks(ctx context.Context, p *imdp.ParsedMPD, now time.Time, lastKnown, presentMax map[string]uint64, knownSegs map[string]map[uint64]struct{}) ([]*queue.SegmentTask, bool) {
 	// Collect tasks from SegmentTemplate and SegmentList representations.
-	tasks, truncated, listed := DiscoverTasks(p, baseURL, w.channelID, lastKnown, presentMax, knownSegs)
+	tasks, truncated, listed := DiscoverTasks(p, w.cfg.Origin.SourceURL, w.channelID, now, lastKnown, presentMax, knownSegs)
 
 	// Collect tasks from SegmentBase representations (requires sidx fetch).
-	sbTasks, sbInits := w.discoverSegmentBaseTasks(ctx, p, baseURL, lastKnown, presentMax, knownSegs)
+	sbTasks, sbInits := w.discoverSegmentBaseTasks(ctx, p, w.cfg.Origin.SourceURL, now, lastKnown, presentMax, knownSegs)
 	tasks = append(tasks, sbTasks...)
 	shareASInits(p, tasks, listed, sbInits)
 
@@ -400,10 +394,11 @@ func (w *Watcher) discoverTasks(ctx context.Context, p *imdp.ParsedMPD, lastKnow
 // queued for it — a live edge never moves backwards — or when the MPD's
 // availabilityStartTime changed since the last MPD this watcher processed.
 // The second catches a restart that kept its numbering, but only while the
-// gateway runs: the previous value is not persisted.
+// gateway runs: the previous value is not persisted. now places a dynamic
+// MPD's live window.
 //
 // Caller holds w.mu.
-func (w *Watcher) adoptPeriods(p *imdp.ParsedMPD, presentMax map[string]uint64) {
+func (w *Watcher) adoptPeriods(p *imdp.ParsedMPD, presentMax map[string]uint64, now time.Time) {
 	dynamic := p.Type == imdp.PresentationDynamic
 	astChanged := dynamic && !w.lastAST.IsZero() && !p.AvailabilityStartTime.Equal(w.lastAST)
 	if dynamic {
@@ -413,7 +408,7 @@ func (w *Watcher) adoptPeriods(p *imdp.ParsedMPD, presentMax map[string]uint64) 
 		origin := period.ID
 		gen := w.generation(origin)
 		id := index.RestartPeriodID(origin, gen)
-		if dynamic && w.restarted(p, period, id, presentMax, astChanged) {
+		if dynamic && w.restarted(p, period, id, presentMax, astChanged, now) {
 			gen++
 			w.generations[origin] = gen
 			id = index.RestartPeriodID(origin, gen)
@@ -510,9 +505,9 @@ func (w *Watcher) generation(origin string) int {
 // restarted reports whether the origin has restarted period since the
 // gateway started gateway period periodID for it: the gateway holds or has
 // queued segments there, and either the MPD's availabilityStartTime changed
-// or a representation lists a highest segment number below the highest the
-// gateway holds or has queued for it.
-func (w *Watcher) restarted(p *imdp.ParsedMPD, period *imdp.ParsedPeriod, periodID string, presentMax map[string]uint64, astChanged bool) bool {
+// or a representation lists a highest segment number at now below the
+// highest the gateway holds or has queued for it.
+func (w *Watcher) restarted(p *imdp.ParsedMPD, period *imdp.ParsedPeriod, periodID string, presentMax map[string]uint64, astChanged bool, now time.Time) bool {
 	holds, movedBack := false, false
 	for _, as := range period.AdaptationSets {
 		for _, rep := range as.Representations {
@@ -522,32 +517,12 @@ func (w *Watcher) restarted(p *imdp.ParsedMPD, period *imdp.ParsedPeriod, period
 				continue
 			}
 			holds = true
-			if listed, ok := highestListed(p, period, as, rep); ok && listed < held {
+			if listed, ok := p.Addressing("", period, as, rep).HighestListed(now); ok && listed < held {
 				movedBack = true
 			}
 		}
 	}
 	return holds && (astChanged || movedBack)
-}
-
-// highestListed returns the highest segment number the MPD lists for rep, for
-// the addressing schemes that number their segments.
-func highestListed(p *imdp.ParsedMPD, period *imdp.ParsedPeriod, as *imdp.ParsedAdaptationSet, rep *imdp.ParsedRepresentation) (uint64, bool) {
-	if tmpl := rep.EffectiveTemplate(as); tmpl != nil {
-		segs, _ := segmentNumbers(p, period, tmpl)
-		if len(segs) == 0 {
-			return 0, false
-		}
-		top := segs[0].segNo
-		for _, s := range segs[1:] {
-			top = max(top, s.segNo)
-		}
-		return top, true
-	}
-	if sl := rep.EffectiveSegmentList(as); sl != nil && len(sl.Segments) > 0 {
-		return sl.StartNumber + uint64(len(sl.Segments)) - 1, true
-	}
-	return 0, false
 }
 
 // discoverSegmentBaseTasks fetches sidx boxes for all SegmentBase representations
@@ -557,68 +532,48 @@ func highestListed(p *imdp.ParsedMPD, period *imdp.ParsedPeriod, as *imdp.Parsed
 func (w *Watcher) discoverSegmentBaseTasks(
 	ctx context.Context,
 	p *imdp.ParsedMPD,
-	mpdBase string,
+	mpdURL string,
+	now time.Time,
 	lastKnown map[string]uint64,
 	presentMax map[string]uint64,
 	knownSegs map[string]map[uint64]struct{},
 ) ([]*queue.SegmentTask, InitLists) {
 	var tasks []*queue.SegmentTask
 	inits := InitLists{}
-	deadline := liveDeadline(p)
+	deadline := liveDeadline(p, now)
 
 	for _, period := range p.Periods {
-		// Resolve period-level base URL.
-		periodBase := resolveBaseURL(mpdBase, period.BaseURL)
-
 		for _, as := range period.AdaptationSets {
-			asBase := resolveBaseURL(periodBase, as.BaseURL)
 			// As in DiscoverTasks, every task of the AdaptationSet locates
 			// the init of each of its representations.
 			asStart := len(tasks)
 			var asInits []queue.InitRef
 
 			for _, rep := range as.Representations {
-				sb := rep.EffectiveSegmentBase(as)
-				if sb == nil || sb.IndexRange == "" {
+				a := p.Addressing(mpdURL, period, as, rep)
+				if a.Scheme() != imdp.SchemeBase {
 					continue
 				}
-
-				// Resolve the file URL from the BaseURL chain.
-				repBase := resolveBaseURL(asBase, rep.EffectiveBaseURL(as))
-				if repBase == "" {
-					slog.Warn("SegmentBase rep has no BaseURL, skipping",
-						"channel", w.channelID,
-						"rep", rep.ID,
-					)
-					continue
-				}
-
-				// Parse indexRange "start-end".
-				idxStart, idxEnd, ok := parseByteRange(sb.IndexRange)
+				idx, ok := a.Index()
 				if !ok {
-					slog.Warn("SegmentBase invalid indexRange",
-						"rep", rep.ID, "range", sb.IndexRange)
+					if sb := rep.EffectiveSegmentBase(as); sb.IndexRange != "" {
+						slog.Warn("SegmentBase rep has no addressable index, skipping",
+							"channel", w.channelID, "rep", rep.ID, "range", sb.IndexRange)
+					}
 					continue
 				}
 
-				// Resolve init segment info.
-				initURL := repBase
-				var initRangeStart, initRangeEnd uint64
-				if sb.InitRange != "" {
-					is, ie, ok := parseByteRange(sb.InitRange)
-					if ok {
-						initRangeStart, initRangeEnd = is, ie
-					}
-				} else {
+				init, _ := a.Init()
+				if init.Range == (imdp.ByteRange{}) {
 					// No initRange specified: probe the first 64 KB of the file
 					// to find the moov box boundaries, avoiding a full-file download.
 					const initProbeSize = 65535
-					probeData, err := w.fetchRange(ctx, repBase, 0, initProbeSize)
+					probeData, err := w.fetchRange(ctx, init.URL, 0, initProbeSize)
 					if err == nil {
 						if s, e, ok := validate.FindMoovRange(probeData); ok {
-							initRangeStart, initRangeEnd = s, e
+							init.Range = imdp.ByteRange{Start: s, End: e}
 						}
-						// If moov extends beyond the probe window, leave initRangeEnd=0
+						// If moov extends beyond the probe window, leave the End at 0
 						// so the fetcher falls back to a full-file download.
 					}
 				}
@@ -626,23 +581,23 @@ func (w *Watcher) discoverSegmentBaseTasks(
 				// The init is listed even if the index below cannot be read:
 				// the AdaptationSet is decided from every representation.
 				asInits = append(asInits, queue.InitRef{
-					RepID: rep.ID, InitURL: initURL, InitRangeStart: initRangeStart, InitRangeEnd: initRangeEnd,
+					RepID: rep.ID, InitURL: init.URL, InitRangeStart: init.Range.Start, InitRangeEnd: init.Range.End,
 				})
 
 				// Fetch the sidx bytes.
-				data, err := w.fetchRange(ctx, repBase, idxStart, idxEnd)
+				data, err := w.fetchRange(ctx, idx.URL, idx.Range.Start, idx.Range.End)
 				if err != nil {
 					slog.Warn("SegmentBase sidx fetch failed",
 						"channel", w.channelID,
 						"rep", rep.ID,
-						"url", repBase,
+						"url", idx.URL,
 						"err", err,
 					)
 					continue
 				}
 
 				// Parse sidx to enumerate subsegments.
-				timescale, _, entries, err := validate.ParseSidxBytes(data, idxEnd+1)
+				segs, err := a.IndexedSegments(data)
 				if err != nil {
 					slog.Warn("SegmentBase sidx parse failed",
 						"rep", rep.ID, "err", err)
@@ -650,8 +605,8 @@ func (w *Watcher) discoverSegmentBaseTasks(
 				}
 
 				rk := repKey(w.channelID, period.ID, as.ID, rep.ID)
-				for i, entry := range entries {
-					segNo := uint64(i + 1) // 1-based segment numbering
+				for _, seg := range segs {
+					segNo := seg.Number
 					if p.Type == imdp.PresentationDynamic &&
 						!shouldFetchDynamicSegment(rk, segNo, lastKnown, presentMax, knownSegs) {
 						continue
@@ -667,16 +622,17 @@ func (w *Watcher) discoverSegmentBaseTasks(
 						RepID:          rep.ID,
 						MediaType:      string(as.MediaType),
 						SegNo:          segNo,
-						URL:            repBase,
-						RangeStart:     entry.Offset,
-						RangeEnd:       entry.Offset + entry.Size - 1,
-						InitURL:        initURL,
-						InitRangeStart: initRangeStart,
-						InitRangeEnd:   initRangeEnd,
+						URL:            seg.Media.URL,
+						RangeStart:     seg.Media.Range.Start,
+						RangeEnd:       seg.Media.Range.End,
+						InitURL:        init.URL,
+						InitRangeStart: init.Range.Start,
+						InitRangeEnd:   init.Range.End,
+						FallbackURLs:   seg.Media.Fallbacks,
 						Priority:       priority,
 						Deadline:       deadline,
-						Duration:       uint64(entry.Duration),
-						Timescale:      timescale,
+						Duration:       seg.Duration,
+						Timescale:      seg.Timescale,
 					})
 				}
 			}
@@ -716,52 +672,4 @@ func (w *Watcher) fetchRange(ctx context.Context, url string, start, end uint64)
 		return nil, fmt.Errorf("HTTP %d fetching range from %s", se.Code, url)
 	}
 	return data, err
-}
-
-// mpdDirURL returns the directory portion of an MPD URL so that relative
-// segment paths are resolved against the correct base.
-// "https://cdn.com/live/stream.mpd" → "https://cdn.com/live"
-func mpdDirURL(mpdURL string) string {
-	if i := strings.LastIndex(mpdURL, "/"); i > 0 {
-		return mpdURL[:i]
-	}
-	return mpdURL
-}
-
-// resolveBaseURL resolves a possibly-relative next URL against base.
-// If next is absolute it replaces base; if relative it is joined onto base.
-// Trailing slashes are normalised away.
-//
-// This tracks where the manifest itself lives, which is a different job from
-// discovery.go's resolveURL (the MPD BaseURL hierarchy). The trailing-slash
-// trimming here is required, not incidental: the result is a base that callers
-// concatenate "/"+path onto, so leaving the slash produces a doubled separator.
-// See resolveURL's comment for why the pair cannot be collapsed into one.
-func resolveBaseURL(base, next string) string {
-	if next == "" {
-		return strings.TrimRight(base, "/")
-	}
-	if strings.HasPrefix(next, "http://") || strings.HasPrefix(next, "https://") {
-		return strings.TrimRight(next, "/")
-	}
-	return strings.TrimRight(base, "/") + "/" + strings.TrimLeft(next, "/")
-}
-
-// parseByteRange parses a "start-end" byte range string.
-func parseByteRange(s string) (start, end uint64, ok bool) {
-	idx := strings.Index(s, "-")
-	if idx < 0 {
-		return
-	}
-	var err error
-	start, err = strconv.ParseUint(s[:idx], 10, 64)
-	if err != nil {
-		return
-	}
-	end, err = strconv.ParseUint(s[idx+1:], 10, 64)
-	if err != nil {
-		return
-	}
-	ok = true
-	return
 }

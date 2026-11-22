@@ -1,4 +1,4 @@
-package dashingest
+package mpd
 
 import "testing"
 
