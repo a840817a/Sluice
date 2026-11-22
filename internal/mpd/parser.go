@@ -356,8 +356,11 @@ type extAS struct {
 }
 
 type extRep struct {
-	SegList *extSegmentList `xml:"SegmentList"`
-	SegBase *extSegmentBase `xml:"SegmentBase"`
+	// MimeType is read here because go-mpd's Representation has no field
+	// for it.
+	MimeType string          `xml:"mimeType,attr"`
+	SegList  *extSegmentList `xml:"SegmentList"`
+	SegBase  *extSegmentBase `xml:"SegmentBase"`
 }
 
 type extSegmentList struct {
@@ -607,6 +610,9 @@ func parseRepresentation(r *gompeg.Representation, parentMime string, ext *extRe
 		}
 	}
 	if ext != nil {
+		if ext.MimeType != "" {
+			pr.MimeType = ext.MimeType
+		}
 		pr.SegList = convertSegmentList(ext.SegList)
 		pr.SegBase = convertSegmentBase(ext.SegBase)
 	}
