@@ -93,8 +93,8 @@ func TestSegmentListIsRepublishedAsAGatewaySegmentTemplate(t *testing.T) {
 	if !strings.Contains(xml, `timescale="90000"`) {
 		t.Errorf("timescale from the SegmentList was not carried over:\n%s", xml)
 	}
-	if !strings.Contains(xml, `duration="360000"`) {
-		t.Errorf("fixed duration from the SegmentList was not carried over:\n%s", xml)
+	if !strings.Contains(xml, "<SegmentTimeline") {
+		t.Errorf("output has no SegmentTimeline of the stored segments:\n%s", xml)
 	}
 }
 

@@ -148,6 +148,9 @@ func Generate(
 		layout, layoutEnd = vodPeriodLayout(orig, snap)
 	}
 
+	// emitted is the origin AdaptationSets that made it into the output; a
+	// dropped one must not lend its ContentProtection to a later one.
+	emitted := map[*imdp.ParsedAdaptationSet]bool{}
 	for _, origPeriod := range orig.Periods {
 		period := &gompeg.Period{}
 		if origPeriod.ID != "" {
@@ -165,13 +168,14 @@ func Generate(
 		}
 
 		for _, origAS := range origPeriod.AdaptationSets {
-			as, err := buildAdaptationSet(origAS, origPeriod, orig.Type, snap, cfg, base)
+			as, err := buildAdaptationSet(orig, origAS, origPeriod, snap, cfg)
 			if err != nil {
 				return nil, err
 			}
 			if as == nil {
 				continue
 			}
+			emitted[origAS] = true
 			period.AdaptationSets = append(period.AdaptationSets, as)
 		}
 
@@ -197,7 +201,7 @@ func Generate(
 	// (mspr:pro, cenc:pssh, cenc:default_KID) inside Descriptor, so replace
 	// the bare <ContentProtection .../> stubs with the source elements, with
 	// the PlayReady LA_URL rewritten on the way.
-	encoded, err = injectContentProtections(encoded, orig, cfg)
+	encoded, err = injectContentProtections(encoded, orig, cfg, emitted)
 	if err != nil {
 		return nil, err
 	}
@@ -205,12 +209,11 @@ func Generate(
 }
 
 func buildAdaptationSet(
+	orig *imdp.ParsedMPD,
 	origAS *imdp.ParsedAdaptationSet,
 	origPeriod *imdp.ParsedPeriod,
-	origType imdp.PresentationType,
 	snap index.Snapshot,
 	cfg GeneratorConfig,
-	base string,
 ) (*gompeg.AdaptationSet, error) {
 	as := &gompeg.AdaptationSet{
 		MimeType: origAS.MimeType,
@@ -224,7 +227,7 @@ func buildAdaptationSet(
 	as.ContentProtections = filterContentProtections(origAS.ContentProtections, cfg)
 
 	for _, origRep := range origAS.Representations {
-		rep, segTmpl, err := buildRepresentation(origRep, origAS, origPeriod, origType, snap, cfg, base)
+		rep, segTmpl, err := buildRepresentation(orig, origRep, origAS, origPeriod, snap, cfg)
 		if err != nil {
 			return nil, err
 		}
@@ -243,13 +246,12 @@ func buildAdaptationSet(
 }
 
 func buildRepresentation(
+	orig *imdp.ParsedMPD,
 	origRep *imdp.ParsedRepresentation,
 	origAS *imdp.ParsedAdaptationSet,
 	origPeriod *imdp.ParsedPeriod,
-	origType imdp.PresentationType,
 	snap index.Snapshot,
 	cfg GeneratorConfig,
-	base string,
 ) (*gompeg.Representation, *gompeg.SegmentTemplate, error) {
 	rep := &gompeg.Representation{
 		ID:        &origRep.ID,
@@ -265,73 +267,71 @@ func buildRepresentation(
 		rep.Codecs = &origRep.Codecs
 	}
 
-	tmpl := origRep.EffectiveTemplate(origAS)
-	if tmpl == nil {
-		// SegmentList source: synthesise a SegmentTemplate from the index.
-		sl := origRep.EffectiveSegmentList(origAS)
-		if sl == nil {
-			return rep, nil, nil
-		}
-		return buildRepFromSegmentList(origRep, origAS, origPeriod, origType, snap, cfg, sl, rep)
+	// Everything read from the snapshot describes one instant, so the whole
+	// manifest does and the processor cannot move underneath it. Key by
+	// origAS.ID (positional index) to support multiple ASes of the same
+	// MediaType.
+	//
+	// Not gated on GatewayBaseURL: an empty base is the documented default
+	// (relative URLs, resolved against the manifest's own URL), and skipping
+	// the timeline there emitted a representation carrying no segment info,
+	// which players reject outright.
+	published := projectPublishedSegments(orig.Type, snap.Published(origPeriod.ID, origAS.ID, origRep.ID), cfg)
+	if len(published) > 0 && published[0].Timescale > 0 {
+		return rep, timelineTemplate(cfg, origPeriod.ID, origAS.ID, origRep.ID, published), nil
 	}
 
-	// Build segment template pointing to gateway paths. The URL shape, including
-	// why DASH advertises zero-padded segment numbers, lives in gwurl.
+	// Nothing published yet. Only a SegmentTemplate origin has something to
+	// announce meanwhile; the other schemes name no segment the gateway could
+	// serve, so the representation is left out until one is stored.
+	addr := orig.Addressing("", origPeriod, origAS, origRep)
+	if addr.Scheme() != imdp.SchemeTemplate {
+		return nil, nil, nil
+	}
+	timing := addr.Timing()
 	mediaPath, initPath := templatePaths(cfg, origPeriod.ID, origAS.ID, origRep.ID)
-
 	st := &gompeg.SegmentTemplate{
 		Media:          &mediaPath,
 		Initialization: &initPath,
 	}
-
-	// For static MPDs: use fixed duration template
-	if tmpl.Timescale > 0 {
-		st.Timescale = &tmpl.Timescale
+	if timing.Timescale > 0 {
+		st.Timescale = &timing.Timescale
 	}
-	if tmpl.Duration > 0 {
-		st.Duration = &tmpl.Duration
-		st.StartNumber = &tmpl.StartNumber
+	if timing.Duration > 0 {
+		st.Duration = &timing.Duration
+		st.StartNumber = &timing.StartNumber
 	}
 	// Pass through presentationTimeOffset so the player can correctly map segment
 	// numbers to wall-clock time (required for live streams with large startNumbers).
-	if tmpl.PresentationTimeOffset > 0 {
-		pto := tmpl.PresentationTimeOffset
+	if timing.PresentationTimeOffset > 0 {
+		pto := timing.PresentationTimeOffset
 		st.PresentationTimeOffset = &pto
 	}
-
-	// For dynamic MPDs with published segments: emit SegmentTimeline.
-	// Key by origAS.ID (positional index) to support multiple ASes of the same
-	// MediaType. Everything read here comes from the snapshot, so the whole
-	// manifest describes one instant and the processor cannot move underneath it.
-	//
-	// This is deliberately not gated on GatewayBaseURL. An empty base is the
-	// documented default (relative URLs, resolved against the manifest's own
-	// URL), and a timeline source has no fixed duration to fall back on — so
-	// skipping the timeline there emitted a representation carrying no segment
-	// info at all, which players reject outright.
-	//
-	// Absent and empty are the same thing here: either way no timeline is
-	// emitted and the representation keeps its fixed-duration template.
-	// Segments arrive already sorted by SegNo.
-	published := projectPublishedSegments(origType, snap.Published(origPeriod.ID, origAS.ID, origRep.ID), cfg)
-	if len(published) > 0 && tmpl.Timescale > 0 {
-		timeline := buildTimeline(published)
-		if timeline != nil {
-			st.SegmentTimeline = timeline
-			st.Duration = nil // timeline supersedes fixed duration
-			startNo := published[0].SegNo
-			st.StartNumber = &startNo
-			// Align PresentationTimeOffset with the actual media StartPTS so
-			// that players compute (T - PTO) / timescale = seconds from window
-			// start, not seconds since epoch (which would show seekbar as "N years").
-			if published[0].StartPTS > 0 {
-				pto := uint64(published[0].StartPTS)
-				st.PresentationTimeOffset = &pto
-			}
-		}
-	}
-
 	return rep, st, nil
+}
+
+// timelineTemplate is the SegmentTemplate of a representation with published
+// segments, whatever scheme the origin used: the gateway's own paths and a
+// SegmentTimeline of what is stored, in the timescale ingest recorded for it.
+func timelineTemplate(cfg GeneratorConfig, periodID, asID, repID string, published []index.SegmentState) *gompeg.SegmentTemplate {
+	mediaPath, initPath := templatePaths(cfg, periodID, asID, repID)
+	timescale := uint64(published[0].Timescale)
+	startNo := published[0].SegNo
+	st := &gompeg.SegmentTemplate{
+		Media:           &mediaPath,
+		Initialization:  &initPath,
+		Timescale:       &timescale,
+		StartNumber:     &startNo,
+		SegmentTimeline: buildTimeline(published),
+	}
+	// Align PresentationTimeOffset with the actual media StartPTS so that
+	// players compute (T - PTO) / timescale = seconds from window start, not
+	// seconds since epoch (which would show seekbar as "N years").
+	if published[0].StartPTS > 0 {
+		pto := uint64(published[0].StartPTS)
+		st.PresentationTimeOffset = &pto
+	}
+	return st
 }
 
 // templatePaths are the SegmentTemplate media and initialization attributes
@@ -344,58 +344,6 @@ func templatePaths(cfg GeneratorConfig, periodID, asID, repID string) (media, in
 		media, init = gwurl.Versioned(media, v), gwurl.Versioned(init, v)
 	}
 	return media, init
-}
-
-// buildRepFromSegmentList synthesises a gateway SegmentTemplate for a
-// representation whose origin uses SegmentList. The segments are already
-// stored on disk under the normal numbered layout, so the output template
-// points to the same gateway paths as SegmentTemplate representations.
-func buildRepFromSegmentList(
-	origRep *imdp.ParsedRepresentation,
-	origAS *imdp.ParsedAdaptationSet,
-	origPeriod *imdp.ParsedPeriod,
-	origType imdp.PresentationType,
-	snap index.Snapshot,
-	cfg GeneratorConfig,
-	sl *imdp.ParsedSegmentList,
-	rep *gompeg.Representation,
-) (*gompeg.Representation, *gompeg.SegmentTemplate, error) {
-	// Unlike buildRepresentation, a SegmentList representation with nothing
-	// published is dropped from the manifest rather than emitted with a fixed
-	// duration: there is no origin template to fall back on.
-	published := projectPublishedSegments(origType, snap.Published(origPeriod.ID, origAS.ID, origRep.ID), cfg)
-	if len(published) == 0 {
-		return nil, nil, nil // not ready yet
-	}
-
-	mediaPath, initPath := templatePaths(cfg, origPeriod.ID, origAS.ID, origRep.ID)
-	st := &gompeg.SegmentTemplate{
-		Media:          &mediaPath,
-		Initialization: &initPath,
-	}
-	startNo := published[0].SegNo
-	st.StartNumber = &startNo
-
-	// Prefer timescale from SegmentList; fall back to what we recorded in the index.
-	ts := sl.Timescale
-	if ts == 0 && len(published) > 0 {
-		ts = uint64(published[0].Timescale)
-	}
-	if ts > 0 {
-		st.Timescale = &ts
-	}
-
-	if sl.Duration > 0 && ts > 0 {
-		d := sl.Duration
-		st.Duration = &d
-	} else if ts > 0 {
-		timeline := buildTimeline(published)
-		if timeline != nil {
-			st.SegmentTimeline = timeline
-		}
-	}
-
-	return rep, st, nil
 }
 
 // buildTimeline converts a list of published SegmentState entries to a SegmentTimeline,
@@ -543,7 +491,9 @@ func nextTimelinePTS(s *gompeg.SegmentTimelineS) uint64 {
 // Stubs are replaced in document order, one per element, so that each
 // AdaptationSet's ContentProtection elements receive their own correct PSSH/KID
 // (important when video and audio use different keys under the same schemeIdUri).
-func injectContentProtections(encoded []byte, orig *imdp.ParsedMPD, cfg GeneratorConfig) ([]byte, error) {
+// An AdaptationSet that is not in emitted has no stubs in encoded, so it has
+// none to replace.
+func injectContentProtections(encoded []byte, orig *imdp.ParsedMPD, cfg GeneratorConfig, emitted map[*imdp.ParsedAdaptationSet]bool) ([]byte, error) {
 	type sub struct {
 		stub string
 		raw  string
@@ -553,6 +503,9 @@ func injectContentProtections(encoded []byte, orig *imdp.ParsedMPD, cfg Generato
 	rewriteLAURL := !cfg.DisablePlayReady && cfg.LicenseURL != ""
 	for _, period := range orig.Periods {
 		for _, as := range period.AdaptationSets {
+			if !emitted[as] {
+				continue
+			}
 			for _, cp := range as.ParsedContentProtections {
 				if cp.SchemeIDURI == "" || !contentProtectionAllowed(cp.SchemeIDURI, cfg) {
 					continue

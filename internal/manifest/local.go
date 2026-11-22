@@ -5,9 +5,8 @@ package manifest
 // tool pointed at the channel directory can read the asset directly.
 //
 // It is deliberately not built from the served generator. go-mpd, which
-// marshals that manifest, has no SegmentList type at all — buildRepFromSegmentList
-// exists precisely because a SegmentList *source* has to become a SegmentTemplate
-// *output*. A template cannot express a hole in segment numbering, and holes are
+// marshals that manifest, has no SegmentList type at all, so the served
+// manifest always speaks SegmentTemplate. A template cannot express a hole in segment numbering, and holes are
 // the normal case here: a live channel sheds segments, and a static ingest can
 // leave stragglers far past its contiguous run. So this writer emits its own
 // small document with an explicit per-segment list, and the served path stays
@@ -129,7 +128,7 @@ func GenerateLocalMPD(orig *imdp.ParsedMPD, snap index.Snapshot, channelDir stri
 		begin, end := math.Inf(1), math.Inf(-1)
 		for _, as := range origPeriod.AdaptationSets {
 			for _, rep := range as.Representations {
-				offset := localSourceOffset(rep, as)
+				offset := orig.Addressing("", origPeriod, as, rep).Timing().OffsetSeconds()
 				for _, seg := range snap.Published(origPeriod.ID, as.ID, rep.ID) {
 					if seg.Timescale == 0 || seg.StartPTS < 0 || seg.EndPTS <= seg.StartPTS {
 						return nil, fmt.Errorf("local manifest: invalid segment timing")
@@ -162,7 +161,7 @@ func GenerateLocalMPD(orig *imdp.ParsedMPD, snap index.Snapshot, channelDir stri
 				if err != nil {
 					return nil, err
 				}
-				offsetTicks := (localSourceOffset(origRep, origAS) + begin) * float64(sl.Timescale)
+				offsetTicks := (orig.Addressing("", origPeriod, origAS, origRep).Timing().OffsetSeconds() + begin) * float64(sl.Timescale)
 				if offsetTicks < -0.5 {
 					return nil, fmt.Errorf("local manifest: negative presentation offset for %s", origRep.ID)
 				}
@@ -254,21 +253,4 @@ func relativeToChannel(p, channelDir string) (string, error) {
 		return "", fmt.Errorf("local manifest: %w", err)
 	}
 	return rel, nil
-}
-
-// localSourceOffset is in seconds in the source presentation clock. A rep-only
-// URL template inherits the AS offset, just as it inherits its timescale.
-func localSourceOffset(rep *imdp.ParsedRepresentation, as *imdp.ParsedAdaptationSet) float64 {
-	if t := rep.EffectiveTemplate(as); t != nil {
-		offset := t.PresentationTimeOffset
-
-		return float64(offset) / float64(max(t.Timescale, 1))
-	}
-	if l := rep.EffectiveSegmentList(as); l != nil {
-		return float64(l.PresentationTimeOffset) / float64(max(l.Timescale, 1))
-	}
-	if b := rep.EffectiveSegmentBase(as); b != nil {
-		return float64(b.PresentationTimeOffset) / float64(max(b.Timescale, 1))
-	}
-	return 0
 }

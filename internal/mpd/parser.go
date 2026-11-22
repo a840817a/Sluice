@@ -180,21 +180,21 @@ type ParsedSegmentBase struct {
 	InitRange                 string // byte range of the init (moov) segment, e.g. "0-698"
 }
 
-// SegmentDuration returns the duration of one segment in seconds.
+// segmentDuration returns the duration of one segment in seconds.
 // Uses the fixed Duration field for number-based templates.
 // For timeline-based templates returns 0 (caller must compute per-entry).
-func (t *ParsedSegmentTemplate) SegmentDuration() time.Duration {
+func (t *ParsedSegmentTemplate) segmentDuration() time.Duration {
 	if t.Duration == 0 || t.Timescale == 0 {
 		return 0
 	}
 	return time.Duration(float64(t.Duration) / float64(t.Timescale) * float64(time.Second))
 }
 
-// EffectiveTemplate returns a merged SegmentTemplate: rep-level fields take
+// effectiveTemplate returns a merged SegmentTemplate: rep-level fields take
 // precedence, but any zero-value fields fall back to the AdaptationSet level.
 // This handles the common pattern where timescale sits on the AdaptationSet
 // but media/initialization sit on each Representation.
-func (r *ParsedRepresentation) EffectiveTemplate(parent *ParsedAdaptationSet) *ParsedSegmentTemplate {
+func (r *ParsedRepresentation) effectiveTemplate(parent *ParsedAdaptationSet) *ParsedSegmentTemplate {
 	if r.SegTemplate == nil {
 		return parent.SegTemplate
 	}
@@ -227,10 +227,10 @@ func (r *ParsedRepresentation) EffectiveTemplate(parent *ParsedAdaptationSet) *P
 	return &merged
 }
 
-// EffectiveSegmentList returns the rep-level SegmentList if present,
+// effectiveSegmentList returns the rep-level SegmentList if present,
 // otherwise the AS-level one. Rep-level addressing inherits absent timing
 // attributes from its parent.
-func (r *ParsedRepresentation) EffectiveSegmentList(parent *ParsedAdaptationSet) *ParsedSegmentList {
+func (r *ParsedRepresentation) effectiveSegmentList(parent *ParsedAdaptationSet) *ParsedSegmentList {
 	if r.SegList == nil {
 		return parent.SegList
 	}
@@ -247,10 +247,10 @@ func (r *ParsedRepresentation) EffectiveSegmentList(parent *ParsedAdaptationSet)
 	return &merged
 }
 
-// EffectiveSegmentBase returns the rep-level SegmentBase if present,
+// effectiveSegmentBase returns the rep-level SegmentBase if present,
 // otherwise the AS-level one. Rep-level addressing inherits absent timing
 // attributes from its parent.
-func (r *ParsedRepresentation) EffectiveSegmentBase(parent *ParsedAdaptationSet) *ParsedSegmentBase {
+func (r *ParsedRepresentation) effectiveSegmentBase(parent *ParsedAdaptationSet) *ParsedSegmentBase {
 	if r.SegBase == nil {
 		return parent.SegBase
 	}
@@ -267,17 +267,9 @@ func (r *ParsedRepresentation) EffectiveSegmentBase(parent *ParsedAdaptationSet)
 	return &merged
 }
 
-// EffectiveBaseURL returns the nearest non-empty BaseURL in the rep→AS chain.
-func (r *ParsedRepresentation) EffectiveBaseURL(parent *ParsedAdaptationSet) string {
-	if r.BaseURL != "" {
-		return r.BaseURL
-	}
-	return parent.BaseURL
-}
-
-// LastSegmentNumber computes the expected last segment number for a static MPD
+// lastSegmentNumber computes the expected last segment number for a static MPD
 // given the period duration. It returns 0 when the period holds no segments.
-func (t *ParsedSegmentTemplate) LastSegmentNumber(periodDuration time.Duration) uint64 {
+func (t *ParsedSegmentTemplate) lastSegmentNumber(periodDuration time.Duration) uint64 {
 	if t.Duration == 0 || t.Timescale == 0 || periodDuration <= 0 {
 		return 0
 	}
@@ -292,19 +284,19 @@ func (t *ParsedSegmentTemplate) LastSegmentNumber(periodDuration time.Duration) 
 	return t.StartNumber + count - 1
 }
 
-// SegmentURL expands the media template for a given segment number and
+// segmentURL expands the media template for a given segment number and
 // presentation time. Handles $Number$, $Number%09d$, $Time$, $Time%09d$,
 // and $RepresentationID$ substitutions.
 //
 // segTime is used for $Time$ and is the segment's presentation start time in
 // timescale units (from the SegmentTimeline @t value). For number-based
 // templates (no SegmentTimeline) segTime should be 0 as $Time$ is not valid.
-func (t *ParsedSegmentTemplate) SegmentURL(segNo, segTime uint64, repID string) string {
+func (t *ParsedSegmentTemplate) segmentURL(segNo, segTime uint64, repID string) string {
 	return expandTemplate(t.Media, segNo, segTime, repID)
 }
 
-// InitURL expands the initialization template.
-func (t *ParsedSegmentTemplate) InitURL(repID string) string {
+// initURL expands the initialization template.
+func (t *ParsedSegmentTemplate) initURL(repID string) string {
 	return expandTemplate(t.Init, 0, 0, repID)
 }
 
