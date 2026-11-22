@@ -226,7 +226,7 @@ type Manager struct {
 	// store is where every channel's configuration lives. The manager is the
 	// only writer, and a channel runs only while it is in the store.
 	store      *Store
-	onVODReady func(rt *Runtime) // optional; called after any successful VOD transition
+	onVODReady func(channelID string) // optional; called after any successful VOD transition
 	// suppressVOD carries the "do not auto-transition" mark across the restart
 	// that RestoreToLive performs. It cannot live on the Runtime because that
 	// restart builds a new one; start consumes the entry and clears it.
@@ -254,8 +254,9 @@ func NewManager(gwCfg gocfg.Config, store *Store) *Manager {
 
 // SetOnVODReady installs an optional completion observer. Required artifacts
 // and VOD configuration are persisted by the manager regardless of this hook.
-// The observer runs after optional artifacts and is joined by Stop.
-func (m *Manager) SetOnVODReady(fn func(rt *Runtime)) {
+// The observer receives the channel's ID, runs after optional artifacts and
+// is joined by Stop.
+func (m *Manager) SetOnVODReady(fn func(channelID string)) {
 	m.mu.Lock()
 	m.onVODReady = fn
 	m.mu.Unlock()

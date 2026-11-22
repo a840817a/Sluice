@@ -36,7 +36,7 @@ func TestDASHArtifactsSurviveRestartWithOriginOffline(t *testing.T) {
 			h1 := boot(t, dataDir)
 			t.Cleanup(h1.mgr.StopAll)
 			done := make(chan struct{})
-			h1.mgr.SetOnVODReady(func(*ch.Runtime) { close(done) })
+			h1.mgr.SetOnVODReady(func(string) { close(done) })
 			if err := h1.store.Put(id, ch.Config{SourceURL: origin.URL + "/manifest.mpd", Enabled: true}); err != nil {
 				t.Fatal(err)
 			}
@@ -112,7 +112,7 @@ func TestHLSArtifactFailureDoesNotPublishMaster(t *testing.T) {
 	h := boot(t, dataDir)
 	t.Cleanup(h.mgr.StopAll)
 	done := make(chan struct{})
-	h.mgr.SetOnVODReady(func(*ch.Runtime) { close(done) })
+	h.mgr.SetOnVODReady(func(string) { close(done) })
 	if err := h.store.Put(id, ch.Config{SourceType: ch.SourceHLS, SourceURL: origin.URL + "/master.m3u8", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestRestoredDASHVODWithoutOriginMPDIsVODFailed(t *testing.T) {
 	h1 := boot(t, dataDir)
 	t.Cleanup(h1.mgr.StopAll)
 	done := make(chan struct{})
-	h1.mgr.SetOnVODReady(func(*ch.Runtime) { close(done) })
+	h1.mgr.SetOnVODReady(func(string) { close(done) })
 	if err := h1.store.Put(id, ch.Config{SourceURL: origin.URL + "/manifest.mpd", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}

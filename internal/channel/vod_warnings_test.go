@@ -83,7 +83,7 @@ func TestVODCompletesWhenPassthroughKeyIsUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
-	m.SetOnVODReady(func(*Runtime) { close(done) })
+	m.SetOnVODReady(func(string) { close(done) })
 	rt, err := m.startForTest(context.Background(), "keys", cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -121,7 +121,7 @@ func TestVODCompletesWithStrayTSSegment(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
-	m.SetOnVODReady(func(*Runtime) { close(done) })
+	m.SetOnVODReady(func(string) { close(done) })
 	rt, err := m.startForTest(context.Background(), "stray", cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -165,7 +165,7 @@ func TestHotEditDoesNotWaitForVODKeyCheckpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
-	m.SetOnVODReady(func(*Runtime) { close(done) })
+	m.SetOnVODReady(func(string) { close(done) })
 	rt, err := m.startForTest(context.Background(), "edit", cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -277,7 +277,7 @@ func TestVODKeyCheckpointIsBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
-	m.SetOnVODReady(func(*Runtime) { close(done) })
+	m.SetOnVODReady(func(string) { close(done) })
 	rt, err := m.startForTest(context.Background(), "slow", cfg)
 	if err != nil {
 		t.Fatal(err)

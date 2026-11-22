@@ -63,7 +63,7 @@ func gatedFinishChannel(t *testing.T, finished bool) (*Manager, *Runtime, *Store
 	m := NewManager(cfg, st)
 	t.Cleanup(m.StopAll)
 	done := make(chan struct{})
-	m.SetOnVODReady(func(rt *Runtime) { close(done) })
+	m.SetOnVODReady(func(string) { close(done) })
 	cc := Config{SourceType: SourceHLS, SourceURL: origin.URL + "/master.m3u8", Enabled: true}
 	if err := st.Put("finish", cc); err != nil {
 		t.Fatal(err)
@@ -222,7 +222,7 @@ func TestVODRebuildFailureCanBeRetried(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
-	m.SetOnVODReady(func(*Runtime) { close(done) })
+	m.SetOnVODReady(func(string) { close(done) })
 	if err := m.TransitionToVOD(rt.ID); err != nil {
 		t.Fatalf("retry rejected: %v", err)
 	}
@@ -276,7 +276,7 @@ func TestVODCompletionWaitsForPassthroughKey(t *testing.T) {
 			m := newTestManager(t, cfg)
 			t.Cleanup(m.StopAll)
 			done := make(chan struct{})
-			m.SetOnVODReady(func(*Runtime) { close(done) })
+			m.SetOnVODReady(func(string) { close(done) })
 			rt, err := m.startForTest(context.Background(), "keys", Config{SourceType: SourceHLS, KeyMode: KeyModePassthrough, SourceURL: origin.URL + "/master.m3u8", Enabled: true})
 			if err != nil {
 				t.Fatal(err)

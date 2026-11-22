@@ -169,7 +169,7 @@ func (t *vodTransition) publish(finalMPD *imdp.ParsedMPD) vodOutcome {
 	a.writeOptional()
 	if cb != nil {
 		rt.wg.Add(1)
-		go func() { defer rt.wg.Done(); cb(rt) }()
+		go func() { defer rt.wg.Done(); cb(rt.ID) }()
 	}
 	return vodCompleted
 }

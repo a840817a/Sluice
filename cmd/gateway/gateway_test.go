@@ -15,6 +15,8 @@ import (
 
 	"github.com/a840817a/sluice/internal/channel"
 	"github.com/a840817a/sluice/internal/config"
+	"github.com/a840817a/sluice/internal/httpapi"
+	"github.com/a840817a/sluice/internal/web"
 )
 
 const testTimescale = 90000
@@ -139,6 +141,15 @@ func writeChannelsJSON(t *testing.T, dataDir string, channels map[string]channel
 	}
 }
 
+// newGateway builds the gateway the way main does, with the embedded web UI.
+func newGateway(ctx context.Context, cfg config.Config) (*httpapi.Gateway, error) {
+	return httpapi.NewGateway(ctx, cfg, httpapi.GatewayOptions{UI: httpapi.UI{
+		Admin:        web.AdminHandler(),
+		Player:       web.PlayerHandler(),
+		PlayerAssets: web.PlayerAssetsHandler(),
+	}})
+}
+
 // VOD persistence belongs to the channel lifecycle, so a fully composed
 // gateway needs no callback wiring for a restarted gateway to serve a finished
 // channel with its origin offline.
@@ -157,14 +168,14 @@ func TestNewGatewayPersistsVODArtifacts(t *testing.T) {
 
 	gw, err := newGateway(ctx, testConfig(dataDir))
 	if err != nil {
-		t.Fatalf("newGateway: %v", err)
+		t.Fatalf("NewGateway: %v", err)
 	}
-	t.Cleanup(gw.manager.StopAll)
+	t.Cleanup(gw.Manager.StopAll)
 
 	// The restore loop started the channel; the origin's MPD is static, so the
 	// channel ingests everything and transitions to VOD once the broker drains.
-	if gw.manager.Get("gwvod") == nil {
-		t.Fatal("newGateway did not start the enabled channel from channels.json")
+	if gw.Manager.Get("gwvod") == nil {
+		t.Fatal("NewGateway did not start the enabled channel from channels.json")
 	}
 
 	manifestPath := filepath.Join(dataDir, "gwvod", "manifest.mpd")
@@ -175,7 +186,7 @@ func TestNewGatewayPersistsVODArtifacts(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("no VOD manifest at %s after 30s (channel mode %v)",
-				manifestPath, gw.manager.Get("gwvod").Mode())
+				manifestPath, gw.Manager.Get("gwvod").Mode())
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -206,14 +217,14 @@ func TestNewGatewayRouterServesUIAndHealth(t *testing.T) {
 
 	gw, err := newGateway(ctx, testConfig(dataDir))
 	if err != nil {
-		t.Fatalf("newGateway: %v", err)
+		t.Fatalf("NewGateway: %v", err)
 	}
-	t.Cleanup(gw.manager.StopAll)
+	t.Cleanup(gw.Manager.StopAll)
 
 	serve := func(path string) *httptest.ResponseRecorder {
 		t.Helper()
 		w := httptest.NewRecorder()
-		gw.handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		gw.Handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
 		return w
 	}
 
@@ -239,7 +250,7 @@ func TestNewGatewayRouterServesUIAndHealth(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/admin/", nil)
 	req.SetBasicAuth("", "")
 	aw := httptest.NewRecorder()
-	gw.handler.ServeHTTP(aw, req)
+	gw.Handler.ServeHTTP(aw, req)
 	if aw.Code != http.StatusOK {
 		t.Errorf("GET /admin/: got %d %q, want 200 — is UI.Admin wired?",
 			aw.Code, truncateForLog(aw.Body.String(), 200))
@@ -263,7 +274,7 @@ func truncateForLog(s string, n int) string {
 // cause. Found on a real Podman host, where the image ran as a gid the
 // bind-mounted directory did not grant.
 //
-// newGateway must therefore refuse to build. This pins that, and that the
+// NewGateway must therefore refuse to build. This pins that, and that the
 // refusal happens before the store is opened rather than as a side effect of it.
 func TestNewGatewayRefusesAnUnwritableDataDir(t *testing.T) {
 	if os.Geteuid() == 0 {
@@ -280,8 +291,8 @@ func TestNewGatewayRefusesAnUnwritableDataDir(t *testing.T) {
 
 	gw, err := newGateway(ctx, testConfig(dataDir))
 	if err == nil {
-		gw.manager.StopAll()
-		t.Fatal("newGateway succeeded on an unwritable data directory; it would have reported healthy and then failed every write")
+		gw.Manager.StopAll()
+		t.Fatal("NewGateway succeeded on an unwritable data directory; it would have reported healthy and then failed every write")
 	}
 	if !strings.Contains(err.Error(), dataDir) {
 		t.Errorf("error does not name the directory %q: %v", dataDir, err)

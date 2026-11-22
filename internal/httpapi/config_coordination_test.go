@@ -42,7 +42,7 @@ func TestConfigEditPreservesVODCompletedDuringRequest(t *testing.T) {
 	origin := startEmptyLiveHLSOrigin(t)
 	cfg.SourceURL = origin.URL + "/master.m3u8"
 	completed := make(chan struct{})
-	admin.manager.SetOnVODReady(func(*ch.Runtime) { close(completed) })
+	admin.manager.SetOnVODReady(func(string) { close(completed) })
 	rt, err := createChannel(admin.manager, context.Background(), "edit", cfg)
 	if err != nil {
 		t.Fatal(err)
