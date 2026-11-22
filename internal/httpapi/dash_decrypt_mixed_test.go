@@ -12,6 +12,7 @@ import (
 
 	mp4 "github.com/abema/go-mp4"
 
+	ch "github.com/a840817a/sluice/internal/channel"
 	"github.com/a840817a/sluice/internal/dashdecrypt"
 )
 
@@ -86,57 +87,49 @@ func serveSegmentBaseVideo(t *testing.T, o *cencOrigin) {
 func TestDASHDecryptMixedAddressingKeepsAdaptationSetEncrypted(t *testing.T) {
 	o := startCENCOrigin(t, "cenc", nil)
 	serveSegmentBaseVideo(t, o)
-	// s's init is served only once v's init is stored, or after a second:
-	// v, which holds its key, must not be the first to decide the
-	// AdaptationSet merely because s is slow. Requests for s's index pass.
-	release := make(chan struct{})
+	// s's init is held for a second: v, which holds its key, must not be
+	// the first to decide the AdaptationSet merely because s is slow.
+	// Requests for s's index pass.
 	inner := o.srv.Config.Handler
 	o.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/s/file.mp4" && strings.HasPrefix(r.Header.Get("Range"), "bytes=0-") {
 			select {
-			case <-release:
+			case <-time.After(time.Second):
 			case <-r.Context().Done():
 				return
 			}
 		}
 		inner.ServeHTTP(w, r)
 	})
-	mgr, h := newCENCChannel(t, o, t.TempDir(), cencVideoKey, cencAudioKey)
-	go func() {
-		defer close(release)
-		for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-			if code, _ := get(t, h, initURL(cencReps[0])); code == http.StatusOK {
-				return
-			}
-		}
-	}()
-	waitVOD(t, mgr)
+	f := newFixture(t)
+	f.createChannel("c", cencChannelConfig(o, cencVideoKey, cencAudioKey))
+	f.waitMode("c", ch.ModeVOD.String())
 
 	video := cencReps[0]
-	if code, init := get(t, h, initURL(video)); code != http.StatusOK || !bytes.Equal(init, o.fixture(t, "cenc", video, "init.mp4")) {
+	if code, init := f.get(initURL(video)); code != http.StatusOK || !bytes.Equal(init, o.fixture(t, "cenc", video, "init.mp4")) {
 		t.Errorf("v init: %d, want 200 with the origin's ciphertext", code)
 	}
 	for _, rep := range []cencRep{video, singleRep} {
 		for i := 1; i <= rep.segments; i++ {
 			want := o.fixture(t, "cenc", video, fmt.Sprintf("seg-%d.m4s", i))
-			if code, seg := get(t, h, segmentURL(rep, i)); code != http.StatusOK || !bytes.Equal(seg, want) {
+			if code, seg := f.get(segmentURL(rep, i)); code != http.StatusOK || !bytes.Equal(seg, want) {
 				t.Errorf("%s segment %d: %d, want 200 with the origin's ciphertext", rep.id, i, code)
 			}
 		}
 	}
-	if code, _ := get(t, h, initURL(singleRep)); code != http.StatusOK {
+	if code, _ := f.get(initURL(singleRep)); code != http.StatusOK {
 		t.Errorf("s init: %d, want 200", code)
 	}
-	assertDecrypted(t, h, o, cencReps[1], cencReps[1].segments)
+	assertDecrypted(t, f.router, o, cencReps[1], cencReps[1].segments)
 
-	code, body := get(t, h, "/v1/channels/c/manifest.mpd")
+	code, body := f.get("/v1/channels/c/manifest.mpd")
 	videoAS, _, _ := strings.Cut(string(body), `mimeType="audio/mp4"`)
 	if code != http.StatusOK || !strings.Contains(videoAS, `id="v"`) || !strings.Contains(videoAS, `id="s"`) ||
 		!strings.Contains(videoAS, "ContentProtection") {
 		t.Errorf("manifest: %d, want the video AdaptationSet protected and listing v and s:\n%s", code, body)
 	}
 
-	ws := decryptWarnings(t, mgr)
+	ws := f.status("c").DecryptWarnings
 	if !slices.ContainsFunc(ws, func(w dashdecrypt.Warning) bool {
 		return w.Kind == dashdecrypt.KindMissingKey && w.AdaptationSet == "0" && slices.Equal(w.KIDs, []string{mixedKID})
 	}) {
