@@ -18,8 +18,8 @@ import (
 // opens the other end. While it runs, restoring to live, restarting and an
 // edit that restarts the channel are 409, and the Export cannot be deleted.
 func TestExportConflictsOverHTTP(t *testing.T) {
-	h := newExportHarness(t)
-	matches, _ := filepath.Glob(filepath.Join(h.dataDir, "c", "periods", "*", "video_*", "v", "2.m4s"))
+	f := newExportFixture(t)
+	matches, _ := filepath.Glob(filepath.Join(f.DataDir, "c", "periods", "*", "video_*", "v", "2.m4s"))
 	if len(matches) != 1 {
 		t.Fatalf("stored segment 2 of v: %v", matches)
 	}
@@ -35,14 +35,13 @@ func TestExportConflictsOverHTTP(t *testing.T) {
 		t.Skipf("no named pipes here: %v", err)
 	}
 
-	w := h.do(t, http.MethodPost, "/admin/api/channels/c/exports", fullSelection)
+	w := f.admin(http.MethodPost, "/admin/api/channels/c/exports", fullSelection)
 	if w.Code != http.StatusAccepted {
 		t.Fatalf("create = %d %s", w.Code, w.Body.String())
 	}
 	job := decode[export.Job](t, w)
-	waitFor(t, "the export to run", func() bool {
-		j, _ := h.mgr.GetExport(job.ID)
-		return j.State == export.StateRunning
+	f.waitStatus("c", "the export to run", func(st ch.ChannelStatus) bool {
+		return st.Export != nil && st.Export.ID == job.ID && st.Export.State == export.StateRunning
 	})
 
 	for _, c := range []struct {
@@ -56,17 +55,17 @@ func TestExportConflictsOverHTTP(t *testing.T) {
 		{"delete export", http.MethodDelete, "/admin/api/exports/" + job.ID, nil},
 		{"file", http.MethodGet, "/admin/api/exports/" + job.ID + "/file", nil},
 	} {
-		if w := h.do(t, c.method, c.path, c.body); w.Code != http.StatusConflict {
+		if w := f.admin(c.method, c.path, c.body); w.Code != http.StatusConflict {
 			t.Errorf("%s while exporting = %d %s, want 409", c.name, w.Code, w.Body.String())
 		}
 	}
 	// An edit that applies in place goes through.
-	if w := h.do(t, http.MethodPut, "/admin/api/channels/c", map[string]any{"source_url": "http://127.0.0.1:1/m.mpd", "title": "renamed"}); w.Code != http.StatusOK {
+	if w := f.admin(http.MethodPut, "/admin/api/channels/c", map[string]any{"source_url": "http://127.0.0.1:1/m.mpd", "title": "renamed"}); w.Code != http.StatusOK {
 		t.Errorf("hot edit while exporting = %d %s", w.Code, w.Body.String())
 	}
 
 	// Cancel is accepted; the pipe is then released.
-	if w := h.do(t, http.MethodPost, "/admin/api/exports/"+job.ID+"/cancel", nil); w.Code != http.StatusAccepted {
+	if w := f.admin(http.MethodPost, "/admin/api/exports/"+job.ID+"/cancel", nil); w.Code != http.StatusAccepted {
 		t.Fatalf("cancel = %d %s", w.Code, w.Body.String())
 	}
 	// O_RDWR does not wait for a reader, which may never have arrived if the
@@ -76,10 +75,10 @@ func TestExportConflictsOverHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	pw.Close()
-	if j := h.wait(t, job.ID); j.State != export.StateCanceled {
+	if j := f.waitExport(job.ID); j.State != export.StateCanceled {
 		t.Fatalf("job = %+v %+v", j, j.Error)
 	}
-	if w := h.do(t, http.MethodPost, "/admin/api/exports/"+job.ID+"/cancel", nil); w.Code != http.StatusConflict {
+	if w := f.admin(http.MethodPost, "/admin/api/exports/"+job.ID+"/cancel", nil); w.Code != http.StatusConflict {
 		t.Fatalf("cancelling an ended export = %d", w.Code)
 	}
 	// Restarting rebuilds the index from disk, which would block on the pipe.
@@ -89,7 +88,7 @@ func TestExportConflictsOverHTTP(t *testing.T) {
 	if err := os.WriteFile(fifo, original, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if w := h.do(t, http.MethodPost, "/admin/api/channels/c/restart", nil); w.Code != http.StatusOK {
+	if w := f.admin(http.MethodPost, "/admin/api/channels/c/restart", nil); w.Code != http.StatusOK {
 		t.Fatalf("restart after the export = %d %s", w.Code, w.Body.String())
 	}
 }
