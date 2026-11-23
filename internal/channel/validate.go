@@ -50,6 +50,23 @@ func (c Config) validateContentKeys() error {
 	return err
 }
 
+// ContentKeySet is the stored content keys by KID. It is all or nothing: a
+// list that does not parse whole, or names a KID twice, gives no set, because
+// what the store holds was validated on the way in, so a failure here means
+// it is damaged, and skipping one entry would let the duplicate check and
+// decryption see different keys. The error never contains key digits.
+func (c Config) ContentKeySet() (cenc.KeySet, error) {
+	keys, err := parseContentKeys(c.ContentKeys)
+	if err != nil {
+		return nil, err
+	}
+	set := make(cenc.KeySet, len(keys))
+	for _, k := range keys {
+		set[k.KID] = k.Value
+	}
+	return set, nil
+}
+
 // parseContentKeys parses "kid:key" strings, rejecting a KID given twice. The
 // errors never contain key digits.
 func parseContentKeys(keys []string) ([]cenc.Key, error) {

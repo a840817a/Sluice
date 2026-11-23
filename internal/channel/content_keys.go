@@ -5,15 +5,20 @@ package channel
 import (
 	"context"
 	"fmt"
-
-	"github.com/a840817a/sluice/internal/cenc"
-	"github.com/a840817a/sluice/internal/queue"
 )
 
 // AddContentKeys appends "kid:key" pairs to a DASH decrypt channel and returns
 // the KIDs added. It is all or nothing: a KID the channel already holds fails
 // the whole request with ErrContentKeyExists and stores nothing. The running
-// channel picks the keys up without a restart.
+// channel picks the keys up without a restart: AdaptationSets decided from now
+// on can use them, the conversion goroutine converts those already stored
+// encrypted that the keys complete, and a representation whose init was
+// refused, or whose segments were dropped, for want of one of them is offered
+// again (dashdecrypt.Registry.AddKeys, Watcher.Rediscover). A live origin's
+// next poll does so; a static one is enumerated once more while the channel
+// still ingests. A channel that fetches nothing more, a stalled live one or a
+// VOD, tries them again only when ingest runs again: a restart before the VOD
+// transition, or a restore to live after it.
 func (m *Manager) AddContentKeys(ctx context.Context, id string, keys []string) ([]string, error) {
 	defer m.lockOperation(id)()
 
@@ -41,15 +46,15 @@ func (m *Manager) AddContentKeys(ctx context.Context, id string, keys []string) 
 	}
 
 	var dup string
+	var damaged error
 	merged, err := m.store.Update(id, func(c *Config) {
-		have := make(map[cenc.KID]bool, len(c.ContentKeys))
-		for _, s := range c.ContentKeys {
-			if k, err := cenc.ParseKey(s); err == nil {
-				have[k.KID] = true
-			}
+		have, err := c.ContentKeySet()
+		if err != nil {
+			damaged = err
+			return
 		}
 		for _, k := range parsed {
-			if have[k.KID] {
+			if _, ok := have[k.KID]; ok {
 				dup = k.KID.String()
 				return
 			}
@@ -61,6 +66,9 @@ func (m *Manager) AddContentKeys(ctx context.Context, id string, keys []string) 
 	if err != nil {
 		return nil, fmt.Errorf("store error: %w", err)
 	}
+	if damaged != nil {
+		return nil, fmt.Errorf("stored content keys unreadable: %w", damaged)
+	}
 	if dup != "" {
 		return nil, fmt.Errorf("%w: KID %s", ErrContentKeyExists, dup)
 	}
@@ -71,36 +79,13 @@ func (m *Manager) AddContentKeys(ctx context.Context, id string, keys []string) 
 	}
 	if rt != nil {
 		rt.setConfig(merged)
-		rt.onKeysAdded(parsed)
+		if rt.decrypt != nil {
+			var reoffer func([]string)
+			if rt.watcher != nil {
+				reoffer = rt.watcher.Rediscover
+			}
+			rt.decrypt.AddKeys(parsed, reoffer)
+		}
 	}
 	return added, nil
-}
-
-// onKeysAdded tells the running channel that keys were added to its
-// configuration. AdaptationSets decided from now on can use them, and the
-// channel's conversion goroutine converts those already stored encrypted
-// that the keys complete (dashdecrypt.Registry.RunConverter).
-//
-// A representation whose init was refused, or whose segments were dropped
-// because their samples rotated to a KID, for want of one of these keys is
-// tried again (Registry.Retriable): the watcher offers its segments anew
-// (Watcher.Rediscover), and the processor prepares its init again for any of
-// them because keys were added since it failed (Registry.KeyEpoch). A live
-// origin's next poll does so; a static one is enumerated once more while the
-// channel still ingests. A channel that fetches nothing more, a stalled live
-// one or a VOD, tries them again only when ingest runs again: a restart
-// before the VOD transition, or a restore to live after it.
-func (rt *Runtime) onKeysAdded(keys []cenc.Key) {
-	if rt.decrypt == nil {
-		return
-	}
-	added := rt.decrypt.AddKeys(keys)
-	if rt.watcher == nil {
-		return
-	}
-	var reps []string
-	for _, r := range rt.decrypt.Retriable(added) {
-		reps = append(reps, queue.RepKey(rt.ID, r.AS.PeriodID, r.AS.ASID, r.RepID))
-	}
-	rt.watcher.Rediscover(reps)
 }

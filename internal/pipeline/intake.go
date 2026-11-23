@@ -116,7 +116,7 @@ func (in *Intake) Store(ctx context.Context, task *queue.SegmentTask, data []byt
 	// registry decrypted, in place, for the same reason. A segment it cannot
 	// decrypt is dropped, since its AdaptationSet is stored clear; one whose
 	// samples rotate to a KID without a key is fetched again once the key is
-	// added (channel onKeysAdded).
+	// added (dashdecrypt.Registry.AddKeys).
 	if task.Format == queue.FormatFMP4 && in.inits.decrypt != nil {
 		if err := in.inits.decrypt.DecryptSegment(task, data); err != nil {
 			slog.Warn("segment decryption failed",

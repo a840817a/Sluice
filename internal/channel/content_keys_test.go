@@ -143,3 +143,29 @@ func TestPublicConfigHidesKeyValues(t *testing.T) {
 		t.Error("Public mutated its receiver")
 	}
 }
+
+// A stored key list that does not read back whole yields no key set at all:
+// skipping one entry would let the duplicate check and decryption see
+// different keys.
+func TestContentKeySetRejectsDamagedStore(t *testing.T) {
+	ok := Config{ContentKeys: []string{testKeyA, testKeyB}}
+	set, err := ok.ContentKeySet()
+	if err != nil || len(set) != 2 {
+		t.Fatalf("ContentKeySet = %d keys, %v; want 2, nil", len(set), err)
+	}
+	for name, keys := range map[string][]string{
+		"unparsable entry": {testKeyA, "not-a-key"},
+		"duplicate KID":    {testKeyA, testKeyAOtherValue},
+	} {
+		set, err := Config{ContentKeys: keys}.ContentKeySet()
+		if err == nil || set != nil {
+			t.Errorf("%s: ContentKeySet = %v, %v; want nil and an error", name, set, err)
+		}
+		if err != nil && strings.Contains(err.Error(), "ffeeddcc") {
+			t.Errorf("%s: error holds key digits: %v", name, err)
+		}
+		if ids := (Config{ContentKeys: keys}).ContentKeyIDs(); ids != nil {
+			t.Errorf("%s: ContentKeyIDs = %v, want none", name, ids)
+		}
+	}
+}

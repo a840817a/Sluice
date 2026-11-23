@@ -18,5 +18,5 @@ func (r *Registry) Lookup(as ASKey, repID string) (cenc.TrackProtection, cenc.Ke
 	if !ok {
 		return cenc.TrackProtection{}, nil, false
 	}
-	return tp, r.key, true
+	return tp, r.Key, true
 }

@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/a840817a/sluice/internal/cenc"
 	"github.com/a840817a/sluice/internal/export"
 )
 
@@ -50,13 +49,9 @@ func (m *Manager) exportView(rt *Runtime) export.View {
 	v.DocOrder = sv.PeriodDocOrder()
 	v.IsHLS = rt.IsHLSSource()
 	v.DecryptMode = !v.IsHLS && sv.Config.canonicalKeyMode() == KeyModeDecrypt
-	held := cenc.KeySet{}
-	for _, s := range sv.Config.ContentKeys {
-		if k, err := cenc.ParseKey(s); err == nil {
-			held[k.KID] = k.Value
-		}
+	if rt.decrypt != nil {
+		v.Keys = rt.decrypt.Key
 	}
-	v.Keys = held.Lookup
 	if rt.keys != nil {
 		// Only what the gateway already holds (keys.json, or fetched while
 		// it ingested): an Export never asks the key server.

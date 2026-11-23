@@ -94,7 +94,7 @@ func TestServeStripsDecryptedContentProtection(t *testing.T) {
 // Serve leaves out a refused representation, so neither the manifest nor
 // the HLS track list offers it, and an AdaptationSet whose every listed
 // representation is refused, and leaves the source MPD alone.
-func TestServeLeavesOutRefusedRepresentations(t *testing.T) {
+func TestServeOmitsRepresentationsWhoseInitWasRefused(t *testing.T) {
 	r := newRegistry(t.TempDir(), "c", keySet(t, videoKey, audioKey))
 	p := fixtureMPD(t)
 	video := p.Periods[0].AdaptationSets[0]
