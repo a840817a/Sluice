@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/a840817a/sluice/internal/config"
-	"github.com/a840817a/sluice/internal/dashdecrypt"
 	"github.com/a840817a/sluice/internal/fetch"
 	"github.com/a840817a/sluice/internal/index"
 	"github.com/a840817a/sluice/internal/metrics"
@@ -135,9 +134,10 @@ func (p *Processor) SetKeyFetcher(k KeyFetcher) {
 	p.intake.SetKeyFetcher(k)
 }
 
-// SetDecryptor attaches the registry of a DASH channel in key mode decrypt.
-// Must be called before Run.
-func (p *Processor) SetDecryptor(r *dashdecrypt.Registry) { p.inits.decrypt = r }
+// SetProtection sets what the channel's key mode does to the segments and
+// inits it stores; without it they are stored as fetched (Clear). Must be
+// called before Run.
+func (p *Processor) SetProtection(pr Protection) { p.inits.protection = pr }
 
 // Run starts consuming Results from pool until ctx is cancelled.
 //
@@ -167,9 +167,7 @@ func (p *Processor) Run(ctx context.Context, pool *fetch.Pool) {
 		tick:      ticker.C,
 		exclusive: p.exclusive,
 	}
-	if p.inits.decrypt != nil {
-		gate.keyEpoch = p.inits.decrypt.KeyEpoch
-	}
+	gate.keyEpoch = p.inits.protection.KeyEpoch
 	gate.run(ctx, pool.Results())
 }
 

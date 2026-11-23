@@ -166,7 +166,7 @@ func (p *ingestPipeline) attachSource(id string, cfg Config, chGwCfg gocfg.Confi
 		p.watcher = w
 		p.source = dashSource{w}
 		if p.decrypt != nil {
-			p.processor.SetDecryptor(p.decrypt)
+			p.processor.SetProtection(pipeline.DASHDecrypt(p.decrypt))
 			// Conversions wait for the MPD to know every representation.
 			w.OnFirstMPD(p.decrypt.Reconsider)
 		}

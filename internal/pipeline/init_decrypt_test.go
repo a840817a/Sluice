@@ -57,7 +57,7 @@ func TestFinishInitStoresTheRegistrysDecision(t *testing.T) {
 				t.Fatal(err)
 			}
 			pr := newInitPreparer(config.Config{}, index.NewChannelIndex(index.PublishImmediately))
-			pr.decrypt = reg
+			pr.protection = DASHDecrypt(reg)
 
 			task := &queue.SegmentTask{ChannelID: "ch", PeriodID: "p0", ASID: "1", RepID: "a0", MediaType: "audio"}
 			path := store.RepLocation{DataDir: dir, ChannelID: "ch", PeriodID: "p0", MediaType: "audio", ASID: "1", RepID: "a0"}.InitPath()
