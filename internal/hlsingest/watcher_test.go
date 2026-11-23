@@ -19,7 +19,7 @@ import (
 func newTestWatcher() *Watcher {
 	return NewWatcher(
 		config.Config{},
-		"ch1", "https://origin.example.com/live/master.m3u8", nil, false, "",
+		"ch1", "https://origin.example.com/live/master.m3u8", nil, "",
 		index.NewChannelIndex(index.PublishAVBarrier),
 		queue.NewBroker(4096),
 	)
@@ -258,7 +258,7 @@ func TestDiscoverMasterPlaylist(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	w := NewWatcher(config.Config{}, "ch1", srv.URL+"/master.m3u8", nil, false, "",
+	w := NewWatcher(config.Config{}, "ch1", srv.URL+"/master.m3u8", nil, "",
 		index.NewChannelIndex(index.PublishAVBarrier), queue.NewBroker(16))
 
 	if err := w.discover(context.Background()); err != nil {
@@ -288,7 +288,7 @@ func TestDiscoverBareMediaPlaylist(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	w := NewWatcher(config.Config{}, "ch1", srv.URL+"/index.m3u8", nil, false, "",
+	w := NewWatcher(config.Config{}, "ch1", srv.URL+"/index.m3u8", nil, "",
 		index.NewChannelIndex(index.PublishAVBarrier), queue.NewBroker(16))
 
 	if err := w.discover(context.Background()); err != nil {
@@ -310,7 +310,7 @@ func TestDiscoverRejectsNonPlaylist(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	w := NewWatcher(config.Config{}, "ch1", srv.URL+"/index.m3u8", nil, false, "",
+	w := NewWatcher(config.Config{}, "ch1", srv.URL+"/index.m3u8", nil, "",
 		index.NewChannelIndex(index.PublishAVBarrier), queue.NewBroker(16))
 
 	if err := w.discover(context.Background()); err == nil {
@@ -324,7 +324,7 @@ func TestDiscoverPropagatesHTTPError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	w := NewWatcher(config.Config{}, "ch1", srv.URL+"/index.m3u8", nil, false, "",
+	w := NewWatcher(config.Config{}, "ch1", srv.URL+"/index.m3u8", nil, "",
 		index.NewChannelIndex(index.PublishAVBarrier), queue.NewBroker(16))
 
 	if err := w.discover(context.Background()); err == nil {
@@ -372,10 +372,6 @@ func TestEnqueueNewCarriesKeyMaterial(t *testing.T) {
 	if task.IV[0] != 0x01 || task.IV[15] != 0xef {
 		t.Errorf("IV = %x, want the value from the tag", task.IV)
 	}
-	// Passthrough is the default, so nothing is decrypted during ingest.
-	if task.DecryptOnIngest {
-		t.Error("DecryptOnIngest set on a passthrough channel")
-	}
 
 	// The key URI must be resolvable through the registry the proxy uses.
 	if uri, ok := w.KeyURIForID(hlskey.KeyID(keyURI)); !ok || uri != keyURI {
@@ -395,17 +391,6 @@ func TestEnqueueNewDerivesIVFromSequenceWhenAbsent(t *testing.T) {
 	// 258 = 0x0102 in the low bytes, big-endian (RFC 8216 §5.2).
 	if task.IV[14] != 0x01 || task.IV[15] != 0x02 {
 		t.Errorf("derived IV = %x, want the media sequence number", task.IV)
-	}
-}
-
-func TestEnqueueNewHonoursDecryptMode(t *testing.T) {
-	w := NewWatcher(config.Config{}, "ch1", "https://o.example.com/m.m3u8", nil,
-		true, "", index.NewChannelIndex(index.PublishAVBarrier), queue.NewBroker(64))
-	st := &variantState{}
-	w.enqueueNew(context.Background(), testVariant(), st, encryptedPlaylist(0, 1, "https://drm.example.com/k.bin", ""))
-
-	if task := drain(w.broker)[0]; !task.DecryptOnIngest {
-		t.Error("DecryptOnIngest not set on a decrypt-mode channel")
 	}
 }
 
@@ -541,7 +526,7 @@ func TestDiscoverDemuxedAudioRenditions(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	w := NewWatcher(config.Config{}, "ch1", srv.URL+"/master.m3u8", nil, false, "",
+	w := NewWatcher(config.Config{}, "ch1", srv.URL+"/master.m3u8", nil, "",
 		index.NewChannelIndex(index.PublishAVBarrier), queue.NewBroker(16))
 	if err := w.discover(context.Background()); err != nil {
 		t.Fatalf("discover: %v", err)
@@ -576,7 +561,7 @@ func TestDiscoverMuxedAudioRenditionIgnored(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	w := NewWatcher(config.Config{}, "ch1", srv.URL+"/master.m3u8", nil, false, "",
+	w := NewWatcher(config.Config{}, "ch1", srv.URL+"/master.m3u8", nil, "",
 		index.NewChannelIndex(index.PublishAVBarrier), queue.NewBroker(16))
 	if err := w.discover(context.Background()); err != nil {
 		t.Fatalf("discover: %v", err)
@@ -602,14 +587,14 @@ func TestSourceStateRoundTripsRenditions(t *testing.T) {
 	defer srv.Close()
 
 	// First process: discover writes the state file.
-	w1 := NewWatcher(config.Config{}, "ch1", srv.URL+"/master.m3u8", nil, false, statePath,
+	w1 := NewWatcher(config.Config{}, "ch1", srv.URL+"/master.m3u8", nil, statePath,
 		index.NewChannelIndex(index.PublishAVBarrier), queue.NewBroker(16))
 	if err := w1.discover(context.Background()); err != nil {
 		t.Fatalf("discover: %v", err)
 	}
 
 	// Second process (restart): loads state on construction, without discovery.
-	w2 := NewWatcher(config.Config{}, "ch1", srv.URL+"/master.m3u8", nil, false, statePath,
+	w2 := NewWatcher(config.Config{}, "ch1", srv.URL+"/master.m3u8", nil, statePath,
 		index.NewChannelIndex(index.PublishAVBarrier), queue.NewBroker(16))
 
 	vs := w2.Describe().Variants
@@ -644,7 +629,7 @@ func TestDiscoverDemuxedSubtitles(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	w := NewWatcher(config.Config{}, "ch1", srv.URL+"/master.m3u8", nil, false, "",
+	w := NewWatcher(config.Config{}, "ch1", srv.URL+"/master.m3u8", nil, "",
 		index.NewChannelIndex(index.PublishAVBarrier), queue.NewBroker(16))
 	if err := w.discover(context.Background()); err != nil {
 		t.Fatalf("discover: %v", err)

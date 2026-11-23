@@ -49,7 +49,7 @@ func TestVODPlaylistOutlastsBrokerCapacity(t *testing.T) {
 
 	broker := queue.NewBroker(brokerCap)
 	w := NewWatcher(config.Config{Store: config.StoreConfig{DataDir: t.TempDir()}},
-		"bp", srv.URL+"/master.m3u8", nil, false, "",
+		"bp", srv.URL+"/master.m3u8", nil, "",
 		index.NewChannelIndex(index.PublishAVBarrier), broker)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -136,7 +136,7 @@ func TestFinishedRenditionsSurviveConcurrentAdmissionAndRetries(t *testing.T) {
 	admit := func(channel string) {
 		t.Helper()
 		w := NewWatcher(config.Config{Store: config.StoreConfig{DataDir: t.TempDir()}},
-			channel, origin.URL+"/"+channel+"/master.m3u8", nil, false, "",
+			channel, origin.URL+"/"+channel+"/master.m3u8", nil, "",
 			index.NewChannelIndex(index.PublishAVBarrier), broker)
 		if err := w.Run(ctx); err != nil {
 			t.Fatalf("watcher %s: Run() = %v, want nil for a finished playlist", channel, err)

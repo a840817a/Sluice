@@ -218,7 +218,7 @@ func videoTaskEncrypted(segNo uint64) *queue.SegmentTask {
 
 // A segment decrypted on ingest is validated as the media it is, stored as
 // cleartext, and carries no key material.
-func TestStoreDecryptOnIngest(t *testing.T) {
+func TestStoreDecryptsHLSOnIngest(t *testing.T) {
 	in, ci, dir := newTestIntake(t)
 	key, iv := bytes.Repeat([]byte{7}, 16), bytes.Repeat([]byte{3}, 16)
 	in.inits.protection = HLSDecrypt(fakeKeys{key: key})

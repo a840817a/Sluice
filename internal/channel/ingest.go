@@ -173,7 +173,7 @@ func (p *ingestPipeline) attachSource(id string, cfg Config, chGwCfg gocfg.Confi
 		return
 	}
 
-	hw := hlsingest.NewWatcher(chGwCfg, id, cfg.SourceURL, p.origin, cfg.DecryptOnIngest(),
+	hw := hlsingest.NewWatcher(chGwCfg, id, cfg.SourceURL, p.origin,
 		hlsingest.SourceStatePath(chGwCfg.Store.DataDir, id), p.index, p.broker)
 	hw.SetProgress(p.progress)
 	p.hls = hw

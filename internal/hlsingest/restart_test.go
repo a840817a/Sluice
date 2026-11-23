@@ -38,7 +38,7 @@ func restartedWatcher(segs heldSegments) *Watcher {
 		}
 	}
 	return NewWatcher(config.Config{}, "ch1", "https://origin.example.com/live/master.m3u8",
-		nil, false, "", ci, queue.NewBroker(4096))
+		nil, "", ci, queue.NewBroker(4096))
 }
 
 func TestRestartIngestsIntoTheLatestPeriod(t *testing.T) {

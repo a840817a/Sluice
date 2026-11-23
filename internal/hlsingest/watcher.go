@@ -124,9 +124,6 @@ type Watcher struct {
 	// variant's media sequence).
 	origin *fetch.Origin
 	client *http.Client
-	// decryptOnIngest is the channel's AES-128 policy, stamped onto every
-	// encrypted task so the processor never needs to know channel config.
-	decryptOnIngest bool
 	// statePath is where the discovered source description is persisted so a
 	// restart can serve playlists without re-contacting the origin.
 	statePath string
@@ -168,22 +165,20 @@ func NewWatcher(
 	cfg config.Config,
 	channelID, sourceURL string,
 	origin *fetch.Origin,
-	decryptOnIngest bool,
 	statePath string,
 	ci *index.ChannelIndex,
 	broker *queue.Broker,
 ) *Watcher {
 	w := &Watcher{
-		cfg:             cfg,
-		ci:              ci,
-		broker:          broker,
-		channelID:       channelID,
-		sourceURL:       sourceURL,
-		origin:          origin,
-		decryptOnIngest: decryptOnIngest,
-		statePath:       statePath,
-		client:          &http.Client{Timeout: 30 * time.Second},
-		keyURIs:         make(map[string]string),
+		cfg:       cfg,
+		ci:        ci,
+		broker:    broker,
+		channelID: channelID,
+		sourceURL: sourceURL,
+		origin:    origin,
+		statePath: statePath,
+		client:    &http.Client{Timeout: 30 * time.Second},
+		keyURIs:   make(map[string]string),
 
 		vodVariantTotals: make(map[string]int),
 	}
@@ -845,7 +840,6 @@ func (w *Watcher) buildTask(v variant, seg hlssrc.Segment, periodID string, star
 		task.Encrypted = true
 		task.KeyURI = k.URI
 		task.IV = seg.EffectiveIV()
-		task.DecryptOnIngest = w.decryptOnIngest
 		w.registerKey(k.URI)
 	}
 	return task
