@@ -80,7 +80,7 @@ func isClear(t *testing.T, init []byte) bool {
 
 // The decision for a new AdaptationSet: decrypted only when every
 // representation is encrypted with a supported scheme under a held key.
-func TestPrepareInitDecidesNewAdaptationSet(t *testing.T) {
+func TestDecideInitNewAdaptationSet(t *testing.T) {
 	defer func(d time.Duration) { siblingBackoff = d }(siblingBackoff)
 	siblingBackoff = time.Millisecond
 	video := readFixture(t, "cenc", "video", "avc1", "init.mp4")
@@ -141,9 +141,9 @@ func TestPrepareInitDecidesNewAdaptationSet(t *testing.T) {
 				return tc.sibling, nil
 			}
 			gen := r.generation.Load()
-			got, err := r.PrepareInit(context.Background(), tk, tc.own, false, fetch)
+			got, err := r.prepareInit(context.Background(), tk, tc.own, false, fetch)
 			if err != nil {
-				t.Fatalf("PrepareInit: %v", err)
+				t.Fatalf("prepareInit: %v", err)
 			}
 			as := ASKey{PeriodID: "p0", ASID: "0"}
 			statePath := filepath.Join(store.RepLocation{DataDir: dir, ChannelID: "c", PeriodID: "p0", MediaType: "video", ASID: "0", RepID: "r0"}.ASDir(), StateFileName)
@@ -197,7 +197,7 @@ func TestPrepareInitDecidesNewAdaptationSet(t *testing.T) {
 			// Whatever was decided holds for the next representation.
 			if tc.sibling != nil && !tc.fetchErr {
 				next := task("r1", "r0")
-				got, err := r.PrepareInit(context.Background(), next, tc.sibling, false, func(context.Context, queue.InitRef) ([]byte, error) {
+				got, err := r.prepareInit(context.Background(), next, tc.sibling, false, func(context.Context, queue.InitRef) ([]byte, error) {
 					t.Error("a decided AdaptationSet fetched again")
 					return nil, errors.New("unexpected")
 				})
@@ -218,7 +218,7 @@ func TestPrepareInitDecidesNewAdaptationSet(t *testing.T) {
 // An AdaptationSet that already stores files, or that the index already
 // holds media of, is kept as stored even when every key is held, so it never
 // mixes ciphertext and clear media.
-func TestPrepareInitKeepsAdaptationSetWithStoredMedia(t *testing.T) {
+func TestDecideInitKeepsAdaptationSetWithStoredMedia(t *testing.T) {
 	video := readFixture(t, "cenc", "video", "avc1", "init.mp4")
 	for _, tc := range []struct {
 		name  string
@@ -237,7 +237,7 @@ func TestPrepareInitKeepsAdaptationSetWithStoredMedia(t *testing.T) {
 				}
 			}
 			r := NewRegistry(dir, "c", keySet(t, videoKey))
-			got, err := r.PrepareInit(context.Background(), task("r0"), video, tc.held, nil)
+			got, err := r.prepareInit(context.Background(), task("r0"), video, tc.held, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -253,13 +253,13 @@ func TestPrepareInitKeepsAdaptationSetWithStoredMedia(t *testing.T) {
 // generation, is recorded on disk so a restart still knows it, and ends,
 // with its missing_key warning, once an init of the representation is
 // accepted.
-func TestPrepareInitNewRepresentationOfDecryptedAdaptationSet(t *testing.T) {
+func TestDecideInitNewRepresentationOfDecryptedAdaptationSet(t *testing.T) {
 	video := readFixture(t, "cenc", "video", "avc1", "init.mp4")
 	audio := readFixture(t, "cenc", "audio", "und", "mp4a.40.2", "init.mp4")
 	dir := t.TempDir()
 	as := ASKey{"p0", "0"}
 	r := NewRegistry(dir, "c", keySet(t, videoKey))
-	clearVideo, err := r.PrepareInit(context.Background(), task("r0"), video, false, nil)
+	clearVideo, err := r.prepareInit(context.Background(), task("r0"), video, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +269,7 @@ func TestPrepareInitNewRepresentationOfDecryptedAdaptationSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	gen := r.generation.Load()
-	if _, err := r.PrepareInit(context.Background(), task("r1"), audio, false, nil); err == nil {
+	if _, err := r.prepareInit(context.Background(), task("r1"), audio, false, nil); err == nil {
 		t.Fatal("a representation without a key joined a decrypted AdaptationSet")
 	}
 	if _, _, ok := r.Lookup(as, "r1"); ok {
@@ -301,7 +301,7 @@ func TestPrepareInitNewRepresentationOfDecryptedAdaptationSet(t *testing.T) {
 		t.Error("AddKeys did not change the key epoch")
 	}
 	gen = r.generation.Load()
-	got, err := r.PrepareInit(context.Background(), task("r1"), audio, false, nil)
+	got, err := r.prepareInit(context.Background(), task("r1"), audio, false, nil)
 	if err != nil {
 		t.Fatalf("with its key: %v", err)
 	}
@@ -344,7 +344,7 @@ func TestLoadRestoresDecisions(t *testing.T) {
 	keys := keySet(t, videoKey)
 
 	first := NewRegistry(dir, "c", keys)
-	if _, err := first.PrepareInit(context.Background(), task("v0"), video, false, nil); err != nil {
+	if _, err := first.prepareInit(context.Background(), task("v0"), video, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	// The crash: decrypt.json is written, the clear init is not.
@@ -390,7 +390,7 @@ func TestLoadRestoresDecisions(t *testing.T) {
 	// once the key is known.
 	r.AddKeys([]cenc.Key{mustKey(t, audioKey)})
 	next := &queue.SegmentTask{ChannelID: "c", PeriodID: "p0", ASID: "1", RepID: "a1", MediaType: "audio"}
-	if got, err := r.PrepareInit(context.Background(), next, audio, false, nil); err != nil || !bytes.Equal(got, audio) {
+	if got, err := r.prepareInit(context.Background(), next, audio, false, nil); err != nil || !bytes.Equal(got, audio) {
 		t.Errorf("new representation of a kept AdaptationSet: err %v, init changed %v", err, !bytes.Equal(got, audio))
 	}
 }
@@ -458,7 +458,7 @@ func segTask(n uint64) *queue.SegmentTask {
 func decryptedVideo(t *testing.T, dir string, keys ...string) *Registry {
 	t.Helper()
 	r := NewRegistry(dir, "c", keySet(t, keys...))
-	if _, err := r.PrepareInit(context.Background(), task("v0"), readFixture(t, "cenc", "video", "avc1", "init.mp4"), false, nil); err != nil {
+	if _, err := r.prepareInit(context.Background(), task("v0"), readFixture(t, "cenc", "video", "avc1", "init.mp4"), false, nil); err != nil {
 		t.Fatal(err)
 	}
 	return r
@@ -605,7 +605,7 @@ func TestMissingKeyWarningTracksEachSource(t *testing.T) {
 			}
 		}
 		refuse := func() {
-			if _, err := r.PrepareInit(context.Background(), task("r1"), audio, false, nil); err == nil {
+			if _, err := r.prepareInit(context.Background(), task("r1"), audio, false, nil); err == nil {
 				t.Fatal("r1 joined without its key")
 			}
 		}
@@ -624,7 +624,7 @@ func TestMissingKeyWarningTracksEachSource(t *testing.T) {
 		}
 
 		r.AddKeys([]cenc.Key{mustKey(t, audioKey)})
-		if _, err := r.PrepareInit(context.Background(), task("r1"), audio, false, nil); err != nil {
+		if _, err := r.prepareInit(context.Background(), task("r1"), audio, false, nil); err != nil {
 			t.Fatalf("r1 with its key: %v", err)
 		}
 		if got := kids(r); !slices.Equal(got, []string{missing.KID.String()}) {
@@ -644,7 +644,7 @@ func TestRetriableRefused(t *testing.T) {
 	if err := store.Write(loc.InitPath(), readFixture(t, "cenc", "video", "avc1", "init.mp4")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.PrepareInit(context.Background(), task("r1"), readFixture(t, "cenc", "audio", "und", "mp4a.40.2", "init.mp4"), false, nil); err == nil {
+	if _, err := r.prepareInit(context.Background(), task("r1"), readFixture(t, "cenc", "audio", "und", "mp4a.40.2", "init.mp4"), false, nil); err == nil {
 		t.Fatal("r1 joined without its key")
 	}
 	r1 := []RefusedRep{{AS: ASKey{"p0", "0"}, RepID: "r1"}}
@@ -684,7 +684,7 @@ func TestWarningsKeyUnmatched(t *testing.T) {
 	if ws := r.Warnings(nil, true); len(ws) != 0 {
 		t.Errorf("before any init: %+v, want none", ws)
 	}
-	if _, err := r.PrepareInit(context.Background(), task("r0"), readFixture(t, "cenc", "video", "avc1", "init.mp4"), false, nil); err != nil {
+	if _, err := r.prepareInit(context.Background(), task("r0"), readFixture(t, "cenc", "video", "avc1", "init.mp4"), false, nil); err != nil {
 		t.Fatal(err)
 	}
 	ws := r.Warnings(nil, true)

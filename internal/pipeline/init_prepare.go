@@ -148,24 +148,19 @@ func (pr *initPreparer) prepareOnce(ctx context.Context, task *queue.SegmentTask
 // serves it, at path. On a DASH decrypt channel the registry first decides
 // what to store: data, or its clear form. Every other channel stores data.
 //
-// The init is stored under the registry's HoldInit, so a conversion of the
-// AdaptationSet cannot swap its directory between the decision and the write,
-// and the registry is told once it is written (InitStored), so a conversion
-// it completes starts only when the init is on disk.
+// The registry stores it (StoreInit): a conversion of the AdaptationSet
+// cannot swap its directory between the decision and the write, and one it
+// completes starts only once the init is on disk.
 func (pr *initPreparer) finishInit(ctx context.Context, task *queue.SegmentTask, path string, data []byte) (uint32, error) {
 	if pr.decrypt == nil {
 		return persistInit(path, data)
 	}
-	defer pr.decrypt.HoldInit(dashdecrypt.ASKeyOf(task))()
-	data, err := pr.decrypt.PrepareInit(ctx, task, data, pr.asHeld(task), pr.fetchSibling(task))
-	if err != nil {
-		return 0, fmt.Errorf("prepare init for decryption: %w", err)
-	}
-	n, err := persistInit(path, data)
-	if err == nil {
-		pr.decrypt.InitStored(task)
-	}
-	return n, err
+	var ts uint32
+	err := pr.decrypt.StoreInit(ctx, task, data, pr.asHeld(task), pr.fetchSibling(task), func(b []byte) (err error) {
+		ts, err = persistInit(path, b)
+		return err
+	})
+	return ts, err
 }
 
 // asHeld reports whether the index holds a segment of any representation of
