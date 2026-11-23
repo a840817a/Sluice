@@ -87,6 +87,12 @@ type ParsedAdaptationSet struct {
 	SegBase *ParsedSegmentBase
 }
 
+// Protected reports whether as carries ContentProtection, in any of the
+// forms the parser keeps it.
+func (as *ParsedAdaptationSet) Protected() bool {
+	return len(as.ContentProtections) > 0 || len(as.RawCPs) > 0 || len(as.ParsedContentProtections) > 0
+}
+
 // ParsedRepresentation is one Representation inside an AdaptationSet.
 type ParsedRepresentation struct {
 	ID          string

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/a840817a/sluice/internal/cenc"
+	imdp "github.com/a840817a/sluice/internal/mpd"
 )
 
 // Warning kinds.
@@ -51,11 +52,42 @@ type Warning struct {
 }
 
 // Warnings returns the registry's warnings, AdaptationSet ones in period and
-// AdaptationSet order, then key_unmatched. A missing_key warning lists the
-// KIDs that have no key held now: for a decrypted AdaptationSet, those its
+// AdaptationSet order, then key_unmatched, then, when the channel is not
+// served as HLS (servesHLS false), hls_closed for each AdaptationSet of
+// served, the MPD the channel serves (Serve), that still carries
+// ContentProtection, in MPD order. A missing_key warning lists the KIDs
+// that have no key held now: for a decrypted AdaptationSet, those its
 // refused representations and withheld segments need; for one stored as
 // ciphertext, those its inits need and its latest conversion lacked.
-func (r *Registry) Warnings() []Warning {
+func (r *Registry) Warnings(served *imdp.ParsedMPD, servesHLS bool) []Warning {
+	out := r.stateWarnings()
+	if servesHLS || served == nil {
+		return out
+	}
+	for _, period := range served.Periods {
+		for _, as := range period.AdaptationSets {
+			if !as.Protected() {
+				continue
+			}
+			var kids []string
+			for _, cp := range as.ParsedContentProtections {
+				if cp.DefaultKID != "" {
+					kids = append(kids, strings.ToLower(strings.ReplaceAll(cp.DefaultKID, "-", "")))
+					break
+				}
+			}
+			out = append(out, Warning{
+				Period: period.ID, AdaptationSet: as.ID, Kind: KindHLSClosed, KIDs: kids,
+				Message: fmt.Sprintf("HLS is not served: %s AdaptationSet %s is still encrypted", as.MediaType, as.ID),
+			})
+		}
+	}
+	return out
+}
+
+// stateWarnings is Warnings without hls_closed: what the registry's own
+// state says.
+func (r *Registry) stateWarnings() []Warning {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	out := make([]Warning, 0, len(r.notes)+1)

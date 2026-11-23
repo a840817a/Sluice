@@ -98,9 +98,7 @@ func (v vodAsset) capture(rt *Runtime, candidate *index.ChannelIndex) (vodArtifa
 	// A period put back from its saved origin MPD still carries the
 	// ContentProtection of AdaptationSets this channel decrypted, and the
 	// representations it refused.
-	if rt.decrypt != nil {
-		originMPD = stripDecrypted(originMPD, rt.decrypt)
-	}
+	originMPD = rt.served(originMPD)
 	if originMPD != sv.ParsedMPD {
 		sv.ParsedMPD = originMPD
 		sv.Tracks = rt.tracks(originMPD)

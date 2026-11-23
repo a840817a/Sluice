@@ -176,6 +176,8 @@ func buildStatus(rt *Runtime) ChannelStatus {
 	if w := rt.vodWarnings.Load(); w != nil {
 		s.VODWarnings = *w
 	}
-	s.DecryptWarnings = rt.decryptWarnings(sv.ParsedMPD, sv.Tracks.ServesHLS)
+	if rt.decrypt != nil {
+		s.DecryptWarnings = rt.decrypt.Warnings(sv.ParsedMPD, sv.Tracks.ServesHLS)
+	}
 	return s
 }
