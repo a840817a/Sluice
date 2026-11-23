@@ -5,11 +5,9 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/a840817a/sluice/internal/config"
-	"github.com/a840817a/sluice/internal/dashdecrypt"
 	"github.com/a840817a/sluice/internal/fetch"
 	"github.com/a840817a/sluice/internal/index"
 	"github.com/a840817a/sluice/internal/metrics"
@@ -61,17 +59,6 @@ type Processor struct {
 	channelID string
 	intake    *Intake
 	inits     *initPreparer
-	keys      KeyFetcher
-	// warmedKeys tracks key server URIs already fetched into the key cache, so
-	// a passthrough channel captures each key on disk exactly once while the
-	// key server is still alive. Guarded by warmedMu because the reset-on-failure
-	// happens in a background goroutine.
-	warmedKeys map[string]bool
-	warmedMu   sync.Mutex
-	// warmWG counts in-flight key-warming goroutines so Run can join them before
-	// returning. Without it a stopped channel keeps a key fetch — and its write
-	// into the key cache — running for up to keyFetchTimeout.
-	warmWG sync.WaitGroup
 	// keyCtx roots every content-key request in the channel's lifetime. It is
 	// replaced by Run with the context the channel was started under; the
 	// Background default only applies to a Processor driven directly by a test.
@@ -115,40 +102,33 @@ func (p *Processor) SetProgress(c *progress.Counters) {
 func NewProcessor(cfg config.Config, channelID string, ci *index.ChannelIndex, broker *queue.Broker) *Processor {
 	inits := newInitPreparer(cfg, ci)
 	return &Processor{
-		cfg:        cfg,
-		ci:         ci,
-		broker:     broker,
-		channelID:  channelID,
-		intake:     newIntake(cfg, channelID, ci, inits),
-		inits:      inits,
-		warmedKeys: make(map[string]bool),
-		keyCtx:     context.Background(),
-		exclusive:  make(chan exclusiveWork),
-		stopped:    make(chan struct{}),
+		cfg:       cfg,
+		ci:        ci,
+		broker:    broker,
+		channelID: channelID,
+		intake:    newIntake(cfg, channelID, ci, inits),
+		inits:     inits,
+		keyCtx:    context.Background(),
+		exclusive: make(chan exclusiveWork),
+		stopped:   make(chan struct{}),
 	}
 }
 
-// SetKeyFetcher attaches the key source used for decrypt-on-ingest channels.
-// Must be called before Run.
-func (p *Processor) SetKeyFetcher(k KeyFetcher) {
-	p.keys = k
-	p.intake.SetKeyFetcher(k)
-}
-
-// SetDecryptor attaches the registry of a DASH channel in key mode decrypt.
-// Must be called before Run.
-func (p *Processor) SetDecryptor(r *dashdecrypt.Registry) { p.inits.decrypt = r }
+// SetProtection sets what the channel's key mode does to the segments and
+// inits it stores; without it they are stored as fetched (Clear). Must be
+// called before Run.
+func (p *Processor) SetProtection(pr Protection) { p.inits.protection = pr }
 
 // Run starts consuming Results from pool until ctx is cancelled.
 //
-// It does not return until any key-warming goroutine it started has finished,
-// so a caller that cancels ctx and waits for Run knows nothing is still writing
-// to the channel's key cache.
+// It does not return until the key warming its protection started has
+// finished, so a caller that cancels ctx and waits for Run knows nothing is
+// still writing to the channel's key cache.
 func (p *Processor) Run(ctx context.Context, pool *fetch.Pool) {
 	p.keyCtx = ctx
 	p.inits.download = pool.Fetcher()
 	defer close(p.stopped)
-	defer p.warmWG.Wait()
+	defer p.inits.protection.wait()
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 	gate := initGate{
@@ -167,9 +147,7 @@ func (p *Processor) Run(ctx context.Context, pool *fetch.Pool) {
 		tick:      ticker.C,
 		exclusive: p.exclusive,
 	}
-	if p.inits.decrypt != nil {
-		gate.keyEpoch = p.inits.decrypt.KeyEpoch
-	}
+	gate.keyEpoch = p.inits.protection.KeyEpoch
 	gate.run(ctx, pool.Results())
 }
 
@@ -203,13 +181,6 @@ func (p *Processor) handle(res fetch.Result) {
 		return
 	}
 
-	// Passthrough stores the ciphertext as-is, but the key is captured into
-	// the (disk-backed) cache now, while the key server is reachable, so the
-	// channel can still serve the key after the key server goes away.
-	if task.Encrypted && !task.DecryptOnIngest {
-		p.warmKey(task.KeyURI)
-	}
-
 	out := p.intake.Store(p.keyCtx, task, res.Data)
 	if !out.Stored {
 		switch out.Stage {
@@ -233,35 +204,4 @@ func (p *Processor) handle(res fetch.Result) {
 	if out.Published > 0 {
 		metrics.SegmentsPublished.WithLabelValues(p.channelID, task.MediaType).Add(float64(out.Published))
 	}
-}
-
-// warmKey fetches a content key from the key server into the cache once, off
-// the ingest path so a slow key server never stalls segment processing. For
-// passthrough channels the cache is disk-backed, so this is what captures the
-// key for restart recovery.
-func (p *Processor) warmKey(uri string) {
-	if uri == "" || p.keys == nil {
-		return
-	}
-	p.warmedMu.Lock()
-	if p.warmedKeys[uri] {
-		p.warmedMu.Unlock()
-		return
-	}
-	p.warmedKeys[uri] = true
-	p.warmedMu.Unlock()
-
-	p.warmWG.Add(1)
-	go func() {
-		defer p.warmWG.Done()
-		ctx, cancel := context.WithTimeout(p.keyCtx, keyFetchTimeout)
-		defer cancel()
-		if _, err := p.keys.Get(ctx, uri); err != nil {
-			slog.Warn("key warm failed", "channel", p.channelID, "err", err)
-			// Allow a later segment to retry, since the key was not captured.
-			p.warmedMu.Lock()
-			p.warmedKeys[uri] = false
-			p.warmedMu.Unlock()
-		}
-	}()
 }

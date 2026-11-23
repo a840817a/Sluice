@@ -38,7 +38,7 @@ func TestEndListProgressReportsWhoHasEnded(t *testing.T) {
 	defer srv.Close()
 
 	w := NewWatcher(config.Config{Store: config.StoreConfig{DataDir: t.TempDir()}},
-		"ch1", srv.URL+"/master.m3u8", nil, false, "",
+		"ch1", srv.URL+"/master.m3u8", nil, "",
 		index.NewChannelIndex(index.PublishAVBarrier), queue.NewBroker(64))
 
 	ctx, cancel := context.WithCancel(context.Background())

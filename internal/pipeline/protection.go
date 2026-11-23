@@ -1,0 +1,184 @@
+package pipeline
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+
+	"github.com/a840817a/sluice/internal/dashdecrypt"
+	"github.com/a840817a/sluice/internal/hlskey"
+	"github.com/a840817a/sluice/internal/queue"
+)
+
+// Protection is what a channel's key mode does to the segments and inits it
+// ingests: whether they are decrypted before they are stored, and whether
+// what is stored still needs a key. A channel has one, chosen when its
+// pipeline is assembled, so no segment has to work its key mode out again.
+type Protection interface {
+	// Segment returns what to store of task's media segment, fetched as
+	// data. keyed reports that it is still encrypted with task's HLS key,
+	// so it can only be checked for length and its key line is recorded. A
+	// segment it returns an error for is not stored.
+	Segment(ctx context.Context, task *queue.SegmentTask, data []byte) (out []byte, keyed bool, err error)
+	// StoreInit stores, with write, the init of task's representation that
+	// the origin serves as orig. held reports whether the index holds a
+	// segment of task's AdaptationSet, and fetch fetches the init of another
+	// of its representations.
+	StoreInit(ctx context.Context, task *queue.SegmentTask, orig []byte, held func() bool, fetch dashdecrypt.FetchInit, write func([]byte) error) error
+	// KeyEpoch changes each time content keys are added; it is constant for
+	// a channel that never adds any.
+	KeyEpoch() uint64
+	// wait returns once nothing Segment started in the background is still
+	// running.
+	wait()
+}
+
+// Clear stores segments and inits as fetched.
+func Clear() Protection { return clearProtection{} }
+
+type clearProtection struct{}
+
+// Segment reports a segment marked encrypted as keyed: it is stored as the
+// ciphertext it was fetched as.
+func (clearProtection) Segment(_ context.Context, task *queue.SegmentTask, data []byte) ([]byte, bool, error) {
+	return data, task.Encrypted, nil
+}
+
+func (clearProtection) StoreInit(_ context.Context, _ *queue.SegmentTask, orig []byte, _ func() bool, _ dashdecrypt.FetchInit, write func([]byte) error) error {
+	return write(orig)
+}
+
+func (clearProtection) KeyEpoch() uint64 { return 0 }
+
+func (clearProtection) wait() {}
+
+// HLSPassthrough stores AES-128 ciphertext as fetched, and captures the key of
+// each encrypted segment into keys, off the segment's path so a slow key
+// server never stalls ingest. The cache is disk-backed, so a key captured
+// while the key server is reachable can still be served after it goes away.
+func HLSPassthrough(keys KeyFetcher) Protection {
+	return &hlsPassthrough{keys: keys, warmed: make(map[string]bool)}
+}
+
+type hlsPassthrough struct {
+	clearProtection
+	keys KeyFetcher
+	// warmed tracks key server URIs already fetched into the key cache, so
+	// each key is captured exactly once. Guarded by mu because the
+	// reset-on-failure happens in a background goroutine.
+	mu     sync.Mutex
+	warmed map[string]bool
+	// wg counts in-flight key-warming goroutines so wait can join them.
+	// Without it a stopped channel keeps a key fetch — and its write into
+	// the key cache — running for up to keyFetchTimeout.
+	wg sync.WaitGroup
+}
+
+func (p *hlsPassthrough) Segment(ctx context.Context, task *queue.SegmentTask, data []byte) ([]byte, bool, error) {
+	if !task.Encrypted {
+		return data, false, nil
+	}
+	p.warm(ctx, task.KeyURI)
+	return data, true, nil
+}
+
+// warm fetches the key at uri into the cache once, on a goroutine of its own
+// rooted at ctx and bounded by keyFetchTimeout.
+func (p *hlsPassthrough) warm(ctx context.Context, uri string) {
+	if uri == "" || p.keys == nil {
+		return
+	}
+	p.mu.Lock()
+	if p.warmed[uri] {
+		p.mu.Unlock()
+		return
+	}
+	p.warmed[uri] = true
+	p.mu.Unlock()
+
+	p.wg.Add(1)
+	go func() {
+		defer p.wg.Done()
+		ctx, cancel := context.WithTimeout(ctx, keyFetchTimeout)
+		defer cancel()
+		if _, err := p.keys.Get(ctx, uri); err != nil {
+			slog.Warn("key warm failed", "err", err)
+			// Allow a later segment to retry, since the key was not captured.
+			p.mu.Lock()
+			p.warmed[uri] = false
+			p.mu.Unlock()
+		}
+	}()
+}
+
+func (p *hlsPassthrough) wait() { p.wg.Wait() }
+
+// HLSDecrypt decrypts each AES-128 segment with its key from keys before it is
+// stored, so what is stored is cleartext and carries no key.
+func HLSDecrypt(keys KeyFetcher) Protection { return hlsDecrypt{keys: keys} }
+
+type hlsDecrypt struct {
+	clearProtection
+	keys KeyFetcher
+}
+
+func (p hlsDecrypt) Segment(ctx context.Context, task *queue.SegmentTask, data []byte) ([]byte, bool, error) {
+	if !task.Encrypted {
+		return data, false, nil
+	}
+	plain, err := decryptAES128(ctx, p.keys, task, data)
+	return plain, false, err
+}
+
+// decryptAES128 resolves the segment's content key and decrypts it.
+func decryptAES128(ctx context.Context, keys KeyFetcher, task *queue.SegmentTask, data []byte) ([]byte, error) {
+	if keys == nil {
+		return nil, errors.New("no key fetcher configured for an encrypted channel")
+	}
+	if task.KeyURI == "" {
+		return nil, errors.New("encrypted segment has no key URI")
+	}
+	// The fetch is bounded so a hung key server cannot stall a worker forever,
+	// and rooted at the channel's context so stopping the channel does not have
+	// to wait out that bound.
+	ctx, cancel := context.WithTimeout(ctx, keyFetchTimeout)
+	defer cancel()
+
+	key, err := keys.Get(ctx, task.KeyURI)
+	if err != nil {
+		return nil, fmt.Errorf("fetch key: %w", err)
+	}
+	return hlskey.Decrypt(data, key, task.IV)
+}
+
+// DASHDecrypt decrypts, in place, the fMP4 media of the AdaptationSets r
+// decrypts, and stores the init r decides on. A segment it cannot decrypt is
+// dropped, since its AdaptationSet is stored clear; one whose samples rotate
+// to a KID without a key is fetched again once the key is added
+// (dashdecrypt.Registry.AddKeys).
+func DASHDecrypt(r *dashdecrypt.Registry) Protection { return dashDecrypt{r: r} }
+
+type dashDecrypt struct {
+	clearProtection
+	r *dashdecrypt.Registry
+}
+
+func (p dashDecrypt) Segment(_ context.Context, task *queue.SegmentTask, data []byte) ([]byte, bool, error) {
+	if task.Format == queue.FormatFMP4 {
+		if err := p.r.DecryptSegment(task, data); err != nil {
+			return nil, false, err
+		}
+	}
+	return data, task.Encrypted, nil
+}
+
+// StoreInit lets the registry store the init: a conversion of the
+// AdaptationSet cannot swap its directory between the decision and the
+// write, and one it completes starts only once the init is on disk.
+func (p dashDecrypt) StoreInit(ctx context.Context, task *queue.SegmentTask, orig []byte, held func() bool, fetch dashdecrypt.FetchInit, write func([]byte) error) error {
+	return p.r.StoreInit(ctx, task, orig, held(), fetch, write)
+}
+
+func (p dashDecrypt) KeyEpoch() uint64 { return p.r.KeyEpoch() }

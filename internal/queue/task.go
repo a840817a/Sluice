@@ -59,14 +59,6 @@ type HLSFields struct {
 	Encrypted bool
 	KeyURI    string
 	IV        []byte
-
-	// DecryptOnIngest asks the processor to decrypt before storing, so the
-	// segment lands on disk as cleartext and the outbound playlist carries no
-	// EXT-X-KEY. When false the ciphertext is stored and served untouched, and
-	// players fetch the key through the gateway's key proxy. Which mode applies
-	// is a per-channel setting resolved by the source, keeping the processor
-	// free of channel policy.
-	DecryptOnIngest bool
 }
 
 // InitRef locates one representation's init segment at the origin: what a

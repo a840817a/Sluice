@@ -185,6 +185,7 @@ func TestStoreTS(t *testing.T) {
 // keeps the key material the playlist must re-advertise.
 func TestStorePassthroughCiphertext(t *testing.T) {
 	in, ci, dir := newTestIntake(t)
+	in.inits.protection = HLSPassthrough(nil)
 	task := videoTask(1, queue.FormatTS)
 	iv := bytes.Repeat([]byte{9}, 16)
 	task.Encrypted, task.KeyURI, task.IV, task.PersistMeta = true, "https://keys/k1", iv, true
@@ -217,12 +218,12 @@ func videoTaskEncrypted(segNo uint64) *queue.SegmentTask {
 
 // A segment decrypted on ingest is validated as the media it is, stored as
 // cleartext, and carries no key material.
-func TestStoreDecryptOnIngest(t *testing.T) {
+func TestStoreDecryptsHLSOnIngest(t *testing.T) {
 	in, ci, dir := newTestIntake(t)
 	key, iv := bytes.Repeat([]byte{7}, 16), bytes.Repeat([]byte{3}, 16)
-	in.SetKeyFetcher(fakeKeys{key: key})
+	in.inits.protection = HLSDecrypt(fakeKeys{key: key})
 	task := videoTask(1, queue.FormatTS)
-	task.Encrypted, task.DecryptOnIngest, task.KeyURI, task.IV = true, true, "https://keys/k1", iv
+	task.Encrypted, task.KeyURI, task.IV = true, "https://keys/k1", iv
 	plain := tsSegment()
 
 	out := in.Store(context.Background(), task, encrypt(t, plain, key, iv))
@@ -236,7 +237,7 @@ func TestStoreDecryptOnIngest(t *testing.T) {
 		t.Errorf("cleartext segment carries key %q %x", seg.KeyURI, seg.IV)
 	}
 
-	in.SetKeyFetcher(fakeKeys{err: errors.New("key server down")})
+	in.inits.protection = HLSDecrypt(fakeKeys{err: errors.New("key server down")})
 	task2 := *task
 	task2.SegNo = 2
 	if out := in.Store(context.Background(), &task2, encrypt(t, plain, key, iv)); out.Stored || out.Stage != StageDecrypt || out.Retry {

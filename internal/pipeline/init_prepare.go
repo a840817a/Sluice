@@ -38,9 +38,9 @@ type initPreparer struct {
 	// only reuses inits already on disk.
 	download initDownloader
 	prog     *progress.Counters
-	// decrypt decides which inits of a DASH decrypt channel are stored
-	// clear. Nil for every other channel, whose inits are stored as fetched.
-	decrypt *dashdecrypt.Registry
+	// protection stores each init, and Intake protects the channel's
+	// segments with it too. Clear unless the processor was given another.
+	protection Protection
 
 	mu sync.Mutex
 	// timescales holds only validated, persisted init timescales, keyed by
@@ -49,7 +49,7 @@ type initPreparer struct {
 }
 
 func newInitPreparer(cfg config.Config, ci *index.ChannelIndex) *initPreparer {
-	return &initPreparer{cfg: cfg, ci: ci, timescales: make(map[string]uint32)}
+	return &initPreparer{cfg: cfg, ci: ci, protection: Clear(), timescales: make(map[string]uint32)}
 }
 
 // timescale returns the track timescale of the usable init at path, reading
@@ -145,18 +145,11 @@ func (pr *initPreparer) prepareOnce(ctx context.Context, task *queue.SegmentTask
 }
 
 // finishInit persists data, the init of task's representation as the origin
-// serves it, at path. On a DASH decrypt channel the registry first decides
-// what to store: data, or its clear form. Every other channel stores data.
-//
-// The registry stores it (StoreInit): a conversion of the AdaptationSet
-// cannot swap its directory between the decision and the write, and one it
-// completes starts only once the init is on disk.
+// serves it, at path, as the channel's protection decides: on a DASH decrypt
+// channel data or its clear form, on every other channel data.
 func (pr *initPreparer) finishInit(ctx context.Context, task *queue.SegmentTask, path string, data []byte) (uint32, error) {
-	if pr.decrypt == nil {
-		return persistInit(path, data)
-	}
 	var ts uint32
-	err := pr.decrypt.StoreInit(ctx, task, data, pr.asHeld(task), pr.fetchSibling(task), func(b []byte) (err error) {
+	err := pr.protection.StoreInit(ctx, task, data, func() bool { return pr.asHeld(task) }, pr.fetchSibling(task), func(b []byte) (err error) {
 		ts, err = persistInit(path, b)
 		return err
 	})
