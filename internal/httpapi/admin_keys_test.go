@@ -1,8 +1,6 @@
 package httpapi
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,7 +9,6 @@ import (
 	"testing"
 
 	ch "github.com/a840817a/sluice/internal/channel"
-	"github.com/go-chi/chi/v5"
 )
 
 const (
@@ -37,30 +34,37 @@ func dashDecryptChannel(keys ...string) ch.Config {
 	}
 }
 
-func postKeys(admin *AdminServer, id string, body any) *httptest.ResponseRecorder {
-	var buf bytes.Buffer
-	switch b := body.(type) {
-	case string:
-		buf.WriteString(b)
-	default:
-		_ = json.NewEncoder(&buf).Encode(b)
+// storedFixture is a gateway holding channel id in its store without
+// running it, as a channel left stopped is.
+func storedFixture(t *testing.T, id string, cfg ch.Config) *fixture {
+	t.Helper()
+	f := newFixture(t, withStoredChannel(id, cfg))
+	if err := f.mgr.Stop(id); err != nil {
+		t.Fatal(err)
 	}
-	req := httptest.NewRequest(http.MethodPost, "/admin/api/channels/"+id+"/keys", &buf)
-	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add("channelID", id)
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
-	w := httptest.NewRecorder()
-	admin.handleAddKeys(w, req)
-	return w
+	return f
 }
 
-func storedKeys(t *testing.T, admin *AdminServer, id string) []string {
+// postKeys adds keys to channel id; a string body is sent as it is.
+func postKeys(f *fixture, id string, body any) *httptest.ResponseRecorder {
+	if b, ok := body.(string); ok {
+		body = strings.NewReader(b)
+	}
+	return f.admin(http.MethodPost, "/admin/api/channels/"+id+"/keys", body)
+}
+
+func storedKeys(t *testing.T, f *fixture, id string) []string {
 	t.Helper()
-	cfg, ok := storeOf(t, admin).Get(id)
+	cfg, ok := f.store.Get(id)
 	if !ok {
 		t.Fatalf("channel %q missing from the store", id)
 	}
 	return cfg.ContentKeys
+}
+
+// hasChannel reports whether the admin API knows channel id.
+func hasChannel(f *fixture, id string) bool {
+	return f.admin(http.MethodGet, "/admin/api/channels/"+id+"/status", nil).Code == http.StatusOK
 }
 
 // assertNoKeyValues fails if body holds the value half of any key.
@@ -74,11 +78,8 @@ func assertNoKeyValues(t *testing.T, what, body string, keys ...string) {
 }
 
 func TestAdminListNeverShowsKeyValues(t *testing.T) {
-	admin := newTestAdminServer(t)
-	if err := storeOf(t, admin).Put("d", dashDecryptChannel(keyA, keyB)); err != nil {
-		t.Fatal(err)
-	}
-	w := adminCall(admin.handleListChannels, http.MethodGet, "/admin/api/channels", nil)
+	f := storedFixture(t, "d", dashDecryptChannel(keyA, keyB))
+	w := f.admin(http.MethodGet, "/admin/api/channels", nil)
 	if w.Code != http.StatusOK {
 		t.Fatalf("list: %d %s", w.Code, w.Body.String())
 	}
@@ -103,22 +104,21 @@ func TestAdminListNeverShowsKeyValues(t *testing.T) {
 }
 
 func TestAdminCreateRejectsContentKeysOnHLS(t *testing.T) {
-	admin := newTestAdminServer(t)
-	t.Cleanup(admin.manager.StopAll)
+	f := newFixture(t)
 
 	for name, body := range map[string]map[string]any{
 		"keys on an hls channel": {"id": "bad", "source_url": "http://127.0.0.1:1/m.m3u8", "source_type": "hls",
 			"content_keys": []string{keyA}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			w := adminExec(admin, http.MethodPost, "/admin/api/channels", body, nil)
+			w := f.admin(http.MethodPost, "/admin/api/channels", body)
 			if w.Code != http.StatusBadRequest {
 				t.Errorf("got %d %s, want 400", w.Code, w.Body.String())
 			}
 			assertNoKeyValues(t, "error body", w.Body.String(), keyA)
 		})
 	}
-	if admin.manager.HasChannel("bad") {
+	if hasChannel(f, "bad") {
 		t.Error("a rejected create left a channel behind")
 	}
 }
@@ -126,12 +126,11 @@ func TestAdminCreateRejectsContentKeysOnHLS(t *testing.T) {
 // Creating a DASH decrypt channel checks its keys: at least one, each
 // "kid:key" in hex, no KID twice. The error never echoes a key value.
 func TestAdminCreateDASHDecryptChecksKeys(t *testing.T) {
-	admin := newTestAdminServer(t)
-	t.Cleanup(admin.manager.StopAll)
+	f := newFixture(t)
 	create := func(id string, keys []string) *httptest.ResponseRecorder {
-		return adminExec(admin, http.MethodPost, "/admin/api/channels", map[string]any{
+		return f.admin(http.MethodPost, "/admin/api/channels", map[string]any{
 			"id": id, "source_url": "http://127.0.0.1:1/m.mpd", "key_mode": "decrypt", "content_keys": keys,
-		}, nil)
+		})
 	}
 
 	for name, keys := range map[string][]string{
@@ -149,7 +148,7 @@ func TestAdminCreateDASHDecryptChecksKeys(t *testing.T) {
 			assertNoKeyValues(t, "error body", w.Body.String(), append(keys, keyA, keyB, keyAAgain)...)
 		})
 	}
-	if admin.manager.HasChannel("bad") {
+	if hasChannel(f, "bad") {
 		t.Error("a rejected create left a channel behind")
 	}
 
@@ -158,25 +157,22 @@ func TestAdminCreateDASHDecryptChecksKeys(t *testing.T) {
 		t.Fatalf("create with two keys: %d %s", w.Code, w.Body.String())
 	}
 	assertNoKeyValues(t, "create response", w.Body.String(), keyA, keyB)
-	if got := storedKeys(t, admin, "good"); !slices.Equal(got, []string{keyA, keyB}) {
+	if got := storedKeys(t, f, "good"); !slices.Equal(got, []string{keyA, keyB}) {
 		t.Errorf("stored keys = %d entries, want the two given", len(got))
 	}
 }
 
 func TestAdminUpdateKeyModeIsImmutable(t *testing.T) {
-	admin := newTestAdminServer(t)
+	f := newFixture(t)
 	cfg := liveChannel()
 	cfg.KeyMode = ch.KeyModeDecrypt
-	if _, err := createChannel(admin.manager, context.Background(), "c", cfg); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(admin.manager.StopAll)
+	f.createChannel("c", cfg)
 	put := func(extra map[string]any) *httptest.ResponseRecorder {
 		body := map[string]any{"source_url": cfg.SourceURL, "source_type": "hls"}
 		for k, v := range extra {
 			body[k] = v
 		}
-		return adminExec(admin, http.MethodPut, "/admin/api/channels/c", body, map[string]string{"channelID": "c"})
+		return f.admin(http.MethodPut, "/admin/api/channels/c", body)
 	}
 
 	for name, extra := range map[string]map[string]any{
@@ -186,7 +182,7 @@ func TestAdminUpdateKeyModeIsImmutable(t *testing.T) {
 			t.Errorf("%s: got %d %s, want 400", name, w.Code, w.Body.String())
 		}
 	}
-	if got, _ := storeOf(t, admin).Get("c"); got.KeyMode != ch.KeyModeDecrypt {
+	if got, _ := f.store.Get("c"); got.KeyMode != ch.KeyModeDecrypt {
 		t.Errorf("stored KeyMode = %q after rejected edits, want decrypt", got.KeyMode)
 	}
 	// Repeating the current mode, or leaving it out, is not a change.
@@ -198,7 +194,7 @@ func TestAdminUpdateKeyModeIsImmutable(t *testing.T) {
 			t.Errorf("%s: got %d %s, want 200", name, w.Code, w.Body.String())
 		}
 	}
-	if got, _ := storeOf(t, admin).Get("c"); got.KeyMode != ch.KeyModeDecrypt {
+	if got, _ := f.store.Get("c"); got.KeyMode != ch.KeyModeDecrypt {
 		t.Errorf("stored KeyMode = %q after an edit that omitted it, want decrypt", got.KeyMode)
 	}
 }
@@ -212,18 +208,14 @@ func TestAdminUpdateKeepsStoredContentKeys(t *testing.T) {
 		"mode repeated":  {"key_mode": "decrypt", "content_keys": []string{keyB}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			admin := newTestAdminServer(t)
-			if err := storeOf(t, admin).Put("d", dashDecryptChannel(keyA)); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(admin.manager.StopAll)
+			f := storedFixture(t, "d", dashDecryptChannel(keyA))
 			body["source_url"] = "http://127.0.0.1:1/other.mpd"
 			body["title"] = "edited"
-			w := adminExec(admin, http.MethodPut, "/admin/api/channels/d", body, map[string]string{"channelID": "d"})
+			w := f.admin(http.MethodPut, "/admin/api/channels/d", body)
 			if w.Code != http.StatusOK {
 				t.Fatalf("got %d %s", w.Code, w.Body.String())
 			}
-			got, _ := storeOf(t, admin).Get("d")
+			got, _ := f.store.Get("d")
 			if !slices.Equal(got.ContentKeys, []string{keyA}) || got.KeyMode != ch.KeyModeDecrypt || got.Title != "edited" {
 				t.Errorf("stored = keys %v mode %q title %q, want the original keys and mode with the new title",
 					got.ContentKeys, got.KeyMode, got.Title)
@@ -233,18 +225,14 @@ func TestAdminUpdateKeepsStoredContentKeys(t *testing.T) {
 }
 
 func TestAdminUpdateSourceTypeCannotStrandKeys(t *testing.T) {
-	admin := newTestAdminServer(t)
-	if err := storeOf(t, admin).Put("d", dashDecryptChannel(keyA)); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(admin.manager.StopAll)
-	w := adminExec(admin, http.MethodPut, "/admin/api/channels/d",
-		map[string]any{"source_url": "http://127.0.0.1:1/m.m3u8", "source_type": "hls"}, map[string]string{"channelID": "d"})
+	f := storedFixture(t, "d", dashDecryptChannel(keyA))
+	w := f.admin(http.MethodPut, "/admin/api/channels/d",
+		map[string]any{"source_url": "http://127.0.0.1:1/m.m3u8", "source_type": "hls"})
 	if w.Code != http.StatusBadRequest {
 		t.Errorf("dash decrypt -> hls: got %d %s, want 400", w.Code, w.Body.String())
 	}
 	assertNoKeyValues(t, "error body", w.Body.String(), keyA)
-	if got, _ := storeOf(t, admin).Get("d"); got.SourceType != "" {
+	if got, _ := f.store.Get("d"); got.SourceType != "" {
 		t.Errorf("rejected edit changed SourceType to %q", got.SourceType)
 	}
 }
@@ -256,16 +244,12 @@ const recreateHint = "delete the channel and create it again"
 // Both edits a decrypt channel cannot take, a new key_mode and a source type
 // that strands its keys, say in their 400 how to get there instead.
 func TestAdminFixedSettingErrorsSayRecreate(t *testing.T) {
-	admin := newTestAdminServer(t)
-	if err := storeOf(t, admin).Put("d", dashDecryptChannel(keyA)); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(admin.manager.StopAll)
+	f := storedFixture(t, "d", dashDecryptChannel(keyA))
 	for name, body := range map[string]map[string]any{
 		"key_mode":    {"source_url": "http://127.0.0.1:1/m.mpd", "key_mode": "passthrough"},
 		"source_type": {"source_url": "http://127.0.0.1:1/m.m3u8", "source_type": "hls"},
 	} {
-		w := adminExec(admin, http.MethodPut, "/admin/api/channels/d", body, map[string]string{"channelID": "d"})
+		w := f.admin(http.MethodPut, "/admin/api/channels/d", body)
 		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), recreateHint) {
 			t.Errorf("%s edit: got %d %s, want 400 containing %q", name, w.Code, w.Body.String(), recreateHint)
 		}
@@ -312,11 +296,8 @@ func TestAdminAddKeys(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			admin := newTestAdminServer(t)
-			if err := storeOf(t, admin).Put("d", tc.seed); err != nil {
-				t.Fatal(err)
-			}
-			w := postKeys(admin, "d", tc.body)
+			f := storedFixture(t, "d", tc.seed)
+			w := postKeys(f, "d", tc.body)
 			if w.Code != tc.want.code {
 				t.Fatalf("got %d %s, want %d", w.Code, w.Body.String(), tc.want.code)
 			}
@@ -332,7 +313,7 @@ func TestAdminAddKeys(t *testing.T) {
 					t.Errorf("added_kids = %v, want %v", resp.AddedKIDs, tc.want.kids)
 				}
 			}
-			if got := storedKeys(t, admin, "d"); !slices.Equal(got, tc.want.keys) {
+			if got := storedKeys(t, f, "d"); !slices.Equal(got, tc.want.keys) {
 				t.Errorf("stored keys = %v, want %v", got, tc.want.keys)
 			}
 		})
@@ -340,8 +321,8 @@ func TestAdminAddKeys(t *testing.T) {
 }
 
 func TestAdminAddKeysUnknownChannel(t *testing.T) {
-	admin := newTestAdminServer(t)
-	if w := postKeys(admin, "nope", map[string]any{"content_keys": []string{keyA}}); w.Code != http.StatusNotFound {
+	f := newFixture(t)
+	if w := postKeys(f, "nope", map[string]any{"content_keys": []string{keyA}}); w.Code != http.StatusNotFound {
 		t.Errorf("got %d %s, want 404", w.Code, w.Body.String())
 	}
 }
@@ -349,35 +330,30 @@ func TestAdminAddKeysUnknownChannel(t *testing.T) {
 // Added keys reach the running channel without a restart, and survive the
 // next edit.
 func TestAdminAddKeysHotAppliesToRunningChannel(t *testing.T) {
-	admin := newTestAdminServer(t)
-	if err := storeOf(t, admin).Put("d", dashDecryptChannel(keyA)); err != nil {
-		t.Fatal(err)
-	}
-	if err := admin.manager.Restart(context.Background(), "d"); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	rt := admin.manager.Get("d")
-	t.Cleanup(admin.manager.StopAll)
+	f := newFixture(t, withStoredChannel("d", dashDecryptChannel(keyA)))
+	started := f.waitStatus("d", "the channel to run", func(st ch.ChannelStatus) bool {
+		return st.Running && st.Progress != nil
+	}).Progress.StartedAt
 
-	if w := postKeys(admin, "d", map[string]any{"content_keys": []string{keyB}}); w.Code != http.StatusOK {
+	if w := postKeys(f, "d", map[string]any{"content_keys": []string{keyB}}); w.Code != http.StatusOK {
 		t.Fatalf("got %d %s", w.Code, w.Body.String())
 	}
-	if now := admin.manager.Get("d"); now != rt {
+	if now := f.status("d").Progress; now == nil || !now.StartedAt.Equal(started) {
 		t.Error("adding keys replaced the runtime")
 	}
-	if got := rt.Config().ContentKeys; !slices.Equal(got, []string{keyA, keyB}) {
+	if got := f.runningConfig("d").ContentKeys; !slices.Equal(got, []string{keyA, keyB}) {
 		t.Errorf("running config keys = %v, want both", got)
 	}
 
-	w := adminExec(admin, http.MethodPut, "/admin/api/channels/d",
-		map[string]any{"source_url": "http://127.0.0.1:1/live.mpd", "title": "x"}, map[string]string{"channelID": "d"})
+	w := f.admin(http.MethodPut, "/admin/api/channels/d",
+		map[string]any{"source_url": "http://127.0.0.1:1/live.mpd", "title": "x"})
 	if w.Code != http.StatusOK {
 		t.Fatalf("put: %d %s", w.Code, w.Body.String())
 	}
-	if got := storedKeys(t, admin, "d"); !slices.Equal(got, []string{keyA, keyB}) {
+	if got := storedKeys(t, f, "d"); !slices.Equal(got, []string{keyA, keyB}) {
 		t.Errorf("stored keys after an edit = %v, want both", got)
 	}
-	if got := admin.manager.Get("d").Config().ContentKeys; !slices.Equal(got, []string{keyA, keyB}) {
+	if got := f.runningConfig("d").ContentKeys; !slices.Equal(got, []string{keyA, keyB}) {
 		t.Errorf("running keys after an edit = %v, want both", got)
 	}
 }

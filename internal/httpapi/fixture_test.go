@@ -337,3 +337,15 @@ func decode[T any](t *testing.T, w *httptest.ResponseRecorder) T {
 	}
 	return v
 }
+
+// runningConfig returns the config channel id's runtime holds in memory. It is
+// the one read of a running channel's in-memory config, which the status JSON
+// does not expose; W9b replaces it with a narrow read-only handle.
+func (f *fixture) runningConfig(id string) ch.Config {
+	f.t.Helper()
+	rt := f.mgr.Get(id)
+	if rt == nil {
+		f.t.Fatalf("channel %s is not running", id)
+	}
+	return rt.Config()
+}
