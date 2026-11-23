@@ -3,15 +3,12 @@ package pipeline
 import (
 	"context"
 	"encoding/hex"
-	"errors"
-	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/a840817a/sluice/internal/config"
-	"github.com/a840817a/sluice/internal/hlskey"
 	"github.com/a840817a/sluice/internal/index"
 	"github.com/a840817a/sluice/internal/metrics"
 	"github.com/a840817a/sluice/internal/queue"
@@ -341,25 +338,9 @@ func periodLiveEdgeSec(ps *index.PeriodState) float64 {
 	return liveEdge
 }
 
-// decrypt resolves the segment's content key and decrypts it in place.
+// decrypt resolves the segment's content key and decrypts it.
 func (in *Intake) decrypt(ctx context.Context, task *queue.SegmentTask, data []byte) ([]byte, error) {
-	if in.keys == nil {
-		return nil, errors.New("no key fetcher configured for an encrypted channel")
-	}
-	if task.KeyURI == "" {
-		return nil, errors.New("encrypted segment has no key URI")
-	}
-	// The fetch is bounded so a hung key server cannot stall a worker forever,
-	// and rooted at the channel's context so stopping the channel does not have
-	// to wait out that bound.
-	ctx, cancel := context.WithTimeout(ctx, keyFetchTimeout)
-	defer cancel()
-
-	key, err := in.keys.Get(ctx, task.KeyURI)
-	if err != nil {
-		return nil, fmt.Errorf("fetch key: %w", err)
-	}
-	return hlskey.Decrypt(data, key, task.IV)
+	return decryptAES128(ctx, in.keys, task, data)
 }
 
 // persistSegmentMeta appends this segment's metadata to its representation's
