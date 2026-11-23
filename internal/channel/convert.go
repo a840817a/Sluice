@@ -12,40 +12,23 @@ import (
 	"github.com/a840817a/sluice/internal/pipeline"
 )
 
-// launchConversions starts rt's conversion goroutine, if rt decrypts. Like
-// every goroutine of the runtime it is counted in rt.wg, so m.mu must be held
-// with rt published.
+// launchConversions starts rt's converter, if rt decrypts. Like every
+// goroutine of the runtime it is counted in rt.wg, so m.mu must be held with
+// rt published. A VOD channel's saved manifest is rewritten after each
+// AdaptationSet it converts.
 func (m *Manager) launchConversions(ctx context.Context, rt *Runtime) {
 	if rt.decrypt == nil {
 		return
 	}
 	rt.wg.Add(1)
-	go func() { defer rt.wg.Done(); m.runConversions(ctx, rt) }()
-}
-
-// runConversions converts, one at a time, every AdaptationSet the registry
-// finds convertible: once at start, after the index and the registry were
-// restored, and again each time the registry wakes it.
-func (m *Manager) runConversions(ctx context.Context, rt *Runtime) {
-	for {
-		pending, err := rt.decrypt.Convertible(rt.listedReps)
-		if err != nil {
-			slog.Warn("listing AdaptationSets to convert failed", "channel", rt.ID, "err", err)
-		}
-		for _, c := range pending {
-			if ctx.Err() != nil {
-				return
-			}
-			if err := rt.decrypt.Convert(ctx, c, rt.exclusiveMedia); err == nil {
+	go func() {
+		defer rt.wg.Done()
+		rt.decrypt.RunConverter(ctx, rt.listedReps, rt.exclusiveMedia, func(_ dashdecrypt.ASKey, err error) {
+			if err == nil {
 				m.afterConversion(rt)
 			}
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-rt.decrypt.Wake():
-		}
-	}
+		})
+	}()
 }
 
 // listedReps lists the representations rt's MPD names for as, so that an

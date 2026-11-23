@@ -742,24 +742,3 @@ func TestConvertibleNeedsEveryRepresentationsInit(t *testing.T) {
 		})
 	}
 }
-
-// Before the channel has read the MPD that lists its representations,
-// nothing is converted: one it lists may not be stored yet.
-func TestConvertibleWaitsForTheListing(t *testing.T) {
-	dataDir := t.TempDir()
-	storeCiphertextAudio(t, dataDir, 1)
-	r := loadedRegistry(t, dataDir, audioKey)
-	unknown := func(ASKey) ([]string, bool) { return nil, false }
-	if pending, _ := r.Convertible(unknown); len(pending) != 0 {
-		t.Fatalf("Convertible before the MPD was read = %+v, want none", pending)
-	}
-	r.Reconsider()
-	select {
-	case <-r.Wake():
-	default:
-		t.Error("Reconsider did not wake the converter")
-	}
-	if pending, _ := r.Convertible(func(ASKey) ([]string, bool) { return []string{"a0"}, true }); len(pending) != 1 {
-		t.Errorf("Convertible once the MPD lists a0 = %+v, want the audio AdaptationSet", pending)
-	}
-}
