@@ -193,13 +193,10 @@ func (p *ingestPipeline) attachSource(id string, cfg Config, chGwCfg gocfg.Confi
 // stored before the registry knows what is decrypted. Its error is a
 // conversion a crash interrupted that cannot be finished or undone.
 func openDecryptRegistry(dataDir, id string, cfg Config) (*dashdecrypt.Registry, error) {
-	keys := make(cenc.KeySet, len(cfg.ContentKeys))
-	parsed, err := parseContentKeys(cfg.ContentKeys)
+	keys, err := cfg.ContentKeySet()
 	if err != nil {
 		slog.Error("stored content keys unusable; decrypting nothing", "channel", id, "err", err)
-	}
-	for _, k := range parsed {
-		keys[k.KID] = k.Value
+		keys = cenc.KeySet{}
 	}
 	return dashdecrypt.Open(dataDir, id, keys)
 }

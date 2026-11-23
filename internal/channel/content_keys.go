@@ -41,15 +41,15 @@ func (m *Manager) AddContentKeys(ctx context.Context, id string, keys []string) 
 	}
 
 	var dup string
+	var damaged error
 	merged, err := m.store.Update(id, func(c *Config) {
-		have := make(map[cenc.KID]bool, len(c.ContentKeys))
-		for _, s := range c.ContentKeys {
-			if k, err := cenc.ParseKey(s); err == nil {
-				have[k.KID] = true
-			}
+		have, err := c.ContentKeySet()
+		if err != nil {
+			damaged = err
+			return
 		}
 		for _, k := range parsed {
-			if have[k.KID] {
+			if _, ok := have[k.KID]; ok {
 				dup = k.KID.String()
 				return
 			}
@@ -60,6 +60,9 @@ func (m *Manager) AddContentKeys(ctx context.Context, id string, keys []string) 
 	})
 	if err != nil {
 		return nil, fmt.Errorf("store error: %w", err)
+	}
+	if damaged != nil {
+		return nil, fmt.Errorf("stored content keys unreadable: %w", damaged)
 	}
 	if dup != "" {
 		return nil, fmt.Errorf("%w: KID %s", ErrContentKeyExists, dup)
