@@ -140,7 +140,7 @@ func TestPrepareInitDecidesNewAdaptationSet(t *testing.T) {
 				}
 				return tc.sibling, nil
 			}
-			gen := r.Generation()
+			gen := r.generation.Load()
 			got, err := r.PrepareInit(context.Background(), tk, tc.own, false, fetch)
 			if err != nil {
 				t.Fatalf("PrepareInit: %v", err)
@@ -149,14 +149,14 @@ func TestPrepareInitDecidesNewAdaptationSet(t *testing.T) {
 			statePath := filepath.Join(store.RepLocation{DataDir: dir, ChannelID: "c", PeriodID: "p0", MediaType: "video", ASID: "0", RepID: "r0"}.ASDir(), StateFileName)
 			_, statErr := os.Stat(statePath)
 
-			if r.IsDecrypted(as) != tc.decrypted || (statErr == nil) != tc.decrypted {
-				t.Fatalf("decrypted = %v with state file %v, want %v", r.IsDecrypted(as), statErr == nil, tc.decrypted)
+			if r.isDecrypted(as) != tc.decrypted || (statErr == nil) != tc.decrypted {
+				t.Fatalf("decrypted = %v with state file %v, want %v", r.isDecrypted(as), statErr == nil, tc.decrypted)
 			}
 			if tc.decrypted {
 				if !isClear(t, got) {
 					t.Error("a decrypted AdaptationSet got an encrypted init")
 				}
-				if r.Generation() == gen {
+				if r.generation.Load() == gen {
 					t.Error("generation did not change when the AdaptationSet was decrypted")
 				}
 				if _, _, ok := r.Lookup(as, "r0"); !ok {
@@ -241,7 +241,7 @@ func TestPrepareInitKeepsAdaptationSetWithStoredMedia(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !bytes.Equal(got, video) || r.IsDecrypted(ASKey{"p0", "0"}) {
+			if !bytes.Equal(got, video) || r.isDecrypted(ASKey{"p0", "0"}) {
 				t.Error("an AdaptationSet with stored media was decrypted")
 			}
 		})
@@ -268,17 +268,17 @@ func TestPrepareInitNewRepresentationOfDecryptedAdaptationSet(t *testing.T) {
 	if err := store.Write(loc.InitPath(), clearVideo); err != nil {
 		t.Fatal(err)
 	}
-	gen := r.Generation()
+	gen := r.generation.Load()
 	if _, err := r.PrepareInit(context.Background(), task("r1"), audio, false, nil); err == nil {
 		t.Fatal("a representation without a key joined a decrypted AdaptationSet")
 	}
 	if _, _, ok := r.Lookup(as, "r1"); ok {
 		t.Error("the refused representation is looked up as decrypted")
 	}
-	if !r.IsRefused(as, "r1") || r.IsRefused(as, "r0") {
-		t.Error("IsRefused does not report exactly the refused representation")
+	if !r.isRefused(as, "r1") || r.isRefused(as, "r0") {
+		t.Error("isRefused does not report exactly the refused representation")
 	}
-	if r.Generation() == gen {
+	if r.generation.Load() == gen {
 		t.Error("a refusal did not change the generation")
 	}
 	if got := r.Retriable([]cenc.KID{mustKey(t, audioKey).KID}); !slices.Equal(got, []RefusedRep{{AS: as, RepID: "r1"}}) {
@@ -291,7 +291,7 @@ func TestPrepareInitNewRepresentationOfDecryptedAdaptationSet(t *testing.T) {
 	if err := restarted.Load(); err != nil {
 		t.Fatal(err)
 	}
-	if !restarted.IsRefused(as, "r1") {
+	if !restarted.isRefused(as, "r1") {
 		t.Error("a restart forgot the refusal")
 	}
 
@@ -300,7 +300,7 @@ func TestPrepareInitNewRepresentationOfDecryptedAdaptationSet(t *testing.T) {
 	if r.KeyEpoch() == epoch {
 		t.Error("AddKeys did not change the key epoch")
 	}
-	gen = r.Generation()
+	gen = r.generation.Load()
 	got, err := r.PrepareInit(context.Background(), task("r1"), audio, false, nil)
 	if err != nil {
 		t.Fatalf("with its key: %v", err)
@@ -311,7 +311,7 @@ func TestPrepareInitNewRepresentationOfDecryptedAdaptationSet(t *testing.T) {
 	if _, _, ok := r.Lookup(as, "r1"); !ok {
 		t.Error("the joining representation is not decrypted")
 	}
-	if r.IsRefused(as, "r1") || r.Generation() == gen {
+	if r.isRefused(as, "r1") || r.generation.Load() == gen {
 		t.Error("accepting the refused representation did not end its refusal")
 	}
 	if ws := r.Warnings(nil, true); len(ws) != 0 {
@@ -321,7 +321,7 @@ func TestPrepareInitNewRepresentationOfDecryptedAdaptationSet(t *testing.T) {
 	if err := restarted.Load(); err != nil {
 		t.Fatal(err)
 	}
-	if restarted.IsRefused(as, "r1") {
+	if restarted.isRefused(as, "r1") {
 		t.Error("a restart brought back an ended refusal")
 	}
 }
@@ -359,14 +359,14 @@ func TestLoadRestoresDecisions(t *testing.T) {
 	}
 
 	r := NewRegistry(dir, "c", keys)
-	gen := r.Generation()
+	gen := r.generation.Load()
 	if err := r.Load(); err != nil {
 		t.Fatal(err)
 	}
-	if r.Generation() == gen {
+	if r.generation.Load() == gen {
 		t.Error("Load did not change the generation")
 	}
-	if !r.IsDecrypted(ASKey{"p0", "0"}) {
+	if !r.isDecrypted(ASKey{"p0", "0"}) {
 		t.Fatal("decrypted AdaptationSet not restored")
 	}
 	tp, _, ok := r.Lookup(ASKey{"p0", "0"}, "v0")
@@ -376,7 +376,7 @@ func TestLoadRestoresDecisions(t *testing.T) {
 	if onDisk, _ := os.ReadFile(videoLoc.InitPath()); !isClear(t, onDisk) {
 		t.Error("Load left the decrypted AdaptationSet's init encrypted")
 	}
-	if r.IsDecrypted(ASKey{"p0", "1"}) {
+	if r.isDecrypted(ASKey{"p0", "1"}) {
 		t.Error("the audio AdaptationSet is decrypted")
 	}
 	if onDisk, _ := os.ReadFile(audioLoc.InitPath()); !bytes.Equal(onDisk, audio) {
@@ -499,7 +499,7 @@ func TestSegmentRotationToMissingKey(t *testing.T) {
 	if got := r.Retriable([]cenc.KID{rotKID, video.KID}); len(got) != 0 {
 		t.Errorf("Retriable(other KIDs) = %+v, want none", got)
 	}
-	if !r.IsDecrypted(as) {
+	if !r.isDecrypted(as) {
 		t.Error("a withheld segment undid the decision")
 	}
 

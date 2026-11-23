@@ -87,7 +87,7 @@ type FetchInit func(ctx context.Context, ref queue.InitRef) ([]byte, error)
 type Registry struct {
 	dataDir, channelID string
 	// generation changes whenever an AdaptationSet becomes decrypted or a
-	// representation is refused or accepted (IsRefused), so a view derived
+	// representation is refused or accepted (isRefused), so a view derived
 	// from them can be cached against it.
 	generation atomic.Uint64
 	// served caches Serve, keyed by the MPD it was given and generation.
@@ -203,15 +203,11 @@ func intersects(kids, set []cenc.KID) bool {
 // now use.
 func (r *Registry) KeyEpoch() uint64 { return r.keyEpoch.Load() }
 
-// Generation identifies the current set of decrypted AdaptationSets and of
-// refused representations.
-func (r *Registry) Generation() uint64 { return r.generation.Load() }
-
-// IsRefused reports whether representation repID of the decrypted
+// isRefused reports whether representation repID of the decrypted
 // AdaptationSet as had its init refused and none accepted since: it
 // joined after the AdaptationSet was decided, with a KID the channel holds
 // no key for or a scheme it cannot decrypt, so nothing of it is stored.
-func (r *Registry) IsRefused(as ASKey, repID string) bool {
+func (r *Registry) isRefused(as ASKey, repID string) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return slices.Contains(r.decrypted[as].Refused, repID)
@@ -225,7 +221,7 @@ type RefusedRep struct {
 
 // Retriable lists the representations of decrypted AdaptationSets worth
 // fetching again now that the keys of added are held: those whose init was
-// refused (IsRefused) or whose segments were withheld for want of one of
+// refused (isRefused) or whose segments were withheld for want of one of
 // them. A representation refused for another reason, such as its scheme,
 // is not listed.
 func (r *Registry) Retriable(added []cenc.KID) []RefusedRep {
@@ -248,8 +244,8 @@ func (r *Registry) Retriable(added []cenc.KID) []RefusedRep {
 	return out
 }
 
-// IsDecrypted reports whether the AdaptationSet as is decrypted.
-func (r *Registry) IsDecrypted(as ASKey) bool {
+// isDecrypted reports whether the AdaptationSet as is decrypted.
+func (r *Registry) isDecrypted(as ASKey) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	_, ok := r.decrypted[as]

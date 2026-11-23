@@ -102,7 +102,7 @@ func TestConvertCatchesUpBeforeSwap(t *testing.T) {
 		t.Fatalf("warnings before conversion = %+v, want none", ws)
 	}
 	c := onlyConversion(t, r)
-	gen := r.Generation()
+	gen := r.generation.Load()
 
 	// Between the bulk and the final phase, ingest stores segment 4 and
 	// expires segment 2.
@@ -151,10 +151,10 @@ func TestConvertCatchesUpBeforeSwap(t *testing.T) {
 		t.Errorf("staging left behind: %v", err)
 	}
 
-	if !r.IsDecrypted(c.AS) {
+	if !r.isDecrypted(c.AS) {
 		t.Error("registry does not treat the converted AdaptationSet as decrypted")
 	}
-	if r.Generation() == gen {
+	if r.generation.Load() == gen {
 		t.Error("conversion did not change the generation")
 	}
 	if v := r.URLVersion("p0", "1", "a0"); v != 1 {
@@ -221,7 +221,7 @@ func TestConvertFailureKeepsCiphertext(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(store.ChannelDir(dataDir, "c"), StagingDirName)); !os.IsNotExist(err) {
 		t.Errorf("staging left behind: %v", err)
 	}
-	if r.IsDecrypted(c.AS) {
+	if r.isDecrypted(c.AS) {
 		t.Error("AdaptationSet decrypted after a failed conversion")
 	}
 	ws := r.Warnings(nil, true)
@@ -264,7 +264,7 @@ func TestConvertMissingRotationKey(t *testing.T) {
 	if got, _ := os.ReadFile(loc.InitPath()); !bytes.Equal(got, audioFile(t, "cenc", "init.mp4")) {
 		t.Error("init changed by a failed conversion")
 	}
-	if r.IsDecrypted(c.AS) {
+	if r.isDecrypted(c.AS) {
 		t.Error("AdaptationSet decrypted after a failed conversion")
 	}
 	ws := r.Warnings(nil, true)

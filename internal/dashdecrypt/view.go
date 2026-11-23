@@ -42,12 +42,12 @@ func (r *Registry) strip(p *imdp.ParsedMPD) *imdp.ParsedMPD {
 		changed := false
 		for _, as := range period.AdaptationSets {
 			key := ASKey{PeriodID: period.ID, ASID: as.ID}
-			if !r.IsDecrypted(key) {
+			if !r.isDecrypted(key) {
 				kept = append(kept, as)
 				continue
 			}
 			reps := slices.DeleteFunc(slices.Clone(as.Representations), func(rep *imdp.ParsedRepresentation) bool {
-				return r.IsRefused(key, rep.ID)
+				return r.isRefused(key, rep.ID)
 			})
 			if !as.Protected() && len(reps) == len(as.Representations) {
 				kept = append(kept, as)
