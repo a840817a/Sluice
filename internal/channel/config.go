@@ -1,9 +1,5 @@
 package channel
 
-import (
-	"github.com/a840817a/sluice/internal/cenc"
-)
-
 // Header represents a single HTTP header name/value pair.
 type Header struct {
 	Name  string `json:"name"`
@@ -130,13 +126,15 @@ func (c Config) IsDASHDecrypt() bool {
 }
 
 // ContentKeyIDs lists the KIDs (lower-case hex) of the stored content keys, in
-// stored order. Entries that do not parse are skipped.
+// stored order. A list that does not parse whole (ContentKeySet) has none.
 func (c Config) ContentKeyIDs() []string {
+	keys, err := parseContentKeys(c.ContentKeys)
+	if err != nil {
+		return nil
+	}
 	var out []string
-	for _, s := range c.ContentKeys {
-		if k, err := cenc.ParseKey(s); err == nil {
-			out = append(out, k.KID.String())
-		}
+	for _, k := range keys {
+		out = append(out, k.KID.String())
 	}
 	return out
 }

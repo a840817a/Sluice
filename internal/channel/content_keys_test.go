@@ -164,5 +164,8 @@ func TestContentKeySetRejectsDamagedStore(t *testing.T) {
 		if err != nil && strings.Contains(err.Error(), "ffeeddcc") {
 			t.Errorf("%s: error holds key digits: %v", name, err)
 		}
+		if ids := (Config{ContentKeys: keys}).ContentKeyIDs(); ids != nil {
+			t.Errorf("%s: ContentKeyIDs = %v, want none", name, ids)
+		}
 	}
 }
