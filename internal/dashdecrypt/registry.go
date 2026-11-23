@@ -90,6 +90,8 @@ type Registry struct {
 	// representation is refused or accepted (IsRefused), so a view derived
 	// from them can be cached against it.
 	generation atomic.Uint64
+	// served caches Serve, keyed by the MPD it was given and generation.
+	served atomic.Pointer[servedView]
 	// keyEpoch counts the AddKeys calls.
 	keyEpoch atomic.Uint64
 

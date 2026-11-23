@@ -33,10 +33,8 @@ type Runtime struct {
 	// hls is the HLS ingest watcher; nil for DASH channels.
 	hls *hlsingest.Watcher
 	// decrypt is the registry of a DASH channel in key mode decrypt, nil for
-	// every other channel. ParsedMPD reads it through decryptView, which
-	// caches its result in decryptViewCache.
-	decrypt          *dashdecrypt.Registry
-	decryptViewCache atomic.Pointer[decryptedView]
+	// every other channel. ParsedMPD serves the MPD through it (served).
+	decrypt *dashdecrypt.Registry
 	// processor stores the channel's media while it ingests; nil for a
 	// channel started in VOD, which ingests nothing.
 	processor *pipeline.Processor
@@ -183,17 +181,26 @@ func (rt *Runtime) IsHLSSource() bool { return rt.hls != nil }
 //
 // On a DASH decrypt channel the AdaptationSets it decrypted carry no
 // ContentProtection, and the representations it refused are left out
-// (decryptView). Every manifest, playlist and track list is built from what
+// (served). Every manifest, playlist and track list is built from what
 // this returns, so none of them signals protection for content stored clear
 // or lists a representation that has nothing stored.
 func (rt *Runtime) ParsedMPD() *imdp.ParsedMPD {
 	if p := rt.vodMPD.Load(); p != nil {
-		return rt.decryptView(p)
+		return rt.served(p)
 	}
 	if rt.watcher == nil {
 		return nil
 	}
-	return rt.decryptView(rt.watcher.ParsedMPD())
+	return rt.served(rt.watcher.ParsedMPD())
+}
+
+// served is p as the channel serves it: p itself, unless the channel
+// decrypts, when its registry says what of p it serves.
+func (rt *Runtime) served(p *imdp.ParsedMPD) *imdp.ParsedMPD {
+	if p == nil || rt.decrypt == nil {
+		return p
+	}
+	return rt.decrypt.Serve(p)
 }
 
 // ParsedMPDBytes returns the raw origin MPD XML, or nil for HLS channels. It
