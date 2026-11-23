@@ -184,7 +184,11 @@ func (p *ingestPipeline) attachSource(id string, cfg Config, chGwCfg gocfg.Confi
 	// going away; decrypt channels still never serve keys to players.
 	p.keys = hlskey.NewCache(nil, p.origin, hlskey.KeyStorePath(chGwCfg.Store.DataDir, id))
 	p.source = hlsSource{w: hw, keys: p.keys}
-	p.processor.SetKeyFetcher(p.keys)
+	if cfg.DecryptOnIngest() {
+		p.processor.SetProtection(pipeline.HLSDecrypt(p.keys))
+	} else {
+		p.processor.SetProtection(pipeline.HLSPassthrough(p.keys))
+	}
 }
 
 // openDecryptRegistry opens a DASH decrypt channel's registry with its

@@ -64,8 +64,8 @@ type Intake struct {
 	cfg       config.Config
 	channelID string
 	ci        *index.ChannelIndex
-	keys      KeyFetcher
-	// inits says whether a segment's init is usable, and its timescale.
+	// inits says whether a segment's init is usable, and its timescale, and
+	// holds the channel's protection.
 	inits *initPreparer
 	// sidecarAppends counts metadata records written per representation since
 	// that representation's file was last compacted.
@@ -88,43 +88,20 @@ func newIntake(cfg config.Config, channelID string, ci *index.ChannelIndex, init
 	}
 }
 
-// SetKeyFetcher attaches the key source used for decrypt-on-ingest channels.
-func (in *Intake) SetKeyFetcher(k KeyFetcher) { in.keys = k }
-
-// Store stores task's segment, fetched as data. ctx bounds the content-key
-// request a decrypt-on-ingest segment makes.
+// Store stores task's segment, fetched as data. ctx roots the content-key
+// requests the channel's protection makes for it.
 func (in *Intake) Store(ctx context.Context, task *queue.SegmentTask, data []byte) Outcome {
-	// Decrypt before anything inspects the bytes, so that structural validation
-	// runs on real media rather than ciphertext. Only decrypt-on-ingest channels
-	// take this path; passthrough keeps the ciphertext all the way to disk.
-	if task.Encrypted && task.DecryptOnIngest {
-		plain, err := in.decrypt(ctx, task, data)
-		if err != nil {
-			slog.Warn("segment decryption failed",
-				"rep", task.RepID,
-				"seg", task.SegNo,
-				"err", err,
-			)
-			return Outcome{Stage: StageDecrypt, Err: err}
-		}
-		data = plain
-	}
-	// A DASH decrypt channel decrypts the media of an AdaptationSet its
-	// registry decrypted, in place, for the same reason. A segment it cannot
-	// decrypt is dropped, since its AdaptationSet is stored clear; one whose
-	// samples rotate to a KID without a key is fetched again once the key is
-	// added (dashdecrypt.Registry.AddKeys).
-	if task.Format == queue.FormatFMP4 {
-		out, _, err := in.inits.protection.Segment(ctx, task, data)
-		if err != nil {
-			slog.Warn("segment decryption failed",
-				"rep", task.RepID,
-				"seg", task.SegNo,
-				"err", err,
-			)
-			return Outcome{Stage: StageDecrypt, Err: err}
-		}
-		data = out
+	// The channel's protection decrypts before anything inspects the bytes, so
+	// that structural validation runs on real media rather than ciphertext.
+	// keyed reports that what is stored is still ciphertext.
+	data, keyed, err := in.inits.protection.Segment(ctx, task, data)
+	if err != nil {
+		slog.Warn("segment decryption failed",
+			"rep", task.RepID,
+			"seg", task.SegNo,
+			"err", err,
+		)
+		return Outcome{Stage: StageDecrypt, Err: err}
 	}
 
 	// Validate the media segment and establish its start time.
@@ -138,7 +115,7 @@ func (in *Intake) Store(ctx context.Context, task *queue.SegmentTask, data []byt
 		// Ciphertext must never be sync-byte checked — every valid encrypted
 		// segment would be rejected. Only its length is verifiable.
 		validateTS := validate.ValidateTS
-		if task.Encrypted && !task.DecryptOnIngest {
+		if keyed {
 			validateTS = validate.ValidateTSEncrypted
 		}
 		if err := validateTS(data); err != nil {
@@ -237,7 +214,7 @@ func (in *Intake) Store(ctx context.Context, task *queue.SegmentTask, data []byt
 	// Key material is recorded only when the bytes on disk are still encrypted,
 	// so the outbound playlist can re-advertise EXT-X-KEY. A segment decrypted
 	// during ingest is cleartext and must carry none.
-	if task.Encrypted && !task.DecryptOnIngest {
+	if keyed {
 		seg.KeyURI = task.KeyURI
 		seg.IV = task.IV
 	}
@@ -338,11 +315,6 @@ func periodLiveEdgeSec(ps *index.PeriodState) float64 {
 		}
 	})
 	return liveEdge
-}
-
-// decrypt resolves the segment's content key and decrypts it.
-func (in *Intake) decrypt(ctx context.Context, task *queue.SegmentTask, data []byte) ([]byte, error) {
-	return decryptAES128(ctx, in.keys, task, data)
 }
 
 // persistSegmentMeta appends this segment's metadata to its representation's
