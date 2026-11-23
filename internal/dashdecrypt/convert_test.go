@@ -527,7 +527,7 @@ func TestStoreInitHoldsOffSwapUntilWritten(t *testing.T) {
 	acquired := make(chan struct{})
 	err := r.StoreInit(context.Background(), tk, audioFile(t, "cenc", "init.mp4"), true, nil, func([]byte) error {
 		go func() {
-			defer r.excludeInits(ASKeyOf(tk))()
+			defer r.excludeInits(asKeyOf(tk))()
 			close(acquired)
 		}()
 		select {
@@ -558,7 +558,7 @@ func TestConvertHoldsNoLockWhileWaitingForExclusive(t *testing.T) {
 	err := r.Convert(context.Background(), c, func(ctx context.Context, fn func() error) error {
 		prepared := make(chan struct{})
 		go func() {
-			r.HoldInit(c.AS)()
+			r.holdInit(c.AS)()
 			r.asLock(c.AS)()
 			close(prepared)
 		}()
@@ -586,7 +586,7 @@ func TestRepJoinsAfterConversionKeepsURLVersion(t *testing.T) {
 	loc := audioLoc(dataDir)
 	next := task("a1")
 	next.PeriodID, next.ASID, next.MediaType = loc.PeriodID, loc.ASID, loc.MediaType
-	if _, err := r.PrepareInit(context.Background(), next, audioFile(t, "cenc", "init.mp4"), true, nil); err != nil {
+	if _, err := r.prepareInit(context.Background(), next, audioFile(t, "cenc", "init.mp4"), true, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, rep := range []string{"a0", "a1"} {

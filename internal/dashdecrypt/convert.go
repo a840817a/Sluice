@@ -60,7 +60,7 @@ type Exclusive func(ctx context.Context, fn func() error) error
 
 // Wake delivers a value when an AdaptationSet may have become convertible:
 // keys were added, or an init of a kept AdaptationSet that carried only held
-// KIDs was stored (InitStored).
+// KIDs was stored (initStored).
 func (r *Registry) Wake() <-chan struct{} { return r.wake }
 
 // nudge makes Wake deliver, unless a wake-up is already pending.
@@ -86,7 +86,7 @@ type ListedReps func(as ASKey) (repIDs []string, known bool)
 // init, and whose inits all carry a KID the registry holds a key for, in a
 // scheme internal/cenc decrypts. A representation without a stored init
 // keeps its AdaptationSet out: its KID is unknown, and a conversion without
-// it would refuse it when its init arrives. InitStored wakes the converter
+// it would refuse it when its init arrives. initStored wakes the converter
 // once such an init is stored with its key held, and AddKeys when the key
 // arrives later. An AdaptationSet whose conversion failed is left out until
 // a key that may change that is added (AddKeys).
@@ -627,13 +627,13 @@ func removeEmpty(dir, stop string) {
 	}
 }
 
-// InitStored tells the registry that the init PrepareInit returned for
+// initStored tells the registry that the init prepareInit returned for
 // task's representation is written. It makes Wake deliver if that init may
 // complete the conversion of a kept AdaptationSet: Convertible skips one
 // with an init not yet stored, so a wake-up sent before the write could be
 // spent before the AdaptationSet is convertible. It never blocks.
-func (r *Registry) InitStored(task *queue.SegmentTask) {
-	k := repKey{ASKeyOf(task), task.RepID}
+func (r *Registry) initStored(task *queue.SegmentTask) {
+	k := repKey{asKeyOf(task), task.RepID}
 	r.mu.Lock()
 	wake := r.wakeOnStore[k]
 	delete(r.wakeOnStore, k)

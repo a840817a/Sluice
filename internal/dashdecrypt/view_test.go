@@ -29,7 +29,7 @@ func fixtureMPD(t *testing.T) *imdp.ParsedMPD {
 // of p's first period, as ingest would.
 func prepare(r *Registry, p *imdp.ParsedMPD, asID, repID, mediaType string, init []byte) error {
 	task := &queue.SegmentTask{ChannelID: "c", PeriodID: p.Periods[0].ID, ASID: asID, RepID: repID, MediaType: mediaType}
-	_, err := r.PrepareInit(context.Background(), task, init, false, nil)
+	_, err := r.prepareInit(context.Background(), task, init, false, nil)
 	return err
 }
 

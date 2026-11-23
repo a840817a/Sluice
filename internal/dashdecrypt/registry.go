@@ -119,15 +119,15 @@ type Registry struct {
 	failed map[ASKey][]cenc.KID
 	// wake is Wake's channel.
 	wake chan struct{}
-	// wakeOnStore holds the representations whose init PrepareInit found
-	// may complete a conversion; InitStored wakes the converter once it is
+	// wakeOnStore holds the representations whose init prepareInit found
+	// may complete a conversion; initStored wakes the converter once it is
 	// written.
 	wakeOnStore map[repKey]bool
 
 	locksMu sync.Mutex
 	locks   map[ASKey]*sync.Mutex
 	// initLocks keep a conversion's swap from overlapping the storing of an
-	// init of the same AdaptationSet (HoldInit).
+	// init of the same AdaptationSet (holdInit).
 	initLocks map[ASKey]*sync.RWMutex
 }
 
@@ -273,17 +273,17 @@ func (r *Registry) asLock(as ASKey) func() {
 	return l.Unlock
 }
 
-// HoldInit keeps a conversion of as from swapping its directory until the
+// holdInit keeps a conversion of as from swapping its directory until the
 // returned function is called. Whoever stores an init of as holds it from
-// PrepareInit until the init is written, so the init lands in the directory
+// prepareInit until the init is written, so the init lands in the directory
 // the decision was made for.
-func (r *Registry) HoldInit(as ASKey) func() {
+func (r *Registry) holdInit(as ASKey) func() {
 	l := r.initLock(as)
 	l.RLock()
 	return l.RUnlock
 }
 
-// excludeInits waits for every HoldInit of as to end and holds off new ones
+// excludeInits waits for every holdInit of as to end and holds off new ones
 // until the returned function is called.
 func (r *Registry) excludeInits(as ASKey) func() {
 	l := r.initLock(as)
@@ -411,7 +411,7 @@ func (r *Registry) reclearInit(path string) {
 	}
 }
 
-// PrepareInit returns the bytes to store as the init of task's
+// prepareInit returns the bytes to store as the init of task's
 // representation, given orig, the init as the origin serves it. It decides
 // task's AdaptationSet if nothing has yet:
 //
@@ -420,15 +420,15 @@ func (r *Registry) reclearInit(path string) {
 //     and fails otherwise, so the AdaptationSet never mixes the two;
 //   - one that already stores media or inits (held is true, or a
 //     representation directory of it is not empty), or that this run
-//     already decided to keep, gets orig, and InitStored makes Wake
+//     already decided to keep, gets orig, and initStored makes Wake
 //     deliver when orig's KID has a key or orig is clear, since the stored
 //     AdaptationSet may be convertible once this init is stored;
 //   - a new one gets every representation's init (fetch, for those of
 //     task.ASInits other than task's own) and is decrypted when every KID has
 //     a key and every scheme is supported: decrypt.json is written before the
 //     clear init is returned. Otherwise it is kept and Warnings says why.
-func (r *Registry) PrepareInit(ctx context.Context, task *queue.SegmentTask, orig []byte, held bool, fetch FetchInit) ([]byte, error) {
-	key := ASKeyOf(task)
+func (r *Registry) prepareInit(ctx context.Context, task *queue.SegmentTask, orig []byte, held bool, fetch FetchInit) ([]byte, error) {
+	key := asKeyOf(task)
 	defer r.asLock(key)()
 
 	r.mu.RLock()
@@ -453,7 +453,7 @@ func (r *Registry) PrepareInit(ctx context.Context, task *queue.SegmentTask, ori
 		r.keepDecided(key, d)
 		// A clear init can complete one too: every representation's init
 		// must be stored (Convertible), so the converter is woken only once
-		// this one is (InitStored).
+		// this one is (initStored).
 		if d.warning == nil {
 			r.mu.Lock()
 			r.wakeOnStore[repKey{key, task.RepID}] = true
@@ -692,7 +692,7 @@ func (r *Registry) markSeen(kids []cenc.KID) {
 // representation is Retriable once one of their keys is added, until a
 // segment of it decrypts with that key.
 func (r *Registry) DecryptSegment(task *queue.SegmentTask, seg []byte) error {
-	as := ASKeyOf(task)
+	as := asKeyOf(task)
 	r.mu.RLock()
 	tp, ok := r.decrypted[as].Reps[task.RepID]
 	r.mu.RUnlock()
@@ -719,7 +719,7 @@ func (r *Registry) DecryptSegment(task *queue.SegmentTask, seg []byte) error {
 // segmentFailed records why a segment of task's representation was not
 // decrypted.
 func (r *Registry) segmentFailed(task *queue.SegmentTask, err error) {
-	as := ASKeyOf(task)
+	as := asKeyOf(task)
 	mk := (*cenc.MissingKeyError)(nil)
 	if !errors.As(err, &mk) {
 		kind := KindMalformed
@@ -754,7 +754,7 @@ func (r *Registry) segmentDecrypted(task *queue.SegmentTask, kids []cenc.KID) {
 // what change makes of a copy of them, marks seen as used, and rewrites
 // decrypt.json when the list changed. change may be called more than once.
 func (r *Registry) updateWithheld(task *queue.SegmentTask, change func([]cenc.KID) []cenc.KID, seen []cenc.KID) {
-	as := ASKeyOf(task)
+	as := asKeyOf(task)
 	// plan returns as's state and what change makes of the withheld list,
 	// and whether that differs from it. Caller holds r.mu.
 	plan := func() (asState, []cenc.KID, bool) {
@@ -846,24 +846,24 @@ func fetchWithRetry(ctx context.Context, fetch FetchInit, ref queue.InitRef) ([]
 // StoreInit stores the init of task's representation, given orig, the init
 // as the origin serves it, in one step: it holds off a conversion of the
 // AdaptationSet from swapping its directory, decides what to store
-// (PrepareInit), has write store it, and only if write succeeds makes Wake
+// (prepareInit), has write store it, and only if write succeeds makes Wake
 // deliver where the stored init may complete a conversion. write's error is
 // returned as it is.
 func (r *Registry) StoreInit(ctx context.Context, task *queue.SegmentTask, orig []byte, held bool, fetch FetchInit, write func(init []byte) error) error {
-	defer r.HoldInit(ASKeyOf(task))()
-	init, err := r.PrepareInit(ctx, task, orig, held, fetch)
+	defer r.holdInit(asKeyOf(task))()
+	init, err := r.prepareInit(ctx, task, orig, held, fetch)
 	if err != nil {
 		return fmt.Errorf("prepare init for decryption: %w", err)
 	}
 	if err := write(init); err != nil {
 		return err
 	}
-	r.InitStored(task)
+	r.initStored(task)
 	return nil
 }
 
-// ASKeyOf names the AdaptationSet of task's representation.
-func ASKeyOf(task *queue.SegmentTask) ASKey {
+// asKeyOf names the AdaptationSet of task's representation.
+func asKeyOf(task *queue.SegmentTask) ASKey {
 	return ASKey{PeriodID: task.PeriodID, ASID: task.ASID}
 }
 
