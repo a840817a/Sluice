@@ -2,6 +2,7 @@ package dashdecrypt
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	imdp "github.com/a840817a/sluice/internal/mpd"
@@ -85,6 +86,9 @@ func TestServeStripsDecryptedContentProtection(t *testing.T) {
 	if !presentation.TracksFromMPD(all).ServesHLS {
 		t.Error("HLS not served once every AdaptationSet is clear")
 	}
+	if ws := r.Warnings(all, presentation.TracksFromMPD(all).ServesHLS); len(ws) != 0 {
+		t.Errorf("warnings = %+v, want none", ws)
+	}
 }
 
 // Serve leaves out a refused representation, so neither the manifest nor
@@ -129,5 +133,44 @@ func TestServeLeavesOutRefusedRepresentations(t *testing.T) {
 	only.Periods[0].AdaptationSets[0].Representations = []*imdp.ParsedRepresentation{&joined}
 	if as := r.Serve(only).Periods[0].AdaptationSets; len(as) != 1 || as[0].ID != "1" {
 		t.Errorf("AdaptationSets with every video representation refused = %d, want the audio one only", len(as))
+	}
+}
+
+// Warnings adds hls_closed, after the registry's own warnings, for each
+// AdaptationSet the served MPD still protects while the channel is not
+// served as HLS.
+func TestWarningsReportsHLSClosed(t *testing.T) {
+	r := NewRegistry(t.TempDir(), "c", keySet(t, videoKey))
+	p := fixtureMPD(t)
+	if err := prepare(r, p, "0", p.Periods[0].AdaptationSets[0].Representations[0].ID, "video", videoInit(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepare(r, p, "1", p.Periods[0].AdaptationSets[1].Representations[0].ID, "audio", audioInit(t)); err != nil {
+		t.Fatal(err)
+	}
+	served := r.Serve(p)
+	servesHLS := presentation.TracksFromMPD(served).ServesHLS
+	if servesHLS {
+		t.Fatal("HLS served while the audio AdaptationSet is encrypted")
+	}
+
+	ws := r.Warnings(served, servesHLS)
+	kinds := make([]string, len(ws))
+	for i, w := range ws {
+		kinds[i] = w.Kind
+	}
+	if !slices.Equal(kinds, []string{KindMissingKey, KindHLSClosed}) {
+		t.Fatalf("warning kinds = %v, want missing_key then hls_closed", kinds)
+	}
+	closed := ws[1]
+	if closed.Period != p.Periods[0].ID || closed.AdaptationSet != "1" || !slices.Equal(closed.KIDs, []string{audioKID}) {
+		t.Errorf("hls_closed = %+v, want audio AdaptationSet 1 with KID %s", closed, audioKID)
+	}
+
+	if _, ok := warningOf(r.Warnings(served, true), KindHLSClosed); ok {
+		t.Error("hls_closed reported for a channel served as HLS")
+	}
+	if _, ok := warningOf(r.Warnings(nil, false), KindHLSClosed); ok {
+		t.Error("hls_closed reported without a served MPD")
 	}
 }

@@ -177,7 +177,7 @@ func TestPrepareInitDecidesNewAdaptationSet(t *testing.T) {
 				}
 			}
 			var kinds []Warning
-			for _, w := range r.Warnings() {
+			for _, w := range r.Warnings(nil, true) {
 				if w.Kind != KindKeyUnmatched {
 					kinds = append(kinds, w)
 				}
@@ -284,7 +284,7 @@ func TestPrepareInitNewRepresentationOfDecryptedAdaptationSet(t *testing.T) {
 	if got := r.Retriable([]cenc.KID{mustKey(t, audioKey).KID}); !slices.Equal(got, []RefusedRep{{AS: as, RepID: "r1"}}) {
 		t.Errorf("Retriable = %+v, want r1", got)
 	}
-	if ws := r.Warnings(); len(ws) != 1 || ws[0].Kind != KindMissingKey || !slices.Equal(ws[0].KIDs, []string{audioKID}) {
+	if ws := r.Warnings(nil, true); len(ws) != 1 || ws[0].Kind != KindMissingKey || !slices.Equal(ws[0].KIDs, []string{audioKID}) {
 		t.Errorf("warnings = %+v, want missing_key for the audio KID", ws)
 	}
 	restarted := NewRegistry(dir, "c", keySet(t, videoKey))
@@ -314,7 +314,7 @@ func TestPrepareInitNewRepresentationOfDecryptedAdaptationSet(t *testing.T) {
 	if r.IsRefused(as, "r1") || r.Generation() == gen {
 		t.Error("accepting the refused representation did not end its refusal")
 	}
-	if ws := r.Warnings(); len(ws) != 0 {
+	if ws := r.Warnings(nil, true); len(ws) != 0 {
 		t.Errorf("warnings once accepted = %+v, want none", ws)
 	}
 	restarted = NewRegistry(dir, "c", keySet(t, videoKey, audioKey))
@@ -382,7 +382,7 @@ func TestLoadRestoresDecisions(t *testing.T) {
 	if onDisk, _ := os.ReadFile(audioLoc.InitPath()); !bytes.Equal(onDisk, audio) {
 		t.Error("Load changed a kept AdaptationSet's init")
 	}
-	ws := r.Warnings()
+	ws := r.Warnings(nil, true)
 	if len(ws) != 1 || ws[0].Kind != KindMissingKey || ws[0].AdaptationSet != "1" || !slices.Equal(ws[0].KIDs, []string{audioKID}) {
 		t.Errorf("warnings = %+v, want missing_key for the audio AdaptationSet", ws)
 	}
@@ -489,9 +489,9 @@ func TestSegmentRotationToMissingKey(t *testing.T) {
 	if mk := (*cenc.MissingKeyError)(nil); !errors.As(err, &mk) {
 		t.Fatalf("DecryptSegment = %v, want a MissingKeyError", err)
 	}
-	w, ok := warningOf(r.Warnings(), KindMissingKey)
+	w, ok := warningOf(r.Warnings(nil, true), KindMissingKey)
 	if !ok || !slices.Equal(w.KIDs, []string{missing.KID.String()}) || !strings.Contains(w.Message, "v0") {
-		t.Fatalf("warnings = %+v, want missing_key for %s naming v0", r.Warnings(), missing.KID)
+		t.Fatalf("warnings = %+v, want missing_key for %s naming v0", r.Warnings(nil, true), missing.KID)
 	}
 	if got := r.Retriable([]cenc.KID{missing.KID}); !slices.Equal(got, v0) {
 		t.Errorf("Retriable(missing) = %+v, want v0", got)
@@ -504,8 +504,8 @@ func TestSegmentRotationToMissingKey(t *testing.T) {
 	}
 
 	r.AddKeys([]cenc.Key{missing})
-	if _, ok := warningOf(r.Warnings(), KindMissingKey); ok {
-		t.Errorf("warnings = %+v, want no missing_key once its key is held", r.Warnings())
+	if _, ok := warningOf(r.Warnings(nil, true), KindMissingKey); ok {
+		t.Errorf("warnings = %+v, want no missing_key once its key is held", r.Warnings(nil, true))
 	}
 	if got := r.Retriable([]cenc.KID{missing.KID}); !slices.Equal(got, v0) {
 		t.Errorf("Retriable(missing) after AddKeys = %+v, want v0 until a segment decrypts", got)
@@ -526,9 +526,9 @@ func TestSegmentRotationToMissingKey(t *testing.T) {
 // with a message that says so, until a segment decrypts with it.
 func TestKeyUnmatchedClearsWhenASegmentUsesTheKey(t *testing.T) {
 	r := decryptedVideo(t, t.TempDir(), videoKey, rotKey)
-	w, ok := warningOf(r.Warnings(), KindKeyUnmatched)
+	w, ok := warningOf(r.Warnings(nil, true), KindKeyUnmatched)
 	if !ok || !slices.Equal(w.KIDs, []string{rotKIDHex}) {
-		t.Fatalf("warnings = %+v, want key_unmatched for the rotation key", r.Warnings())
+		t.Fatalf("warnings = %+v, want key_unmatched for the rotation key", r.Warnings(nil, true))
 	}
 	if w.Message != "no init or segment seen so far uses these keys" {
 		t.Errorf("key_unmatched message = %q", w.Message)
@@ -537,7 +537,7 @@ func TestKeyUnmatchedClearsWhenASegmentUsesTheKey(t *testing.T) {
 	if err := r.DecryptSegment(segTask(1), seg); err != nil {
 		t.Fatal(err)
 	}
-	if ws := r.Warnings(); len(ws) != 0 {
+	if ws := r.Warnings(nil, true); len(ws) != 0 {
 		t.Errorf("warnings = %+v, want none once a segment used the key", ws)
 	}
 }
@@ -566,16 +566,16 @@ func TestWithheldSurvivesLoad(t *testing.T) {
 	}
 
 	restarted := loadedRegistry(t, dir, videoKey)
-	w, ok := warningOf(restarted.Warnings(), KindMissingKey)
+	w, ok := warningOf(restarted.Warnings(nil, true), KindMissingKey)
 	if !ok || w.AdaptationSet != "0" || !slices.Equal(w.KIDs, []string{missing.KID.String()}) {
-		t.Errorf("after Load: warnings %+v, want missing_key for %s", restarted.Warnings(), missing.KID)
+		t.Errorf("after Load: warnings %+v, want missing_key for %s", restarted.Warnings(nil, true), missing.KID)
 	}
 	if got := restarted.Retriable([]cenc.KID{missing.KID}); !slices.Equal(got, []RefusedRep{{AS: ASKey{"p0", "0"}, RepID: "v0"}}) {
 		t.Errorf("after Load: Retriable = %+v, want v0", got)
 	}
 
 	withKey := loadedRegistry(t, dir, videoKey, missingKey)
-	if ws := withKey.Warnings(); len(ws) != 0 {
+	if ws := withKey.Warnings(nil, true); len(ws) != 0 {
 		t.Errorf("Load with the key held: warnings %+v, want none", ws)
 	}
 	if got := withKey.Retriable([]cenc.KID{missing.KID}); len(got) != 0 {
@@ -592,7 +592,7 @@ func TestMissingKeyWarningTracksEachSource(t *testing.T) {
 	video, missing := mustKey(t, videoKey), mustKey(t, missingKey)
 	as := ASKey{"p0", "0"}
 	kids := func(r *Registry) []string {
-		w, _ := warningOf(r.Warnings(), KindMissingKey)
+		w, _ := warningOf(r.Warnings(nil, true), KindMissingKey)
 		return w.KIDs
 	}
 	both := []string{audioKID, missing.KID.String()}
@@ -665,9 +665,9 @@ func TestRetriableRefused(t *testing.T) {
 	}
 
 	restarted := loadedRegistry(t, dir, videoKey)
-	w, ok := warningOf(restarted.Warnings(), KindMissingKey)
+	w, ok := warningOf(restarted.Warnings(nil, true), KindMissingKey)
 	if !ok || !slices.Equal(w.KIDs, []string{audioKID}) || !strings.Contains(w.Message, "r1") {
-		t.Errorf("after Load: warnings %+v, want missing_key for %s naming r1", restarted.Warnings(), audioKID)
+		t.Errorf("after Load: warnings %+v, want missing_key for %s naming r1", restarted.Warnings(nil, true), audioKID)
 	}
 	if got := restarted.Retriable([]cenc.KID{other}); len(got) != 0 {
 		t.Errorf("after Load: Retriable(unrelated) = %+v, want none", got)
@@ -681,13 +681,13 @@ func TestRetriableRefused(t *testing.T) {
 func TestWarningsKeyUnmatched(t *testing.T) {
 	const unused = "30303030303030303030303030303030:0123456789abcdef0123456789abcdef"
 	r := NewRegistry(t.TempDir(), "c", keySet(t, videoKey, unused))
-	if ws := r.Warnings(); len(ws) != 0 {
+	if ws := r.Warnings(nil, true); len(ws) != 0 {
 		t.Errorf("before any init: %+v, want none", ws)
 	}
 	if _, err := r.PrepareInit(context.Background(), task("r0"), readFixture(t, "cenc", "video", "avc1", "init.mp4"), false, nil); err != nil {
 		t.Fatal(err)
 	}
-	ws := r.Warnings()
+	ws := r.Warnings(nil, true)
 	if len(ws) != 1 || ws[0].Kind != KindKeyUnmatched || !slices.Equal(ws[0].KIDs, []string{"30303030303030303030303030303030"}) {
 		t.Errorf("warnings = %+v, want key_unmatched for the unused key only", ws)
 	}
@@ -711,7 +711,7 @@ func TestKeptAdaptationSetMissingKeyFollowsAddedKeys(t *testing.T) {
 	}
 	r := loadedRegistry(t, dataDir)
 	kids := func() []string {
-		w, _ := warningOf(r.Warnings(), KindMissingKey)
+		w, _ := warningOf(r.Warnings(nil, true), KindMissingKey)
 		return w.KIDs
 	}
 	if got, want := kids(), []string{videoKID, audioKID}; !slices.Equal(got, want) {

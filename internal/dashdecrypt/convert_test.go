@@ -98,7 +98,7 @@ func TestConvertCatchesUpBeforeSwap(t *testing.T) {
 	dataDir := t.TempDir()
 	loc := storeCiphertextAudio(t, dataDir, 1, 2, 3)
 	r := loadedRegistry(t, dataDir, audioKey)
-	if ws := r.Warnings(); len(ws) != 0 {
+	if ws := r.Warnings(nil, true); len(ws) != 0 {
 		t.Fatalf("warnings before conversion = %+v, want none", ws)
 	}
 	c := onlyConversion(t, r)
@@ -224,7 +224,7 @@ func TestConvertFailureKeepsCiphertext(t *testing.T) {
 	if r.IsDecrypted(c.AS) {
 		t.Error("AdaptationSet decrypted after a failed conversion")
 	}
-	ws := r.Warnings()
+	ws := r.Warnings(nil, true)
 	if len(ws) != 1 || ws[0].Kind != KindConversionFailed || ws[0].AdaptationSet != "1" {
 		t.Errorf("warnings = %+v, want conversion_failed for the audio AdaptationSet", ws)
 	}
@@ -267,7 +267,7 @@ func TestConvertMissingRotationKey(t *testing.T) {
 	if r.IsDecrypted(c.AS) {
 		t.Error("AdaptationSet decrypted after a failed conversion")
 	}
-	ws := r.Warnings()
+	ws := r.Warnings(nil, true)
 	if len(ws) != 1 || ws[0].Kind != KindMissingKey || ws[0].AdaptationSet != "1" || len(ws[0].KIDs) != 1 || ws[0].KIDs[0] != missing.KID.String() {
 		t.Errorf("warnings = %+v, want only missing_key for %s", ws, missing.KID)
 	}
@@ -277,8 +277,8 @@ func TestConvertMissingRotationKey(t *testing.T) {
 		t.Errorf("convertible again after an unrelated key: %+v", pending)
 	}
 	r.AddKeys([]cenc.Key{missing})
-	if _, ok := warningOf(r.Warnings(), KindMissingKey); ok {
-		t.Errorf("warnings = %+v, want no missing_key once its key is held", r.Warnings())
+	if _, ok := warningOf(r.Warnings(nil, true), KindMissingKey); ok {
+		t.Errorf("warnings = %+v, want no missing_key once its key is held", r.Warnings(nil, true))
 	}
 	if err := r.Convert(context.Background(), onlyConversion(t, r), run); err != nil {
 		t.Fatalf("Convert with the key: %v", err)
@@ -288,7 +288,7 @@ func TestConvertMissingRotationKey(t *testing.T) {
 		t.Error("converted segment 2 differs from the clear fixture's")
 	}
 	// Only the unrelated key is left to report.
-	if ws := r.Warnings(); len(ws) != 1 || ws[0].Kind != KindKeyUnmatched {
+	if ws := r.Warnings(nil, true); len(ws) != 1 || ws[0].Kind != KindKeyUnmatched {
 		t.Errorf("warnings after the conversion = %+v, want only key_unmatched", ws)
 	}
 }
@@ -307,7 +307,7 @@ func TestConvertDroppedWhenStopping(t *testing.T) {
 	if err == nil {
 		t.Fatal("Convert succeeded without running the final phase")
 	}
-	if ws := r.Warnings(); len(ws) != 0 {
+	if ws := r.Warnings(nil, true); len(ws) != 0 {
 		t.Errorf("warnings = %+v, want none for a dropped conversion", ws)
 	}
 	onlyConversion(t, r)
@@ -617,7 +617,7 @@ func TestMissingKeyMessageIsShared(t *testing.T) {
 	if err := r.Convert(context.Background(), onlyConversion(t, r), run); err == nil {
 		t.Fatal("Convert of a segment without its key succeeded")
 	}
-	converting, ok := warningOf(r.Warnings(), KindMissingKey)
+	converting, ok := warningOf(r.Warnings(nil, true), KindMissingKey)
 	if !ok || converting.Message != base {
 		t.Errorf("conversion's missing_key = %+v, want message %q", converting, base)
 	}
@@ -626,7 +626,7 @@ func TestMissingKeyMessageIsShared(t *testing.T) {
 	if err := withholding.DecryptSegment(segTask(3), rotated(t, videoRep, "seg-1.m4s", mustKey(t, videoKey), missing)); err == nil {
 		t.Fatal("decrypted without the key")
 	}
-	w, ok := warningOf(withholding.Warnings(), KindMissingKey)
+	w, ok := warningOf(withholding.Warnings(nil, true), KindMissingKey)
 	if want := base + "; segments that use them withheld from representations: v0"; !ok || w.Message != want {
 		t.Errorf("decrypted AdaptationSet's missing_key = %+v, want message %q", w, want)
 	}
