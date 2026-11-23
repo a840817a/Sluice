@@ -166,6 +166,23 @@ func NewRegistry(dataDir, channelID string, keys cenc.KeySet) *Registry {
 	return r
 }
 
+// Open returns the registry of channelID, whose media lives under dataDir,
+// decrypting with keys, once it has finished or undone the conversions a
+// crash interrupted (RecoverStaging) and read the decisions stored on disk
+// (Load). It runs before anything reads or writes the channel's stored
+// media. Only a failed recovery is returned: the channel cannot run until an
+// operator resolves it. A decision that cannot be read is logged.
+func Open(dataDir, channelID string, keys cenc.KeySet) (*Registry, error) {
+	if err := RecoverStaging(store.ChannelDir(dataDir, channelID)); err != nil {
+		return nil, err
+	}
+	r := NewRegistry(dataDir, channelID, keys)
+	if err := r.Load(); err != nil {
+		slog.Warn("decrypt state could not be read", "channel", channelID, "err", err)
+	}
+	return r, nil
+}
+
 // AddKeys gives the registry more keys. AdaptationSets decided from now on
 // can use them, and one already stored as ciphertext can be converted
 // (Convertible), including one whose conversion failed before for want of

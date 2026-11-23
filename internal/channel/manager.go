@@ -21,7 +21,6 @@ import (
 	"github.com/a840817a/sluice/internal/presentation"
 	"github.com/a840817a/sluice/internal/progress"
 	"github.com/a840817a/sluice/internal/queue"
-	"github.com/a840817a/sluice/internal/store"
 )
 
 // Runtime holds the live state for one running channel.
@@ -313,8 +312,12 @@ func (m *Manager) start(parentCtx context.Context, id string, cfg Config) (*Runt
 	// index is rebuilt, so it sees whole AdaptationSet directories. One that
 	// cannot be keeps the channel down: ingest would write into a directory
 	// whose other copy recovery has not dared to remove.
-	if err := dashdecrypt.RecoverStaging(store.ChannelDir(m.gwCfg.Store.DataDir, id)); err != nil {
-		return nil, fmt.Errorf("recover interrupted decryption: %w", err)
+	var decrypt *dashdecrypt.Registry
+	if cfg.IsDASHDecrypt() {
+		var err error
+		if decrypt, err = openDecryptRegistry(m.gwCfg.Store.DataDir, id, cfg); err != nil {
+			return nil, fmt.Errorf("recover interrupted decryption: %w", err)
+		}
 	}
 
 	// Consume the mark left by RestoreToLive. Without it the restore is futile:
@@ -329,7 +332,7 @@ func (m *Manager) start(parentCtx context.Context, id string, cfg Config) (*Runt
 	sourceCtx, sourceCancel := context.WithCancel(lifecycleCtx)
 	poolCtx, poolCancel := context.WithCancel(lifecycleCtx)
 
-	pl := newIngestPipeline(m.gwCfg, id, cfg)
+	pl := newIngestPipeline(m.gwCfg, id, cfg, decrypt)
 	var parsedMPD func() *imdp.ParsedMPD
 	if pl.watcher != nil {
 		parsedMPD = pl.watcher.ParsedMPD

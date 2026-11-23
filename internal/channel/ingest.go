@@ -112,7 +112,7 @@ func restoreIndex(chGwCfg gocfg.Config, id string, cfg Config) *index.ChannelInd
 // from four call sites: the index is restored before the processor is built, so
 // the two agree on ring capacity, and the source is attached last because it
 // configures the processor it is handed.
-func newIngestPipeline(gwCfg gocfg.Config, id string, cfg Config) *ingestPipeline {
+func newIngestPipeline(gwCfg gocfg.Config, id string, cfg Config, decrypt *dashdecrypt.Registry) *ingestPipeline {
 	// One config from here down. The merged copy differs from the gateway's only
 	// in the fields this channel overrides, so passing both would be two names
 	// for the same values and an invitation to read the wrong one.
@@ -147,6 +147,7 @@ func newIngestPipeline(gwCfg gocfg.Config, id string, cfg Config) *ingestPipelin
 		pool:      pool,
 		processor: processor,
 		progress:  prog,
+		decrypt:   decrypt,
 	}
 	p.attachSource(id, cfg, chGwCfg)
 	return p
@@ -164,8 +165,7 @@ func (p *ingestPipeline) attachSource(id string, cfg Config, chGwCfg gocfg.Confi
 		w.SetProgress(p.progress)
 		p.watcher = w
 		p.source = dashSource{w}
-		if cfg.DecryptOnIngest() {
-			p.decrypt = newDecryptRegistry(chGwCfg.Store.DataDir, id, cfg)
+		if p.decrypt != nil {
 			p.processor.SetDecryptor(p.decrypt)
 			// Conversions wait for the MPD to know every representation.
 			w.OnFirstMPD(p.decrypt.Reconsider)
@@ -187,11 +187,12 @@ func (p *ingestPipeline) attachSource(id string, cfg Config, chGwCfg gocfg.Confi
 	p.processor.SetKeyFetcher(p.keys)
 }
 
-// newDecryptRegistry builds a DASH decrypt channel's registry and reads back
-// the decisions stored on disk. It runs after the index is restored and
-// before any ingest, so no media is stored before the registry knows what
-// is decrypted.
-func newDecryptRegistry(dataDir, id string, cfg Config) *dashdecrypt.Registry {
+// openDecryptRegistry opens a DASH decrypt channel's registry with its
+// stored content keys. It runs before the index is restored and before any
+// ingest, so the index sees whole AdaptationSet directories and no media is
+// stored before the registry knows what is decrypted. Its error is a
+// conversion a crash interrupted that cannot be finished or undone.
+func openDecryptRegistry(dataDir, id string, cfg Config) (*dashdecrypt.Registry, error) {
 	keys := make(cenc.KeySet, len(cfg.ContentKeys))
 	parsed, err := parseContentKeys(cfg.ContentKeys)
 	if err != nil {
@@ -200,11 +201,7 @@ func newDecryptRegistry(dataDir, id string, cfg Config) *dashdecrypt.Registry {
 	for _, k := range parsed {
 		keys[k.KID] = k.Value
 	}
-	reg := dashdecrypt.NewRegistry(dataDir, id, keys)
-	if err := reg.Load(); err != nil {
-		slog.Warn("decrypt state could not be read", "channel", id, "err", err)
-	}
-	return reg
+	return dashdecrypt.Open(dataDir, id, keys)
 }
 
 // ingestControl is the VOD transition's seam onto a channel's ingest: the three
