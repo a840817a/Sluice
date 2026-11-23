@@ -65,7 +65,7 @@ const dashAudioGroup = "audio"
 func TracksFromMPD(p *imdp.ParsedMPD) Tracks {
 	for _, period := range p.Periods {
 		for _, as := range period.AdaptationSets {
-			if len(as.ContentProtections) > 0 || len(as.RawCPs) > 0 {
+			if as.Protected() {
 				return Tracks{ServesDASH: true}
 			}
 		}

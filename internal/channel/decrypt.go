@@ -66,7 +66,7 @@ func stripDecrypted(p *imdp.ParsedMPD, st decryptState) *imdp.ParsedMPD {
 			reps := slices.DeleteFunc(slices.Clone(as.Representations), func(r *imdp.ParsedRepresentation) bool {
 				return st.IsRefused(key, r.ID)
 			})
-			if !hasCP(as) && len(reps) == len(as.Representations) {
+			if !as.Protected() && len(reps) == len(as.Representations) {
 				kept = append(kept, as)
 				continue
 			}
@@ -99,10 +99,6 @@ func stripDecrypted(p *imdp.ParsedMPD, st decryptState) *imdp.ParsedMPD {
 	return out
 }
 
-func hasCP(as *imdp.ParsedAdaptationSet) bool {
-	return len(as.ContentProtections) > 0 || len(as.RawCPs) > 0 || len(as.ParsedContentProtections) > 0
-}
-
 // decryptWarnings is what status reports for a DASH decrypt channel: the
 // registry's warnings, then hls_closed for each AdaptationSet of parsed,
 // the MPD the channel serves from, that still carries ContentProtection
@@ -117,7 +113,7 @@ func (rt *Runtime) decryptWarnings(parsed *imdp.ParsedMPD, servesHLS bool) []das
 	}
 	for _, period := range parsed.Periods {
 		for _, as := range period.AdaptationSets {
-			if !hasCP(as) {
+			if !as.Protected() {
 				continue
 			}
 			var kids []string
