@@ -52,8 +52,8 @@ func TestFinishInitStoresTheRegistrysDecision(t *testing.T) {
 				}
 				ks[k.KID] = k.Value
 			}
-			reg := dashdecrypt.NewRegistry(dir, "ch", ks)
-			if err := reg.Load(); err != nil {
+			reg, err := dashdecrypt.Open(dir, "ch", ks)
+			if err != nil {
 				t.Fatal(err)
 			}
 			pr := newInitPreparer(config.Config{}, index.NewChannelIndex(index.PublishImmediately))

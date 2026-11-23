@@ -57,7 +57,7 @@ func TestChannelIngestLaunchSignalsExits(t *testing.T) {
 func TestLaunchIngestWatchesForAFinishedOrigin(t *testing.T) {
 	m := newTestManager(t, configForTest(t))
 	cfg := deadChannel()
-	pl := newIngestPipeline(m.gwCfg, "c", cfg)
+	pl := newIngestPipeline(m.gwCfg, "c", cfg, nil)
 	src := &fakeSource{} // Run blocks until its context ends
 	src.finished.Store(true)
 	rt := &Runtime{ID: "c", Index: pl.index, Source: src, Progress: pl.progress, Broker: pl.broker}

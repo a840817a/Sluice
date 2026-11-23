@@ -79,7 +79,7 @@ func (m *Manager) AddContentKeys(ctx context.Context, id string, keys []string) 
 // onKeysAdded tells the running channel that keys were added to its
 // configuration. AdaptationSets decided from now on can use them, and the
 // channel's conversion goroutine converts those already stored encrypted
-// that the keys complete (runConversions).
+// that the keys complete (dashdecrypt.Registry.RunConverter).
 //
 // A representation whose init was refused, or whose segments were dropped
 // because their samples rotated to a KID, for want of one of these keys is
