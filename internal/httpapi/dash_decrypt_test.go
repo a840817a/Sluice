@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"bytes"
-	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
@@ -20,7 +19,6 @@ import (
 	"unicode/utf16"
 
 	ch "github.com/a840817a/sluice/internal/channel"
-	"github.com/a840817a/sluice/internal/config"
 	"github.com/a840817a/sluice/internal/dashdecrypt"
 	"github.com/a840817a/sluice/internal/store"
 )
@@ -170,37 +168,6 @@ func cencChannelConfig(o *cencOrigin, keys ...string) ch.Config {
 	}
 }
 
-// newCENCChannel starts DASH decrypt channel "c" on origin with keys and
-// returns its manager and a router serving it.
-func newCENCChannel(t *testing.T, o *cencOrigin, dataDir string, keys ...string) (*ch.Manager, http.Handler) {
-	t.Helper()
-	cfg := config.Config{
-		Server: config.ServerConfig{BaseURL: "http://gw.test"},
-		Store:  config.StoreConfig{DataDir: dataDir},
-		Worker: config.WorkerConfig{FetchWorkers: 4, MaxRetriesStatic: 2},
-		Window: config.WindowConfig{Depth: time.Hour},
-	}
-	mgr := newTestManager(t, cfg)
-	if _, err := createChannel(mgr, context.Background(), "c", ch.Config{
-		SourceURL:   o.srv.URL + "/manifest.mpd",
-		KeyMode:     ch.KeyModeDecrypt,
-		ContentKeys: keys,
-		Enabled:     true,
-	}); err != nil {
-		t.Fatalf("create: %v", err)
-	}
-	t.Cleanup(mgr.StopAll)
-	return mgr, periodRouter(t, cfg, mgr)
-}
-
-func waitVOD(t *testing.T, mgr *ch.Manager) {
-	t.Helper()
-	waitFor(t, "the channel to reach VOD", func() bool {
-		rt := mgr.Get("c")
-		return rt != nil && rt.Mode() == ch.ModeVOD
-	})
-}
-
 func segmentURL(rep cencRep, n int) string {
 	return fmt.Sprintf("/v1/channels/c/segments/%s/%s/%d.m4s", cencPeriod, rep.id, n)
 }
@@ -238,15 +205,6 @@ func assertDecrypted(t *testing.T, h http.Handler, o *cencOrigin, rep cencRep, n
 	}
 }
 
-func decryptWarnings(t *testing.T, mgr *ch.Manager) []dashdecrypt.Warning {
-	t.Helper()
-	info, ok := mgr.Channel("c")
-	if !ok {
-		t.Fatal("channel c missing")
-	}
-	return info.Status.DecryptWarnings
-}
-
 // A DASH decrypt channel holding every key stores both AdaptationSets clear:
 // the served segments carry the clear samples, the inits and the manifest
 // signal no protection, and the channel is served as HLS too.
@@ -254,23 +212,24 @@ func TestDASHDecryptAllKeysServesClear(t *testing.T) {
 	for _, variant := range []string{"cenc", "cbcs"} {
 		t.Run(variant, func(t *testing.T) {
 			o := startCENCOrigin(t, variant, nil)
-			mgr, h := newCENCChannel(t, o, t.TempDir(), cencVideoKey, cencAudioKey, cencUnusedKey)
-			waitVOD(t, mgr)
+			f := newFixture(t)
+			f.createChannel("c", cencChannelConfig(o, cencVideoKey, cencAudioKey, cencUnusedKey))
+			f.waitMode("c", ch.ModeVOD.String())
 
 			for _, rep := range cencReps {
-				assertDecrypted(t, h, o, rep, rep.segments)
+				assertDecrypted(t, f.router, o, rep, rep.segments)
 			}
-			code, mpd := get(t, h, "/v1/channels/c/manifest.mpd")
+			code, mpd := f.get("/v1/channels/c/manifest.mpd")
 			if code != http.StatusOK || bytes.Contains(mpd, []byte("ContentProtection")) {
 				t.Errorf("manifest: %d, want 200 without ContentProtection:\n%s", code, mpd)
 			}
 
-			code, master := get(t, h, "/v1/channels/c/master.m3u8")
+			code, master := f.get("/v1/channels/c/master.m3u8")
 			if code != http.StatusOK || !bytes.Contains(master, []byte("/media/v.m3u8")) || !bytes.Contains(master, []byte("/media/a.m3u8")) {
 				t.Fatalf("master: %d, want 200 naming both tracks:\n%s", code, master)
 			}
 			for _, rep := range cencReps {
-				code, pl := get(t, h, "/v1/channels/c/media/"+rep.id+".m3u8")
+				code, pl := f.get("/v1/channels/c/media/" + rep.id + ".m3u8")
 				if n := strings.Count(string(pl), "#EXTINF:"); code != http.StatusOK || n != rep.segments {
 					t.Errorf("%s playlist: %d with %d segments, want 200 with %d:\n%s", rep.id, code, n, rep.segments, pl)
 				}
@@ -278,7 +237,7 @@ func TestDASHDecryptAllKeysServesClear(t *testing.T) {
 
 			want := []dashdecrypt.Warning{{Kind: dashdecrypt.KindKeyUnmatched,
 				KIDs: []string{"30303030303030303030303030303030"}}}
-			got := decryptWarnings(t, mgr)
+			got := f.status("c").DecryptWarnings
 			if len(got) != 1 || got[0].Kind != want[0].Kind || !slices.Equal(got[0].KIDs, want[0].KIDs) {
 				t.Errorf("decrypt warnings = %+v, want only key_unmatched for the unused key", got)
 			}
@@ -336,23 +295,24 @@ func TestDASHDecryptMissingKeyKeepsAdaptationSetEncrypted(t *testing.T) {
 		return mpd[:at] + pr + "\n      " + mpd[at:]
 	}
 	o := startCENCOrigin(t, "cenc", addPlayReady)
-	mgr, h := newCENCChannel(t, o, t.TempDir(), cencVideoKey)
-	waitVOD(t, mgr)
+	f := newFixture(t)
+	f.createChannel("c", cencChannelConfig(o, cencVideoKey))
+	f.waitMode("c", ch.ModeVOD.String())
 
 	video, audio := cencReps[0], cencReps[1]
-	assertDecrypted(t, h, o, video, video.segments)
+	assertDecrypted(t, f.router, o, video, video.segments)
 
-	if code, init := get(t, h, initURL(audio)); code != http.StatusOK || !bytes.Equal(init, o.fixture(t, "cenc", audio, "init.mp4")) {
+	if code, init := f.get(initURL(audio)); code != http.StatusOK || !bytes.Equal(init, o.fixture(t, "cenc", audio, "init.mp4")) {
 		t.Errorf("audio init: %d, want 200 with the origin's bytes", code)
 	}
 	for i := 1; i <= audio.segments; i++ {
 		file := fmt.Sprintf("seg-%d.m4s", i)
-		if code, seg := get(t, h, segmentURL(audio, i)); code != http.StatusOK || !bytes.Equal(seg, o.fixture(t, "cenc", audio, file)) {
+		if code, seg := f.get(segmentURL(audio, i)); code != http.StatusOK || !bytes.Equal(seg, o.fixture(t, "cenc", audio, file)) {
 			t.Errorf("audio segment %d: %d, want 200 with the origin's ciphertext", i, code)
 		}
 	}
 
-	code, body := get(t, h, "/v1/channels/c/manifest.mpd")
+	code, body := f.get("/v1/channels/c/manifest.mpd")
 	mpd := string(body)
 	if code != http.StatusOK {
 		t.Fatalf("manifest: %d", code)
@@ -374,12 +334,13 @@ func TestDASHDecryptMissingKeyKeepsAdaptationSetEncrypted(t *testing.T) {
 		t.Errorf("PlayReady LA_URLs = %q, want the gateway's licence proxy", urls)
 	}
 
-	if code, _ := get(t, h, "/v1/channels/c/master.m3u8"); code == http.StatusOK {
+	if code, _ := f.get("/v1/channels/c/master.m3u8"); code == http.StatusOK {
 		t.Error("master playlist served for a channel with an encrypted AdaptationSet")
 	}
 
 	var missing, closed bool
-	for _, w := range decryptWarnings(t, mgr) {
+	warnings := f.status("c").DecryptWarnings
+	for _, w := range warnings {
 		switch w.Kind {
 		case dashdecrypt.KindMissingKey:
 			missing = w.AdaptationSet == "1" && slices.Equal(w.KIDs, []string{"20202020202020202020202020202020"})
@@ -394,7 +355,7 @@ func TestDASHDecryptMissingKeyKeepsAdaptationSetEncrypted(t *testing.T) {
 	}
 	if !missing || !closed {
 		t.Errorf("decrypt warnings = %+v, want missing_key for the audio KID and hls_closed for the audio AdaptationSet",
-			decryptWarnings(t, mgr))
+			warnings)
 	}
 }
 
@@ -419,42 +380,31 @@ func liveCENC(firstTwo bool) func(string) string {
 // segments it ingests after the restart are decrypted too.
 func TestDASHDecryptSurvivesRestart(t *testing.T) {
 	o := startCENCOrigin(t, "cenc", liveCENC(true))
-	dataDir := t.TempDir()
-	mgr, h := newCENCChannel(t, o, dataDir, cencVideoKey, cencAudioKey)
+	f := newFixture(t)
+	f.createChannel("c", cencChannelConfig(o, cencVideoKey, cencAudioKey))
 
-	waitServed := func(rep cencRep, n int) {
-		t.Helper()
-		deadline := time.Now().Add(20 * time.Second)
-		for time.Now().Before(deadline) {
-			if code, _ := get(t, h, segmentURL(rep, n)); code == http.StatusOK {
-				return
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
-		t.Fatalf("%s segment %d never served", rep.id, n)
-	}
 	for _, rep := range cencReps {
-		waitServed(rep, 2)
+		f.waitServed(segmentURL(rep, 2))
 	}
-	if err := mgr.Stop("c"); err != nil {
+	if err := f.mgr.Stop("c"); err != nil {
 		t.Fatal(err)
 	}
-	state := filepath.Join(store.RepLocation{DataDir: dataDir, ChannelID: "c", MediaType: "video", ASID: "0", RepID: "v"}.ASDir(),
+	state := filepath.Join(store.RepLocation{DataDir: f.DataDir, ChannelID: "c", MediaType: "video", ASID: "0", RepID: "v"}.ASDir(),
 		dashdecrypt.StateFileName)
 	if _, err := os.Stat(state); err != nil {
 		t.Fatalf("decrypted AdaptationSet has no %s: %v", dashdecrypt.StateFileName, err)
 	}
 
 	o.setEdit(liveCENC(false))
-	if err := mgr.Restart(context.Background(), "c"); err != nil {
-		t.Fatal(err)
+	if w := f.admin(http.MethodPost, "/admin/api/channels/c/restart", nil); w.Code != http.StatusOK {
+		t.Fatalf("POST restart: %d %s", w.Code, w.Body)
 	}
-	waitServed(cencReps[0], 4)
-	waitServed(cencReps[1], 4)
+	f.waitServed(segmentURL(cencReps[0], 4))
+	f.waitServed(segmentURL(cencReps[1], 4))
 	for _, rep := range cencReps {
-		assertDecrypted(t, h, o, rep, 4)
+		assertDecrypted(t, f.router, o, rep, 4)
 	}
-	if code, mpd := get(t, h, "/v1/channels/c/manifest.mpd"); code != http.StatusOK || bytes.Contains(mpd, []byte("ContentProtection")) {
+	if code, mpd := f.get("/v1/channels/c/manifest.mpd"); code != http.StatusOK || bytes.Contains(mpd, []byte("ContentProtection")) {
 		t.Errorf("live manifest after restart: %d, want 200 without ContentProtection:\n%s", code, mpd)
 	}
 }

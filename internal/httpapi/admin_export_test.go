@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,74 +11,36 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	ch "github.com/a840817a/sluice/internal/channel"
-	"github.com/a840817a/sluice/internal/config"
 	"github.com/a840817a/sluice/internal/export"
 	"github.com/a840817a/sluice/internal/mp4mux/mp4muxtest"
 )
 
-// exportHarness is a clear DASH channel "c" that reached VOD from a test
-// origin serving testdata/cenc/clear, behind the real router.
-type exportHarness struct {
-	cfg     config.Config
-	mgr     *ch.Manager
-	router  http.Handler
-	dataDir string
-}
-
-func newExportHarness(t *testing.T) *exportHarness {
+// newExportFixture is a gateway running a clear DASH channel "c" that reached
+// VOD from a test origin serving testdata/cenc/clear.
+func newExportFixture(t *testing.T) *fixture {
 	t.Helper()
 	o := startCENCOrigin(t, "clear", nil)
-	dataDir := t.TempDir()
-	cfg := config.Config{
-		Server: config.ServerConfig{BaseURL: "http://gw.test"},
-		Store:  config.StoreConfig{DataDir: dataDir},
-		Admin:  config.AdminConfig{Username: testAdminUser, Password: testAdminPass},
-		Worker: config.WorkerConfig{FetchWorkers: 4, MaxRetriesStatic: 2},
-		Window: config.WindowConfig{Depth: time.Hour},
-	}
-	mgr := newTestManager(t, cfg)
-	if _, err := createChannel(mgr, context.Background(), "c", ch.Config{SourceURL: o.srv.URL + "/manifest.mpd", Enabled: true}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(mgr.StopAll)
-	waitVOD(t, mgr)
-	return &exportHarness{cfg: cfg, mgr: mgr, dataDir: dataDir,
-		router: NewRouter(cfg, NewServer(cfg, mgr), NewAdminServer(context.Background(), mgr), UI{})}
+	f := newFixture(t)
+	f.createChannel("c", ch.Config{SourceURL: o.srv.URL + "/manifest.mpd", Enabled: true})
+	f.waitMode("c", ch.ModeVOD.String())
+	return f
 }
 
-func (h *exportHarness) do(t *testing.T, method, path string, body any, hdr ...string) *httptest.ResponseRecorder {
-	t.Helper()
-	var rd io.Reader
-	if body != nil {
-		b, _ := json.Marshal(body)
-		rd = bytes.NewReader(b)
-	}
-	req := httptest.NewRequest(method, path, rd)
+// adminWith sends an admin API request with basic auth and the extra
+// headers hdr, given as name, value pairs.
+func adminWith(f *fixture, method, path string, hdr ...string) *httptest.ResponseRecorder {
+	f.t.Helper()
+	req := httptest.NewRequest(method, path, nil)
 	req.SetBasicAuth(testAdminUser, testAdminPass)
 	for i := 0; i+1 < len(hdr); i += 2 {
 		req.Header.Set(hdr[i], hdr[i+1])
 	}
-	w := httptest.NewRecorder()
-	h.router.ServeHTTP(w, req)
-	return w
-}
-
-func (h *exportHarness) wait(t *testing.T, id string) export.Job {
-	t.Helper()
-	var j export.Job
-	waitFor(t, "the export to end", func() bool {
-		w := h.do(t, http.MethodGet, "/admin/api/exports/"+id, nil)
-		if w.Code != http.StatusOK {
-			t.Fatalf("GET export = %d %s", w.Code, w.Body.String())
-		}
-		j = decode[export.Job](t, w)
-		return !j.Active()
-	})
-	return j
+	return f.do(req)
 }
 
 var fullSelection = map[string]any{"video_rep": "v", "audio_reps": []string{"a"}}
@@ -88,9 +49,9 @@ var fullSelection = map[string]any{"video_rep": "v", "audio_reps": []string{"a"}
 // clear fixture and compares the output, sample by sample, with the
 // fragments the origin served.
 func TestExportEndToEnd(t *testing.T) {
-	h := newExportHarness(t)
+	f := newExportFixture(t)
 
-	w := h.do(t, http.MethodPost, "/admin/api/channels/c/exports/preflight", nil)
+	w := f.admin(http.MethodPost, "/admin/api/channels/c/exports/preflight", nil)
 	if w.Code != http.StatusOK {
 		t.Fatalf("preflight = %d %s", w.Code, w.Body.String())
 	}
@@ -99,29 +60,29 @@ func TestExportEndToEnd(t *testing.T) {
 		t.Fatalf("preflight = %+v", p)
 	}
 
-	w = h.do(t, http.MethodPost, "/admin/api/channels/c/exports", p.Default)
+	w = f.admin(http.MethodPost, "/admin/api/channels/c/exports", p.Default)
 	if w.Code != http.StatusAccepted {
 		t.Fatalf("create = %d %s", w.Code, w.Body.String())
 	}
 	job := decode[export.Job](t, w)
-	done := h.wait(t, job.ID)
+	done := f.waitExport(job.ID)
 	if done.State != export.StateCompleted || done.SizeBytes == 0 {
 		t.Fatalf("job = %+v %+v", done, done.Error)
 	}
 
 	// The channel status carries it, and it is listed.
-	st := decode[ch.ChannelStatus](t, h.do(t, http.MethodGet, "/admin/api/channels/c/status", nil))
+	st := f.status("c")
 	if st.Export == nil || st.Export.ID != job.ID || st.Export.State != export.StateCompleted {
 		t.Fatalf("status.export = %+v", st.Export)
 	}
-	if l := decode[[]export.Job](t, h.do(t, http.MethodGet, "/admin/api/exports?channel=c", nil)); len(l) != 1 {
+	if l := decode[[]export.Job](t, f.admin(http.MethodGet, "/admin/api/exports?channel=c", nil)); len(l) != 1 {
 		t.Fatalf("list = %+v", l)
 	}
-	if l := decode[[]export.Job](t, h.do(t, http.MethodGet, "/admin/api/exports?channel=other", nil)); len(l) != 0 {
+	if l := decode[[]export.Job](t, f.admin(http.MethodGet, "/admin/api/exports?channel=other", nil)); len(l) != 0 {
 		t.Fatalf("list of another channel = %+v", l)
 	}
 
-	w = h.do(t, http.MethodGet, "/admin/api/exports/"+job.ID+"/file", nil)
+	w = f.admin(http.MethodGet, "/admin/api/exports/"+job.ID+"/file", nil)
 	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "video/mp4" || w.Header().Get("ETag") != `"`+job.ID+`"` {
 		t.Fatalf("download = %d %v", w.Code, w.Header())
 	}
@@ -169,47 +130,47 @@ func TestExportEndToEnd(t *testing.T) {
 	}
 
 	// Range: a slice of the file, 206.
-	w = h.do(t, http.MethodGet, "/admin/api/exports/"+job.ID+"/file", nil, "Range", "bytes=10-109")
+	w = adminWith(f, http.MethodGet, "/admin/api/exports/"+job.ID+"/file", "Range", "bytes=10-109")
 	if w.Code != http.StatusPartialContent || w.Body.Len() != 100 ||
 		w.Header().Get("Content-Range") != fmt.Sprintf("bytes 10-109/%d", done.SizeBytes) {
 		t.Fatalf("range = %d %v", w.Code, w.Header())
 	}
-	whole := h.do(t, http.MethodGet, "/admin/api/exports/"+job.ID+"/file", nil)
+	whole := f.admin(http.MethodGet, "/admin/api/exports/"+job.ID+"/file", nil)
 	if !bytes.Equal(w.Body.Bytes(), whole.Body.Bytes()[10:110]) {
 		t.Fatal("the range is not that part of the file")
 	}
-	if w = h.do(t, http.MethodGet, "/admin/api/exports/"+job.ID+"/file", nil, "If-None-Match", `"`+job.ID+`"`); w.Code != http.StatusNotModified {
+	if w = adminWith(f, http.MethodGet, "/admin/api/exports/"+job.ID+"/file", "If-None-Match", `"`+job.ID+`"`); w.Code != http.StatusNotModified {
 		t.Fatalf("If-None-Match = %d", w.Code)
 	}
 
 	// Delete removes the file, and the id is gone.
-	if w = h.do(t, http.MethodDelete, "/admin/api/exports/"+job.ID, nil); w.Code != http.StatusNoContent {
+	if w = f.admin(http.MethodDelete, "/admin/api/exports/"+job.ID, nil); w.Code != http.StatusNoContent {
 		t.Fatalf("delete = %d", w.Code)
 	}
-	if w = h.do(t, http.MethodGet, "/admin/api/exports/"+job.ID+"/file", nil); w.Code != http.StatusNotFound {
+	if w = f.admin(http.MethodGet, "/admin/api/exports/"+job.ID+"/file", nil); w.Code != http.StatusNotFound {
 		t.Fatalf("file after delete = %d", w.Code)
 	}
-	if w = h.do(t, http.MethodDelete, "/admin/api/exports/"+job.ID, nil); w.Code != http.StatusNotFound {
+	if w = f.admin(http.MethodDelete, "/admin/api/exports/"+job.ID, nil); w.Code != http.StatusNotFound {
 		t.Fatalf("delete twice = %d", w.Code)
 	}
 }
 
 func TestExportRequestsAreValidated(t *testing.T) {
-	h := newExportHarness(t)
-	if w := h.do(t, http.MethodPost, "/admin/api/channels/c/exports", map[string]any{"audio_reps": []string{"a"}}); w.Code != http.StatusBadRequest {
+	f := newExportFixture(t)
+	if w := f.admin(http.MethodPost, "/admin/api/channels/c/exports", map[string]any{"audio_reps": []string{"a"}}); w.Code != http.StatusBadRequest {
 		t.Fatalf("no video_rep = %d", w.Code)
 	}
-	if w := h.do(t, http.MethodPost, "/admin/api/channels/c/exports/preflight", nil, "Content-Type", "x"); w.Code != http.StatusOK {
+	if w := adminWith(f, http.MethodPost, "/admin/api/channels/c/exports/preflight", "Content-Type", "x"); w.Code != http.StatusOK {
 		t.Fatalf("an empty body asks for the default: %d", w.Code)
 	}
-	if w := h.do(t, http.MethodPost, "/admin/api/channels/nope/exports/preflight", nil); w.Code != http.StatusNotFound {
+	if w := f.admin(http.MethodPost, "/admin/api/channels/nope/exports/preflight", nil); w.Code != http.StatusNotFound {
 		t.Fatalf("unknown channel = %d", w.Code)
 	}
-	if w := h.do(t, http.MethodPost, "/admin/api/channels/nope/exports", fullSelection); w.Code != http.StatusNotFound {
+	if w := f.admin(http.MethodPost, "/admin/api/channels/nope/exports", fullSelection); w.Code != http.StatusNotFound {
 		t.Fatalf("unknown channel = %d", w.Code)
 	}
 	// A refusal is a 409 with its reasons, not a job.
-	w := h.do(t, http.MethodPost, "/admin/api/channels/c/exports", map[string]any{"video_rep": "zzz"})
+	w := f.admin(http.MethodPost, "/admin/api/channels/c/exports", map[string]any{"video_rep": "zzz"})
 	if w.Code != http.StatusConflict {
 		t.Fatalf("unknown rep = %d %s", w.Code, w.Body.String())
 	}
@@ -219,7 +180,7 @@ func TestExportRequestsAreValidated(t *testing.T) {
 	if len(body.Reasons) == 0 || body.Reasons[0].Code != export.CodeRepUnknown {
 		t.Fatalf("reasons = %+v", body.Reasons)
 	}
-	if l := decode[[]export.Job](t, h.do(t, http.MethodGet, "/admin/api/exports", nil)); len(l) != 0 {
+	if l := decode[[]export.Job](t, f.admin(http.MethodGet, "/admin/api/exports", nil)); len(l) != 0 {
 		t.Fatalf("a refused export created a job: %+v", l)
 	}
 	for _, c := range []struct{ method, path string }{
@@ -229,14 +190,14 @@ func TestExportRequestsAreValidated(t *testing.T) {
 		{http.MethodPost, "/admin/api/exports/00000000-0000-4000-8000-000000000001/cancel"},
 		{http.MethodDelete, "/admin/api/exports/00000000-0000-4000-8000-000000000001"},
 	} {
-		if w := h.do(t, c.method, c.path, nil); w.Code != http.StatusNotFound {
+		if w := f.admin(c.method, c.path, nil); w.Code != http.StatusNotFound {
 			t.Errorf("%s %s = %d, want 404", c.method, c.path, w.Code)
 		}
 	}
 }
 
 func TestExportRoutesRequireAuth(t *testing.T) {
-	r := newTestRouter(t)
+	f := newFixture(t)
 	const id = "00000000-0000-4000-8000-000000000001"
 	for _, p := range []struct{ method, path string }{
 		{http.MethodPost, "/admin/api/channels/c/exports/preflight"},
@@ -247,14 +208,14 @@ func TestExportRoutesRequireAuth(t *testing.T) {
 		{http.MethodDelete, "/admin/api/exports/" + id},
 		{http.MethodGet, "/admin/api/exports/" + id + "/file"},
 	} {
-		w := doReq(t, r, p.method, p.path, false)
+		w := f.do(httptest.NewRequest(p.method, p.path, nil))
 		if w.Code != http.StatusUnauthorized {
 			t.Errorf("%s %s without credentials = %d, want 401", p.method, p.path, w.Code)
 		}
 		// A route that is missing falls through to the admin UI's wildcard,
 		// which answers 401 without credentials too, and text/plain with
 		// them. The export handlers answer JSON.
-		if w := doReq(t, r, p.method, p.path, true); w.Code == http.StatusUnauthorized ||
+		if w := f.admin(p.method, p.path, nil); w.Code == http.StatusUnauthorized ||
 			w.Code == http.StatusMethodNotAllowed || !strings.HasPrefix(w.Header().Get("Content-Type"), "application/json") {
 			t.Errorf("%s %s with credentials = %d %q: the route does not exist", p.method, p.path, w.Code, w.Header().Get("Content-Type"))
 		}
@@ -267,32 +228,37 @@ func TestExportRoutesRequireAuth(t *testing.T) {
 // the handler clears the deadline, which only works through the logging
 // middleware's writer if that writer unwraps.
 func TestExportDownloadOutlivesWriteTimeout(t *testing.T) {
-	h := newExportHarness(t)
-	// A finished export with a big file, put where RecoverExports finds it.
+	f := newExportFixture(t)
+	// A finished export with a big file, put where RecoverExports finds it
+	// when the gateway starts again.
 	const id = "00000000-0000-4000-8000-0000000000aa"
 	const size = 96 << 20
-	dir := filepath.Join(h.dataDir, "c", "exports")
+	dir := filepath.Join(f.DataDir, "c", "exports")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	f, err := os.Create(filepath.Join(dir, id+".mp4"))
+	file, err := os.Create(filepath.Join(dir, id+".mp4"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.Truncate(size); err != nil {
+	if err := file.Truncate(size); err != nil {
 		t.Fatal(err)
 	}
-	f.Close()
+	file.Close()
 	meta, _ := json.Marshal(export.Job{ID: id, ChannelID: "c", State: export.StateCompleted, Filename: "c-big.mp4",
 		SizeBytes: size, CreatedAt: time.Now()})
 	if err := os.WriteFile(filepath.Join(dir, id+".json"), meta, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.mgr.RecoverExports(); err != nil {
-		t.Fatal(err)
-	}
+	f = f.reboot()
 
-	srv := &http.Server{Handler: h.router, WriteTimeout: 300 * time.Millisecond}
+	var closed atomic.Bool
+	srv := &http.Server{Handler: f.router, WriteTimeout: 300 * time.Millisecond,
+		ConnState: func(_ net.Conn, s http.ConnState) {
+			if s == http.StateClosed {
+				closed.Store(true)
+			}
+		}}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -313,7 +279,9 @@ func TestExportDownloadOutlivesWriteTimeout(t *testing.T) {
 	if _, err := io.ReadFull(resp.Body, make([]byte, 4096)); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(900 * time.Millisecond) // three times the WriteTimeout, mid-download
+	// Three times the WriteTimeout, mid-download: the server must not close
+	// the connection on the client that stopped reading.
+	stays(t, "the download connection", 900*time.Millisecond, func() bool { return !closed.Load() })
 	n, err := io.Copy(io.Discard, resp.Body)
 	if err != nil || n+4096 != size {
 		t.Fatalf("read %d of %d bytes: %v", n+4096, size, err)
