@@ -186,11 +186,18 @@ func Open(dataDir, channelID string, keys cenc.KeySet) (*Registry, error) {
 // AddKeys gives the registry more keys. AdaptationSets decided from now on
 // can use them, and one already stored as ciphertext can be converted
 // (convertible), including one whose conversion failed before for want of
-// one of them, or for a reason no KID names; the converter is woken. A KID they cover
-// leaves the missing_key warnings at once, though the segments withheld for
-// it are stored only when fetched again (Retriable). It returns the KIDs of
-// keys.
-func (r *Registry) AddKeys(keys []cenc.Key) []cenc.KID {
+// one of them, or for a reason no KID names; the converter is woken. A KID
+// they cover leaves the missing_key warnings at once, though the segments
+// withheld for it are stored only when fetched again.
+//
+// reoffer, when not nil, is called with the queue.RepKey of each
+// representation worth fetching again now that these keys are held, unless
+// there is none: those whose init was refused, or whose segments were
+// withheld for want of one of the keys. A representation refused for another
+// reason, such as its scheme, is not listed. The key epoch has advanced by
+// then, so the next init preparation of each tries again, and the registry
+// lock is not held, so reoffer may call back into the registry.
+func (r *Registry) AddKeys(keys []cenc.Key, reoffer func(repKeys []string)) {
 	added := make([]cenc.KID, len(keys))
 	for i, k := range keys {
 		added[i] = k.KID
@@ -204,10 +211,18 @@ func (r *Registry) AddKeys(keys []cenc.Key) []cenc.KID {
 			delete(r.failed, as)
 		}
 	}
+	retriable := r.retriable(added)
 	r.mu.Unlock()
 	r.keyEpoch.Add(1)
 	r.nudge()
-	return added
+	if reoffer == nil || len(retriable) == 0 {
+		return
+	}
+	reps := make([]string, len(retriable))
+	for i, rep := range retriable {
+		reps[i] = queue.RepKey(r.channelID, rep.AS.PeriodID, rep.AS.ASID, rep.RepID)
+	}
+	reoffer(reps)
 }
 
 // intersects reports whether any KID of kids is in set.
@@ -230,29 +245,27 @@ func (r *Registry) isRefused(as ASKey, repID string) bool {
 	return slices.Contains(r.decrypted[as].Refused, repID)
 }
 
-// RefusedRep names one representation of an AdaptationSet.
-type RefusedRep struct {
+// refusedRep names one representation of an AdaptationSet.
+type refusedRep struct {
 	AS    ASKey
 	RepID string
 }
 
-// Retriable lists the representations of decrypted AdaptationSets worth
+// retriable lists the representations of decrypted AdaptationSets worth
 // fetching again now that the keys of added are held: those whose init was
 // refused (isRefused) or whose segments were withheld for want of one of
 // them. A representation refused for another reason, such as its scheme,
-// is not listed.
-func (r *Registry) Retriable(added []cenc.KID) []RefusedRep {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	var out []RefusedRep
+// is not listed. The caller holds r.mu.
+func (r *Registry) retriable(added []cenc.KID) []refusedRep {
+	var out []refusedRep
 	for as, st := range r.decrypted {
 		for _, id := range st.Refused {
 			if intersects(st.RefusedKIDs[id], added) {
-				out = append(out, RefusedRep{AS: as, RepID: id})
+				out = append(out, refusedRep{AS: as, RepID: id})
 			}
 		}
 		for id, kids := range st.Withheld {
-			rep := RefusedRep{AS: as, RepID: id}
+			rep := refusedRep{AS: as, RepID: id}
 			if intersects(kids, added) && !slices.Contains(out, rep) {
 				out = append(out, rep)
 			}
@@ -269,8 +282,8 @@ func (r *Registry) isDecrypted(as ASKey) bool {
 	return ok
 }
 
-// key is the registry's cenc.KeyLookup.
-func (r *Registry) key(kid cenc.KID) ([16]byte, bool) {
+// Key is the registry's cenc.KeyLookup.
+func (r *Registry) Key(kid cenc.KID) ([16]byte, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	k, ok := r.keys[kid]
@@ -706,7 +719,7 @@ func (r *Registry) markSeen(kids []cenc.KID) {
 // AdaptationSet is clear; the error says why, and a warning records it. One
 // whose samples rotate to KIDs without a key is withheld: those KIDs join
 // the AdaptationSet's missing_key warning and its decrypt.json, and the
-// representation is Retriable once one of their keys is added, until a
+// representation is retried once one of their keys is added, until a
 // segment of it decrypts with that key.
 func (r *Registry) DecryptSegment(task *queue.SegmentTask, seg []byte) error {
 	as := asKeyOf(task)
@@ -719,7 +732,7 @@ func (r *Registry) DecryptSegment(task *queue.SegmentTask, seg []byte) error {
 	// DecryptSegment looks each KID up once.
 	var used []cenc.KID
 	err := cenc.DecryptSegment(seg, tp, func(kid cenc.KID) ([16]byte, bool) {
-		k, ok := r.key(kid)
+		k, ok := r.Key(kid)
 		if ok {
 			used = append(used, kid)
 		}

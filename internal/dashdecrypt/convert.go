@@ -463,7 +463,7 @@ func (c *converter) convertFile(rel string) error {
 			return err
 		}
 	case isSeg && ext == store.ExtFMP4:
-		if err := cenc.DecryptSegment(data, tp, c.registry.key); err != nil {
+		if err := cenc.DecryptSegment(data, tp, c.registry.Key); err != nil {
 			return err
 		}
 	}

@@ -182,7 +182,7 @@ func TestConvertibleNeedsEveryKey(t *testing.T) {
 	if pending, _ := r.convertible(nil); len(pending) != 0 {
 		t.Fatalf("convertible without the audio key = %+v", pending)
 	}
-	r.AddKeys([]cenc.Key{mustKey(t, audioKey)})
+	r.AddKeys([]cenc.Key{mustKey(t, audioKey)}, nil)
 	select {
 	case <-r.wake:
 	default:
@@ -236,7 +236,7 @@ func TestConvertFailureKeepsCiphertext(t *testing.T) {
 	if pending, _ := r.convertible(nil); len(pending) != 0 {
 		t.Errorf("a failed AdaptationSet is convertible again before keys are added: %+v", pending)
 	}
-	r.AddKeys([]cenc.Key{mustKey(t, "30303030303030303030303030303030:0123456789abcdef0123456789abcdef")})
+	r.AddKeys([]cenc.Key{mustKey(t, "30303030303030303030303030303030:0123456789abcdef0123456789abcdef")}, nil)
 	onlyConversion(t, r)
 }
 
@@ -272,11 +272,11 @@ func TestConvertMissingRotationKey(t *testing.T) {
 		t.Errorf("warnings = %+v, want only missing_key for %s", ws, missing.KID)
 	}
 
-	r.AddKeys([]cenc.Key{mustKey(t, videoKey)})
+	r.AddKeys([]cenc.Key{mustKey(t, videoKey)}, nil)
 	if pending, _ := r.convertible(nil); len(pending) != 0 {
 		t.Errorf("convertible again after an unrelated key: %+v", pending)
 	}
-	r.AddKeys([]cenc.Key{missing})
+	r.AddKeys([]cenc.Key{missing}, nil)
 	if _, ok := warningOf(r.Warnings(nil, true), KindMissingKey); ok {
 		t.Errorf("warnings = %+v, want no missing_key once its key is held", r.Warnings(nil, true))
 	}
@@ -416,7 +416,7 @@ func TestStoredInitOfKeptAdaptationSetWakes(t *testing.T) {
 	dataDir := t.TempDir()
 	storeCiphertextAudio(t, dataDir, 1)
 	r := loadedRegistry(t, dataDir, videoKey)
-	r.AddKeys([]cenc.Key{mustKey(t, audioKey)})
+	r.AddKeys([]cenc.Key{mustKey(t, audioKey)}, nil)
 	<-r.wake
 
 	audio := audioFile(t, "cenc", "init.mp4")
@@ -724,7 +724,7 @@ func TestConvertibleNeedsEveryRepresentationsInit(t *testing.T) {
 			}
 			r := loadedRegistry(t, dataDir, audioKey)
 
-			r.AddKeys([]cenc.Key{mustKey(t, missingKey)})
+			r.AddKeys([]cenc.Key{mustKey(t, missingKey)}, nil)
 			if pending, _ := r.convertible(tc.listed); len(pending) != 0 {
 				t.Fatalf("convertible while a1 has no init = %+v, want none", pending)
 			}
@@ -734,7 +734,7 @@ func TestConvertibleNeedsEveryRepresentationsInit(t *testing.T) {
 			if pending, _ := r.convertible(tc.listed); len(pending) != 0 {
 				t.Fatalf("convertible without a1's key = %+v, want none", pending)
 			}
-			r.AddKeys([]cenc.Key{mustKey(t, videoKey)})
+			r.AddKeys([]cenc.Key{mustKey(t, videoKey)}, nil)
 			pending, err := r.convertible(tc.listed)
 			if err != nil || len(pending) != 1 || !slices.Equal(pending[0].repIDs, []string{"a0", "a1"}) {
 				t.Errorf("convertible with every init and key = %+v, %v; want the AdaptationSet with a0 and a1", pending, err)
