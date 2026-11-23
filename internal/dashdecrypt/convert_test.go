@@ -423,10 +423,9 @@ func TestStoredInitOfKeptAdaptationSetWakes(t *testing.T) {
 	next := audioLoc(dataDir)
 	task := task("a1")
 	task.PeriodID, task.ASID, task.MediaType = next.PeriodID, next.ASID, next.MediaType
-	if got, err := r.PrepareInit(context.Background(), task, audio, true, nil); err != nil || !bytes.Equal(got, audio) {
-		t.Fatalf("PrepareInit of a kept AdaptationSet: err %v, init changed %v", err, !bytes.Equal(got, audio))
+	if err := r.StoreInit(context.Background(), task, audio, true, nil, func([]byte) error { return nil }); err != nil {
+		t.Fatalf("StoreInit of a kept AdaptationSet: %v", err)
 	}
-	r.InitStored(task)
 	select {
 	case <-r.Wake():
 	default:
@@ -435,10 +434,9 @@ func TestStoredInitOfKeptAdaptationSetWakes(t *testing.T) {
 
 	clear := audioFile(t, "clear", "init.mp4")
 	task.RepID = "a2"
-	if got, err := r.PrepareInit(context.Background(), task, clear, true, nil); err != nil || !bytes.Equal(got, clear) {
-		t.Fatalf("PrepareInit of a clear init: err %v, init changed %v", err, !bytes.Equal(got, clear))
+	if err := r.StoreInit(context.Background(), task, clear, true, nil, func([]byte) error { return nil }); err != nil {
+		t.Fatalf("StoreInit of a clear init: %v", err)
 	}
-	r.InitStored(task)
 	select {
 	case <-r.Wake():
 	default:
@@ -447,11 +445,11 @@ func TestStoredInitOfKeptAdaptationSetWakes(t *testing.T) {
 }
 
 // The converter is woken only once the init that completes a kept
-// AdaptationSet is stored: one that runs between PrepareInit's decision and
-// the write finds that init missing and skips the AdaptationSet, so a wake-up
-// sent at the decision would be spent before the AdaptationSet is
-// convertible, and nothing would wake the converter again.
-func TestInitStoredWakesAfterTheWrite(t *testing.T) {
+// AdaptationSet is stored: one that runs between the decision and the write
+// finds that init missing and skips the AdaptationSet, so a wake-up sent at
+// the decision would be spent before the AdaptationSet is convertible, and
+// nothing would wake the converter again.
+func TestStoreInitWakesOnlyAfterTheWrite(t *testing.T) {
 	dataDir := t.TempDir()
 	storeCiphertextAudio(t, dataDir, 1)
 	r := loadedRegistry(t, dataDir, audioKey)
@@ -468,23 +466,20 @@ func TestInitStoredWakesAfterTheWrite(t *testing.T) {
 	tk := task("a1")
 	tk.PeriodID, tk.ASID, tk.MediaType = loc.PeriodID, loc.ASID, loc.MediaType
 	audio := audioFile(t, "cenc", "init.mp4")
-	release := r.HoldInit(ASKeyOf(tk))
-	got, err := r.PrepareInit(context.Background(), tk, audio, true, nil)
-	if err != nil || !bytes.Equal(got, audio) {
-		t.Fatalf("PrepareInit of a kept AdaptationSet: err %v, init changed %v", err, !bytes.Equal(got, audio))
-	}
-
-	// The converter runs now, before the init is written.
-	drain()
-	if pending, _ := r.Convertible(listed); len(pending) != 0 {
-		t.Fatalf("Convertible lists %d AdaptationSets before the last init is stored", len(pending))
-	}
-
-	if err := store.Write(loc.InitPath(), got); err != nil {
+	err := r.StoreInit(context.Background(), tk, audio, true, nil, func(init []byte) error {
+		if !bytes.Equal(init, audio) {
+			t.Error("a kept AdaptationSet's init was changed")
+		}
+		// The converter runs now, before the init is written.
+		drain()
+		if pending, _ := r.Convertible(listed); len(pending) != 0 {
+			t.Errorf("Convertible lists %d AdaptationSets before the last init is stored", len(pending))
+		}
+		return store.Write(loc.InitPath(), init)
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	r.InitStored(tk)
-	release()
 	select {
 	case <-r.Wake():
 	default:
@@ -492,6 +487,63 @@ func TestInitStoredWakesAfterTheWrite(t *testing.T) {
 	}
 	if pending, _ := r.Convertible(listed); len(pending) != 1 {
 		t.Errorf("Convertible lists %d AdaptationSets once every init is stored, want 1", len(pending))
+	}
+}
+
+// A write that fails stores no init, so nothing may wake the converter, and
+// the error reaches the caller as the write returned it.
+func TestStoreInitFailedWriteDoesNotWake(t *testing.T) {
+	dataDir := t.TempDir()
+	storeCiphertextAudio(t, dataDir, 1)
+	r := loadedRegistry(t, dataDir, audioKey)
+	select {
+	case <-r.Wake():
+	default:
+	}
+	tk := task("a1")
+	loc := audioLoc(dataDir)
+	tk.PeriodID, tk.ASID, tk.MediaType = loc.PeriodID, loc.ASID, loc.MediaType
+	failed := errors.New("disk full")
+	err := r.StoreInit(context.Background(), tk, audioFile(t, "cenc", "init.mp4"), true, nil, func([]byte) error { return failed })
+	if err != failed {
+		t.Fatalf("StoreInit = %v, want the write's own error", err)
+	}
+	select {
+	case <-r.Wake():
+		t.Error("a failed write woke the converter")
+	default:
+	}
+}
+
+// Whoever stores an init holds off a conversion's directory swap until the
+// write is done, so the init lands in the directory the decision was made for.
+func TestStoreInitHoldsOffSwapUntilWritten(t *testing.T) {
+	dataDir := t.TempDir()
+	storeCiphertextAudio(t, dataDir, 1)
+	r := loadedRegistry(t, dataDir, audioKey)
+	tk := task("a1")
+	loc := audioLoc(dataDir)
+	tk.PeriodID, tk.ASID, tk.MediaType = loc.PeriodID, loc.ASID, loc.MediaType
+	acquired := make(chan struct{})
+	err := r.StoreInit(context.Background(), tk, audioFile(t, "cenc", "init.mp4"), true, nil, func([]byte) error {
+		go func() {
+			defer r.excludeInits(ASKeyOf(tk))()
+			close(acquired)
+		}()
+		select {
+		case <-acquired:
+			t.Error("a swap got exclusive access while the init was being written")
+		case <-time.After(100 * time.Millisecond):
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-acquired:
+	case <-time.After(2 * time.Second):
+		t.Error("the swap never got exclusive access after the write")
 	}
 }
 

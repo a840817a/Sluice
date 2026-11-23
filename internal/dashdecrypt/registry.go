@@ -843,6 +843,25 @@ func fetchWithRetry(ctx context.Context, fetch FetchInit, ref queue.InitRef) ([]
 	}
 }
 
+// StoreInit stores the init of task's representation, given orig, the init
+// as the origin serves it, in one step: it holds off a conversion of the
+// AdaptationSet from swapping its directory, decides what to store
+// (PrepareInit), has write store it, and only if write succeeds makes Wake
+// deliver where the stored init may complete a conversion. write's error is
+// returned as it is.
+func (r *Registry) StoreInit(ctx context.Context, task *queue.SegmentTask, orig []byte, held bool, fetch FetchInit, write func(init []byte) error) error {
+	defer r.HoldInit(ASKeyOf(task))()
+	init, err := r.PrepareInit(ctx, task, orig, held, fetch)
+	if err != nil {
+		return fmt.Errorf("prepare init for decryption: %w", err)
+	}
+	if err := write(init); err != nil {
+		return err
+	}
+	r.InitStored(task)
+	return nil
+}
+
 // ASKeyOf names the AdaptationSet of task's representation.
 func ASKeyOf(task *queue.SegmentTask) ASKey {
 	return ASKey{PeriodID: task.PeriodID, ASID: task.ASID}
