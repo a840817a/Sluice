@@ -124,7 +124,7 @@ func TestDecideInitNewAdaptationSet(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			r := NewRegistry(dir, "c", keySet(t, tc.keys...))
+			r := newRegistry(dir, "c", keySet(t, tc.keys...))
 			tk := task("r0")
 			if tc.sibling != nil {
 				tk = task("r0", "r1")
@@ -236,7 +236,7 @@ func TestDecideInitKeepsAdaptationSetWithStoredMedia(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			r := NewRegistry(dir, "c", keySet(t, videoKey))
+			r := newRegistry(dir, "c", keySet(t, videoKey))
 			got, err := r.prepareInit(context.Background(), task("r0"), video, tc.held, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -258,12 +258,12 @@ func TestDecideInitNewRepresentationOfDecryptedAdaptationSet(t *testing.T) {
 	audio := readFixture(t, "cenc", "audio", "und", "mp4a.40.2", "init.mp4")
 	dir := t.TempDir()
 	as := ASKey{"p0", "0"}
-	r := NewRegistry(dir, "c", keySet(t, videoKey))
+	r := newRegistry(dir, "c", keySet(t, videoKey))
 	clearVideo, err := r.prepareInit(context.Background(), task("r0"), video, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Stored as ingest would, so Load finds the AdaptationSet.
+	// Stored as ingest would, so load finds the AdaptationSet.
 	loc := store.RepLocation{DataDir: dir, ChannelID: "c", PeriodID: "p0", MediaType: "video", ASID: "0", RepID: "r0"}
 	if err := store.Write(loc.InitPath(), clearVideo); err != nil {
 		t.Fatal(err)
@@ -287,8 +287,8 @@ func TestDecideInitNewRepresentationOfDecryptedAdaptationSet(t *testing.T) {
 	if ws := r.Warnings(nil, true); len(ws) != 1 || ws[0].Kind != KindMissingKey || !slices.Equal(ws[0].KIDs, []string{audioKID}) {
 		t.Errorf("warnings = %+v, want missing_key for the audio KID", ws)
 	}
-	restarted := NewRegistry(dir, "c", keySet(t, videoKey))
-	if err := restarted.Load(); err != nil {
+	restarted := newRegistry(dir, "c", keySet(t, videoKey))
+	if err := restarted.load(); err != nil {
 		t.Fatal(err)
 	}
 	if !restarted.isRefused(as, "r1") {
@@ -317,8 +317,8 @@ func TestDecideInitNewRepresentationOfDecryptedAdaptationSet(t *testing.T) {
 	if ws := r.Warnings(nil, true); len(ws) != 0 {
 		t.Errorf("warnings once accepted = %+v, want none", ws)
 	}
-	restarted = NewRegistry(dir, "c", keySet(t, videoKey, audioKey))
-	if err := restarted.Load(); err != nil {
+	restarted = newRegistry(dir, "c", keySet(t, videoKey, audioKey))
+	if err := restarted.load(); err != nil {
 		t.Fatal(err)
 	}
 	if restarted.isRefused(as, "r1") {
@@ -335,7 +335,7 @@ func mustKey(t *testing.T, s string) cenc.Key {
 	return k
 }
 
-// Load reads back decrypt.json, clears an init a crash left encrypted, and
+// load reads back decrypt.json, clears an init a crash left encrypted, and
 // reports an encrypted AdaptationSet stored without one.
 func TestLoadRestoresDecisions(t *testing.T) {
 	dir := t.TempDir()
@@ -343,7 +343,7 @@ func TestLoadRestoresDecisions(t *testing.T) {
 	audio := readFixture(t, "cenc", "audio", "und", "mp4a.40.2", "init.mp4")
 	keys := keySet(t, videoKey)
 
-	first := NewRegistry(dir, "c", keys)
+	first := newRegistry(dir, "c", keys)
 	if _, err := first.prepareInit(context.Background(), task("v0"), video, false, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -358,13 +358,13 @@ func TestLoadRestoresDecisions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	r := NewRegistry(dir, "c", keys)
+	r := newRegistry(dir, "c", keys)
 	gen := r.generation.Load()
-	if err := r.Load(); err != nil {
+	if err := r.load(); err != nil {
 		t.Fatal(err)
 	}
 	if r.generation.Load() == gen {
-		t.Error("Load did not change the generation")
+		t.Error("load did not change the generation")
 	}
 	if !r.isDecrypted(ASKey{"p0", "0"}) {
 		t.Fatal("decrypted AdaptationSet not restored")
@@ -374,13 +374,13 @@ func TestLoadRestoresDecisions(t *testing.T) {
 		t.Errorf("Lookup = %+v, %v; want the video track", tp, ok)
 	}
 	if onDisk, _ := os.ReadFile(videoLoc.InitPath()); !isClear(t, onDisk) {
-		t.Error("Load left the decrypted AdaptationSet's init encrypted")
+		t.Error("load left the decrypted AdaptationSet's init encrypted")
 	}
 	if r.isDecrypted(ASKey{"p0", "1"}) {
 		t.Error("the audio AdaptationSet is decrypted")
 	}
 	if onDisk, _ := os.ReadFile(audioLoc.InitPath()); !bytes.Equal(onDisk, audio) {
-		t.Error("Load changed a kept AdaptationSet's init")
+		t.Error("load changed a kept AdaptationSet's init")
 	}
 	ws := r.Warnings(nil, true)
 	if len(ws) != 1 || ws[0].Kind != KindMissingKey || ws[0].AdaptationSet != "1" || !slices.Equal(ws[0].KIDs, []string{audioKID}) {
@@ -457,7 +457,7 @@ func segTask(n uint64) *queue.SegmentTask {
 
 func decryptedVideo(t *testing.T, dir string, keys ...string) *Registry {
 	t.Helper()
-	r := NewRegistry(dir, "c", keySet(t, keys...))
+	r := newRegistry(dir, "c", keySet(t, keys...))
 	if _, err := r.prepareInit(context.Background(), task("v0"), readFixture(t, "cenc", "video", "avc1", "init.mp4"), false, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -548,7 +548,7 @@ func TestKeyUnmatchedClearsWhenASegmentUsesTheKey(t *testing.T) {
 func TestWithheldSurvivesLoad(t *testing.T) {
 	dir := t.TempDir()
 	r := decryptedVideo(t, dir, videoKey)
-	// Stored as ingest would, so Load finds the AdaptationSet.
+	// Stored as ingest would, so load finds the AdaptationSet.
 	loc := store.RepLocation{DataDir: dir, ChannelID: "c", PeriodID: "p0", MediaType: "video", ASID: "0", RepID: "v0"}
 	if err := store.Write(loc.InitPath(), readFixture(t, "cenc", "video", "avc1", "init.mp4")); err != nil {
 		t.Fatal(err)
@@ -568,18 +568,18 @@ func TestWithheldSurvivesLoad(t *testing.T) {
 	restarted := loadedRegistry(t, dir, videoKey)
 	w, ok := warningOf(restarted.Warnings(nil, true), KindMissingKey)
 	if !ok || w.AdaptationSet != "0" || !slices.Equal(w.KIDs, []string{missing.KID.String()}) {
-		t.Errorf("after Load: warnings %+v, want missing_key for %s", restarted.Warnings(nil, true), missing.KID)
+		t.Errorf("after load: warnings %+v, want missing_key for %s", restarted.Warnings(nil, true), missing.KID)
 	}
 	if got := restarted.Retriable([]cenc.KID{missing.KID}); !slices.Equal(got, []RefusedRep{{AS: ASKey{"p0", "0"}, RepID: "v0"}}) {
-		t.Errorf("after Load: Retriable = %+v, want v0", got)
+		t.Errorf("after load: Retriable = %+v, want v0", got)
 	}
 
 	withKey := loadedRegistry(t, dir, videoKey, missingKey)
 	if ws := withKey.Warnings(nil, true); len(ws) != 0 {
-		t.Errorf("Load with the key held: warnings %+v, want none", ws)
+		t.Errorf("load with the key held: warnings %+v, want none", ws)
 	}
 	if got := withKey.Retriable([]cenc.KID{missing.KID}); len(got) != 0 {
-		t.Errorf("Load with the key held: Retriable = %+v, want none", got)
+		t.Errorf("load with the key held: Retriable = %+v, want none", got)
 	}
 }
 
@@ -667,20 +667,20 @@ func TestRetriableRefused(t *testing.T) {
 	restarted := loadedRegistry(t, dir, videoKey)
 	w, ok := warningOf(restarted.Warnings(nil, true), KindMissingKey)
 	if !ok || !slices.Equal(w.KIDs, []string{audioKID}) || !strings.Contains(w.Message, "r1") {
-		t.Errorf("after Load: warnings %+v, want missing_key for %s naming r1", restarted.Warnings(nil, true), audioKID)
+		t.Errorf("after load: warnings %+v, want missing_key for %s naming r1", restarted.Warnings(nil, true), audioKID)
 	}
 	if got := restarted.Retriable([]cenc.KID{other}); len(got) != 0 {
-		t.Errorf("after Load: Retriable(unrelated) = %+v, want none", got)
+		t.Errorf("after load: Retriable(unrelated) = %+v, want none", got)
 	}
 	if got := restarted.Retriable([]cenc.KID{audio}); !slices.Equal(got, r1) {
-		t.Errorf("after Load: Retriable(audio) = %+v, want r1", got)
+		t.Errorf("after load: Retriable(audio) = %+v, want r1", got)
 	}
 }
 
 // key_unmatched names a key no init uses, once an init has been read.
 func TestWarningsKeyUnmatched(t *testing.T) {
 	const unused = "30303030303030303030303030303030:0123456789abcdef0123456789abcdef"
-	r := NewRegistry(t.TempDir(), "c", keySet(t, videoKey, unused))
+	r := newRegistry(t.TempDir(), "c", keySet(t, videoKey, unused))
 	if ws := r.Warnings(nil, true); len(ws) != 0 {
 		t.Errorf("before any init: %+v, want none", ws)
 	}

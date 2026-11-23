@@ -35,9 +35,9 @@ const (
 	readySuffix  = ".ready" // marker: the staged one is complete and durable
 )
 
-// Conversion is one stored ciphertext AdaptationSet the registry can convert
+// conversion is one stored ciphertext AdaptationSet the registry can convert
 // to clear with the keys it holds.
-type Conversion struct {
+type conversion struct {
 	AS ASKey
 	// dir is the live AdaptationSet directory.
 	dir string
@@ -58,12 +58,8 @@ var rename = os.Rename
 // and returns fn's error, or its own when it cannot run fn.
 type Exclusive func(ctx context.Context, fn func() error) error
 
-// Wake delivers a value when an AdaptationSet may have become convertible:
-// keys were added, or an init of a kept AdaptationSet that carried only held
-// KIDs was stored (initStored).
-func (r *Registry) Wake() <-chan struct{} { return r.wake }
-
-// nudge makes Wake deliver, unless a wake-up is already pending.
+// nudge wakes the converter (RunConverter), unless a wake-up is already
+// pending: an AdaptationSet may have become convertible.
 func (r *Registry) nudge() {
 	select {
 	case r.wake <- struct{}{}:
@@ -71,17 +67,17 @@ func (r *Registry) nudge() {
 	}
 }
 
-// Reconsider makes Wake deliver: what Convertible was given to list may
-// have changed, such as the channel's MPD read for the first time.
+// Reconsider wakes the converter: what its ListedReps lists may have
+// changed, such as the channel's MPD read for the first time.
 func (r *Registry) Reconsider() { r.nudge() }
 
 // ListedReps reports the IDs of the representations the channel's MPD lists
 // for AdaptationSet as. known is false while the channel has yet to read
 // the MPD it ingests from: the representations are then unknown and
-// Convertible lists nothing, so the channel calls Reconsider once it has.
+// convertible lists nothing, so the channel calls Reconsider once it has.
 type ListedReps func(as ASKey) (repIDs []string, known bool)
 
-// Convertible lists the stored AdaptationSets without a decrypt.json whose
+// convertible lists the stored AdaptationSets without a decrypt.json whose
 // every representation, stored or listed (nil lists none), has a stored
 // init, and whose inits all carry a KID the registry holds a key for, in a
 // scheme internal/cenc decrypts. A representation without a stored init
@@ -90,12 +86,12 @@ type ListedReps func(as ASKey) (repIDs []string, known bool)
 // once such an init is stored with its key held, and AddKeys when the key
 // arrives later. An AdaptationSet whose conversion failed is left out until
 // a key that may change that is added (AddKeys).
-func (r *Registry) Convertible(listed ListedReps) ([]Conversion, error) {
+func (r *Registry) convertible(listed ListedReps) ([]conversion, error) {
 	periods, err := store.ScanChannel(r.dataDir, r.channelID)
 	if err != nil {
 		return nil, err
 	}
-	var out []Conversion
+	var out []conversion
 	for _, p := range periods {
 		for _, as := range p.AdaptationSets {
 			if len(as.Reps) == 0 {
@@ -111,7 +107,7 @@ func (r *Registry) Convertible(listed ListedReps) ([]Conversion, error) {
 				continue
 			}
 			if _, err := os.Stat(filepath.Join(dir, StateFileName)); err == nil {
-				continue // decided already, but unreadable: Load warned
+				continue // decided already, but unreadable: load warned
 			}
 			if !storesListedReps(key, as, listed) {
 				continue
@@ -136,7 +132,7 @@ func (r *Registry) Convertible(listed ListedReps) ([]Conversion, error) {
 			if d.warning != nil || len(d.reps) == 0 {
 				continue
 			}
-			out = append(out, Conversion{AS: key, dir: dir, repIDs: repIDs, reps: d.reps})
+			out = append(out, conversion{AS: key, dir: dir, repIDs: repIDs, reps: d.reps})
 		}
 	}
 	return out, nil
@@ -160,7 +156,7 @@ func storesListedReps(key ASKey, as store.ASDir, listed ListedReps) bool {
 	return true
 }
 
-// Convert rewrites c's stored files as clear ones and swaps them in.
+// convertAS rewrites c's stored files as clear ones and swaps them in.
 //
 // The bulk of the work happens without holding anything: every init is
 // cleared and every media segment decrypted into a staging directory, other
@@ -168,7 +164,7 @@ func storesListedReps(key ASKey, as store.ASDir, listed ListedReps) bool {
 // final phase, in which nothing else writes to the AdaptationSet: what
 // arrived since the bulk phase is converted too and what expired is
 // dropped, a durable marker is written, and two renames swap the staged
-// directory in. RecoverStaging finishes or undoes a swap a crash
+// directory in. recoverStaging finishes or undoes a swap a crash
 // interrupted. Only then does the registry treat the AdaptationSet as
 // decrypted, with a new generation and URL version.
 //
@@ -179,14 +175,14 @@ func storesListedReps(key ASKey, as store.ASDir, listed ListedReps) bool {
 // conversion_failed warning, tried again once any key is added. When ctx
 // ends first the conversion is dropped without a warning: the next start
 // tries again.
-func (r *Registry) Convert(ctx context.Context, c Conversion, exclusive Exclusive) error {
+func (r *Registry) convertAS(ctx context.Context, c conversion, exclusive Exclusive) error {
 	paths := stagingPaths(r.dataDir, r.channelID, c.dir)
 	err := r.convert(ctx, c, paths, exclusive)
 	if err == nil {
 		return nil
 	}
 	// A swap stuck halfway leaves the staged copy, the ciphertext moved
-	// aside and the marker for RecoverStaging; removing any of them could
+	// aside and the marker for recoverStaging; removing any of them could
 	// lose the AdaptationSet.
 	if !errors.Is(err, errSwapStuck) {
 		_ = os.RemoveAll(paths.staged)
@@ -214,7 +210,7 @@ func (r *Registry) Convert(ctx context.Context, c Conversion, exclusive Exclusiv
 	return err
 }
 
-func (r *Registry) convert(ctx context.Context, c Conversion, paths staging, exclusive Exclusive) error {
+func (r *Registry) convert(ctx context.Context, c conversion, paths staging, exclusive Exclusive) error {
 	conv := &converter{ctx: ctx, registry: r, src: c.dir, dst: paths.staged, known: make(map[string]bool),
 		reps: make(map[string]cenc.TrackProtection), stamps: make(map[string]fileStamp)}
 	r.mu.RLock()
@@ -259,7 +255,7 @@ func (r *Registry) convert(ctx context.Context, c Conversion, paths staging, exc
 			return err
 		}
 		if err := rename(paths.staged, c.dir); err != nil {
-			// Put the ciphertext back; RecoverStaging does so after a crash.
+			// Put the ciphertext back; recoverStaging does so after a crash.
 			if back := rename(paths.old, c.dir); back != nil {
 				return fmt.Errorf("%w: %w", errSwapStuck, errors.Join(err, back))
 			}
@@ -267,7 +263,7 @@ func (r *Registry) convert(ctx context.Context, c Conversion, paths staging, exc
 		}
 		// The clear directory is live from here on, so the registry must
 		// say so even if the renames cannot be made durable: a crash then
-		// leaves the marker for RecoverStaging.
+		// leaves the marker for recoverStaging.
 		r.markConverted(c.AS, st)
 		if err := errors.Join(store.SyncDir(filepath.Dir(c.dir)), store.SyncDir(filepath.Dir(paths.old))); err != nil {
 			slog.Warn("converted AdaptationSet swapped in, but not durably", "channel", r.channelID,
@@ -516,7 +512,7 @@ func (c *converter) syncDirs() error {
 	})
 }
 
-// RecoverStaging finishes or undoes the conversions a crash interrupted in
+// recoverStaging finishes or undoes the conversions a crash interrupted in
 // the channel directory channelDir, and removes what they left in staging.
 // It runs before anything reads the channel's stored media.
 //
@@ -528,7 +524,7 @@ func (c *converter) syncDirs() error {
 // again. A ciphertext directory moved aside is put back if no live one
 // exists, and deleted only when the live one is the swapped-in copy;
 // otherwise recovery fails, keeping both, for an operator to resolve.
-func RecoverStaging(channelDir string) error {
+func recoverStaging(channelDir string) error {
 	root := filepath.Join(channelDir, StagingDirName)
 	periods, err := os.ReadDir(root)
 	if err != nil {
@@ -628,8 +624,8 @@ func removeEmpty(dir, stop string) {
 }
 
 // initStored tells the registry that the init prepareInit returned for
-// task's representation is written. It makes Wake deliver if that init may
-// complete the conversion of a kept AdaptationSet: Convertible skips one
+// task's representation is written. It wakes the converter if that init may
+// complete the conversion of a kept AdaptationSet: convertible skips one
 // with an init not yet stored, so a wake-up sent before the write could be
 // spent before the AdaptationSet is convertible. It never blocks.
 func (r *Registry) initStored(task *queue.SegmentTask) {

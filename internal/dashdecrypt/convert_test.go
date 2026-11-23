@@ -70,21 +70,21 @@ func mdat(t *testing.T, seg []byte) []byte {
 // holding keys.
 func loadedRegistry(t *testing.T, dataDir string, keys ...string) *Registry {
 	t.Helper()
-	r := NewRegistry(dataDir, "c", keySet(t, keys...))
-	if err := r.Load(); err != nil {
+	r := newRegistry(dataDir, "c", keySet(t, keys...))
+	if err := r.load(); err != nil {
 		t.Fatal(err)
 	}
 	return r
 }
 
-func onlyConversion(t *testing.T, r *Registry) Conversion {
+func onlyConversion(t *testing.T, r *Registry) conversion {
 	t.Helper()
-	pending, err := r.Convertible(nil)
+	pending, err := r.convertible(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(pending) != 1 || pending[0].AS != (ASKey{"p0", "1"}) {
-		t.Fatalf("Convertible = %+v, want the audio AdaptationSet", pending)
+		t.Fatalf("convertible = %+v, want the audio AdaptationSet", pending)
 	}
 	return pending[0]
 }
@@ -106,7 +106,7 @@ func TestConvertCatchesUpBeforeSwap(t *testing.T) {
 
 	// Between the bulk and the final phase, ingest stores segment 4 and
 	// expires segment 2.
-	err := r.Convert(context.Background(), c, func(ctx context.Context, fn func() error) error {
+	err := r.convertAS(context.Background(), c, func(ctx context.Context, fn func() error) error {
 		if err := store.Write(loc.SegmentPath(4, store.ExtFMP4), audioFile(t, "cenc", "seg-4.m4s")); err != nil {
 			t.Fatal(err)
 		}
@@ -116,7 +116,7 @@ func TestConvertCatchesUpBeforeSwap(t *testing.T) {
 		return fn()
 	})
 	if err != nil {
-		t.Fatalf("Convert: %v", err)
+		t.Fatalf("convertAS: %v", err)
 	}
 
 	init, err := os.ReadFile(loc.InitPath())
@@ -163,13 +163,13 @@ func TestConvertCatchesUpBeforeSwap(t *testing.T) {
 	if _, _, ok := r.Lookup(c.AS, "a0"); !ok {
 		t.Error("Lookup does not decrypt segments ingested after the conversion")
 	}
-	if pending, _ := r.Convertible(nil); len(pending) != 0 {
-		t.Errorf("Convertible after conversion = %+v, want none", pending)
+	if pending, _ := r.convertible(nil); len(pending) != 0 {
+		t.Errorf("convertible after conversion = %+v, want none", pending)
 	}
 
 	// The URL version survives a restart.
 	if v := loadedRegistry(t, dataDir, audioKey).URLVersion("p0", "1", "a0"); v != 1 {
-		t.Errorf("URLVersion after Load = %d, want 1", v)
+		t.Errorf("URLVersion after load = %d, want 1", v)
 	}
 }
 
@@ -179,12 +179,12 @@ func TestConvertibleNeedsEveryKey(t *testing.T) {
 	dataDir := t.TempDir()
 	storeCiphertextAudio(t, dataDir, 1)
 	r := loadedRegistry(t, dataDir, videoKey)
-	if pending, _ := r.Convertible(nil); len(pending) != 0 {
-		t.Fatalf("Convertible without the audio key = %+v", pending)
+	if pending, _ := r.convertible(nil); len(pending) != 0 {
+		t.Fatalf("convertible without the audio key = %+v", pending)
 	}
 	r.AddKeys([]cenc.Key{mustKey(t, audioKey)})
 	select {
-	case <-r.Wake():
+	case <-r.wake:
 	default:
 		t.Error("AddKeys did not wake the converter")
 	}
@@ -203,8 +203,8 @@ func TestConvertFailureKeepsCiphertext(t *testing.T) {
 	r := loadedRegistry(t, dataDir, audioKey)
 	c := onlyConversion(t, r)
 
-	if err := r.Convert(context.Background(), c, run); err == nil {
-		t.Fatal("Convert of a corrupt segment succeeded")
+	if err := r.convertAS(context.Background(), c, run); err == nil {
+		t.Fatal("convertAS of a corrupt segment succeeded")
 	}
 	if got, _ := os.ReadFile(loc.SegmentPath(1, store.ExtFMP4)); !bytes.Equal(got, audioFile(t, "cenc", "seg-1.m4s")) {
 		t.Error("segment 1 changed by a failed conversion")
@@ -233,7 +233,7 @@ func TestConvertFailureKeepsCiphertext(t *testing.T) {
 			t.Errorf("warning holds a key value: %+v", w)
 		}
 	}
-	if pending, _ := r.Convertible(nil); len(pending) != 0 {
+	if pending, _ := r.convertible(nil); len(pending) != 0 {
 		t.Errorf("a failed AdaptationSet is convertible again before keys are added: %+v", pending)
 	}
 	r.AddKeys([]cenc.Key{mustKey(t, "30303030303030303030303030303030:0123456789abcdef0123456789abcdef")})
@@ -255,8 +255,8 @@ func TestConvertMissingRotationKey(t *testing.T) {
 	r := loadedRegistry(t, dataDir, audioKey)
 	c := onlyConversion(t, r)
 
-	if err := r.Convert(context.Background(), c, run); err == nil {
-		t.Fatal("Convert of a segment without its key succeeded")
+	if err := r.convertAS(context.Background(), c, run); err == nil {
+		t.Fatal("convertAS of a segment without its key succeeded")
 	}
 	if got, _ := os.ReadFile(loc.SegmentPath(2, store.ExtFMP4)); !bytes.Equal(got, seg2) {
 		t.Error("segment 2 changed by a failed conversion")
@@ -273,15 +273,15 @@ func TestConvertMissingRotationKey(t *testing.T) {
 	}
 
 	r.AddKeys([]cenc.Key{mustKey(t, videoKey)})
-	if pending, _ := r.Convertible(nil); len(pending) != 0 {
+	if pending, _ := r.convertible(nil); len(pending) != 0 {
 		t.Errorf("convertible again after an unrelated key: %+v", pending)
 	}
 	r.AddKeys([]cenc.Key{missing})
 	if _, ok := warningOf(r.Warnings(nil, true), KindMissingKey); ok {
 		t.Errorf("warnings = %+v, want no missing_key once its key is held", r.Warnings(nil, true))
 	}
-	if err := r.Convert(context.Background(), onlyConversion(t, r), run); err != nil {
-		t.Fatalf("Convert with the key: %v", err)
+	if err := r.convertAS(context.Background(), onlyConversion(t, r), run); err != nil {
+		t.Fatalf("convertAS with the key: %v", err)
 	}
 	got, _ := os.ReadFile(loc.SegmentPath(2, store.ExtFMP4))
 	if !bytes.Equal(mdat(t, got), mdat(t, audioFile(t, "clear", "seg-2.m4s"))) {
@@ -300,12 +300,12 @@ func TestConvertDroppedWhenStopping(t *testing.T) {
 	r := loadedRegistry(t, dataDir, audioKey)
 	c := onlyConversion(t, r)
 	ctx, cancel := context.WithCancel(context.Background())
-	err := r.Convert(ctx, c, func(context.Context, func() error) error {
+	err := r.convertAS(ctx, c, func(context.Context, func() error) error {
 		cancel()
 		return context.Canceled
 	})
 	if err == nil {
-		t.Fatal("Convert succeeded without running the final phase")
+		t.Fatal("convertAS succeeded without running the final phase")
 	}
 	if ws := r.Warnings(nil, true); len(ws) != 0 {
 		t.Errorf("warnings = %+v, want none for a dropped conversion", ws)
@@ -313,10 +313,10 @@ func TestConvertDroppedWhenStopping(t *testing.T) {
 	onlyConversion(t, r)
 }
 
-// RecoverStaging leaves every AdaptationSet a crash interrupted whole: the
+// recoverStaging leaves every AdaptationSet a crash interrupted whole: the
 // converted one where the marker says it was complete and nothing else is
 // live, the ciphertext one otherwise; and it removes the staging.
-func TestRecoverStaging(t *testing.T) {
+func TestStagingRecoveryLeavesAdaptationSetsWhole(t *testing.T) {
 	const (
 		live   = "live"
 		staged = "new"
@@ -380,14 +380,14 @@ func TestRecoverStaging(t *testing.T) {
 				}
 			}
 
-			err := RecoverStaging(channelDir)
+			err := recoverStaging(channelDir)
 			got, readErr := os.ReadFile(filepath.Join(asDir, "a0", "init.mp4"))
 			if readErr != nil || string(got) != tc.want {
 				t.Errorf("live AdaptationSet holds %q (%v), want %q", got, readErr, tc.want)
 			}
 			if tc.wantErr {
 				if err == nil {
-					t.Error("RecoverStaging succeeded, want an error")
+					t.Error("recoverStaging succeeded, want an error")
 				}
 				for _, p := range []string{"audio_1" + oldSuffix, "audio_1" + stagedSuffix} {
 					if _, err := os.Stat(filepath.Join(stagingDir, p)); err != nil {
@@ -397,15 +397,15 @@ func TestRecoverStaging(t *testing.T) {
 				return
 			}
 			if err != nil {
-				t.Fatalf("RecoverStaging: %v", err)
+				t.Fatalf("recoverStaging: %v", err)
 			}
 			if _, err := os.Stat(filepath.Join(channelDir, StagingDirName)); !os.IsNotExist(err) {
 				t.Errorf("staging left behind: %v", err)
 			}
 		})
 	}
-	if err := RecoverStaging(filepath.Join(t.TempDir(), "absent")); err != nil {
-		t.Errorf("RecoverStaging of a channel without staging: %v", err)
+	if err := recoverStaging(filepath.Join(t.TempDir(), "absent")); err != nil {
+		t.Errorf("recoverStaging of a channel without staging: %v", err)
 	}
 }
 
@@ -417,7 +417,7 @@ func TestStoredInitOfKeptAdaptationSetWakes(t *testing.T) {
 	storeCiphertextAudio(t, dataDir, 1)
 	r := loadedRegistry(t, dataDir, videoKey)
 	r.AddKeys([]cenc.Key{mustKey(t, audioKey)})
-	<-r.Wake()
+	<-r.wake
 
 	audio := audioFile(t, "cenc", "init.mp4")
 	next := audioLoc(dataDir)
@@ -427,7 +427,7 @@ func TestStoredInitOfKeptAdaptationSetWakes(t *testing.T) {
 		t.Fatalf("StoreInit of a kept AdaptationSet: %v", err)
 	}
 	select {
-	case <-r.Wake():
+	case <-r.wake:
 	default:
 		t.Error("storing an init of a kept AdaptationSet with its key held did not wake the converter")
 	}
@@ -438,7 +438,7 @@ func TestStoredInitOfKeptAdaptationSetWakes(t *testing.T) {
 		t.Fatalf("StoreInit of a clear init: %v", err)
 	}
 	select {
-	case <-r.Wake():
+	case <-r.wake:
 	default:
 		t.Error("storing a clear init of a kept AdaptationSet did not wake the converter")
 	}
@@ -456,7 +456,7 @@ func TestStoreInitWakesOnlyAfterTheWrite(t *testing.T) {
 	listed := func(ASKey) ([]string, bool) { return []string{"a0", "a1"}, true }
 	drain := func() {
 		select {
-		case <-r.Wake():
+		case <-r.wake:
 		default:
 		}
 	}
@@ -472,8 +472,8 @@ func TestStoreInitWakesOnlyAfterTheWrite(t *testing.T) {
 		}
 		// The converter runs now, before the init is written.
 		drain()
-		if pending, _ := r.Convertible(listed); len(pending) != 0 {
-			t.Errorf("Convertible lists %d AdaptationSets before the last init is stored", len(pending))
+		if pending, _ := r.convertible(listed); len(pending) != 0 {
+			t.Errorf("convertible lists %d AdaptationSets before the last init is stored", len(pending))
 		}
 		return store.Write(loc.InitPath(), init)
 	})
@@ -481,12 +481,12 @@ func TestStoreInitWakesOnlyAfterTheWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	select {
-	case <-r.Wake():
+	case <-r.wake:
 	default:
 		t.Fatal("storing the last init of a kept AdaptationSet with every key held did not wake the converter")
 	}
-	if pending, _ := r.Convertible(listed); len(pending) != 1 {
-		t.Errorf("Convertible lists %d AdaptationSets once every init is stored, want 1", len(pending))
+	if pending, _ := r.convertible(listed); len(pending) != 1 {
+		t.Errorf("convertible lists %d AdaptationSets once every init is stored, want 1", len(pending))
 	}
 }
 
@@ -497,7 +497,7 @@ func TestStoreInitFailedWriteDoesNotWake(t *testing.T) {
 	storeCiphertextAudio(t, dataDir, 1)
 	r := loadedRegistry(t, dataDir, audioKey)
 	select {
-	case <-r.Wake():
+	case <-r.wake:
 	default:
 	}
 	tk := task("a1")
@@ -509,7 +509,7 @@ func TestStoreInitFailedWriteDoesNotWake(t *testing.T) {
 		t.Fatalf("StoreInit = %v, want the write's own error", err)
 	}
 	select {
-	case <-r.Wake():
+	case <-r.wake:
 		t.Error("a failed write woke the converter")
 	default:
 	}
@@ -547,7 +547,7 @@ func TestStoreInitHoldsOffSwapUntilWritten(t *testing.T) {
 	}
 }
 
-// Convert holds nothing an init preparation needs while it waits for
+// convertAS holds nothing an init preparation needs while it waits for
 // exclusive access: the processor's goroutine, which grants it, waits for
 // every init preparation before it stops.
 func TestConvertHoldsNoLockWhileWaitingForExclusive(t *testing.T) {
@@ -555,7 +555,7 @@ func TestConvertHoldsNoLockWhileWaitingForExclusive(t *testing.T) {
 	storeCiphertextAudio(t, dataDir, 1)
 	r := loadedRegistry(t, dataDir, audioKey)
 	c := onlyConversion(t, r)
-	err := r.Convert(context.Background(), c, func(ctx context.Context, fn func() error) error {
+	err := r.convertAS(context.Background(), c, func(ctx context.Context, fn func() error) error {
 		prepared := make(chan struct{})
 		go func() {
 			r.holdInit(c.AS)()
@@ -565,7 +565,7 @@ func TestConvertHoldsNoLockWhileWaitingForExclusive(t *testing.T) {
 		select {
 		case <-prepared:
 		case <-time.After(2 * time.Second):
-			return errors.New("an init preparation blocked while Convert waited for exclusive access")
+			return errors.New("an init preparation blocked while convertAS waited for exclusive access")
 		}
 		return fn()
 	})
@@ -580,7 +580,7 @@ func TestRepJoinsAfterConversionKeepsURLVersion(t *testing.T) {
 	dataDir := t.TempDir()
 	storeCiphertextAudio(t, dataDir, 1)
 	r := loadedRegistry(t, dataDir, audioKey)
-	if err := r.Convert(context.Background(), onlyConversion(t, r), run); err != nil {
+	if err := r.convertAS(context.Background(), onlyConversion(t, r), run); err != nil {
 		t.Fatal(err)
 	}
 	loc := audioLoc(dataDir)
@@ -595,12 +595,12 @@ func TestRepJoinsAfterConversionKeepsURLVersion(t *testing.T) {
 		}
 	}
 	if v := loadedRegistry(t, dataDir, audioKey).URLVersion("p0", "1", "a1"); v != 1 {
-		t.Errorf("URLVersion of a1 after Load = %d, want 1", v)
+		t.Errorf("URLVersion of a1 after load = %d, want 1", v)
 	}
 }
 
 // A swap that fails and cannot be undone deletes nothing: the ciphertext
-// moved aside, the staged clear copy and the marker stay for RecoverStaging,
+// moved aside, the staged clear copy and the marker stay for recoverStaging,
 // which completes the swap.
 func TestConvertStuckSwapKeepsBothCopies(t *testing.T) {
 	dataDir := t.TempDir()
@@ -614,8 +614,8 @@ func TestConvertStuckSwapKeepsBothCopies(t *testing.T) {
 		}
 		return os.Rename(from, to)
 	}
-	if err := r.Convert(context.Background(), c, run); err == nil {
-		t.Fatal("Convert succeeded although the swap failed")
+	if err := r.convertAS(context.Background(), c, run); err == nil {
+		t.Fatal("convertAS succeeded although the swap failed")
 	}
 	paths := stagingPaths(dataDir, "c", loc.ASDir())
 	for _, p := range []string{paths.old, paths.staged, paths.ready} {
@@ -628,8 +628,8 @@ func TestConvertStuckSwapKeepsBothCopies(t *testing.T) {
 	}
 
 	rename = os.Rename
-	if err := RecoverStaging(store.ChannelDir(dataDir, "c")); err != nil {
-		t.Fatalf("RecoverStaging: %v", err)
+	if err := recoverStaging(store.ChannelDir(dataDir, "c")); err != nil {
+		t.Fatalf("recoverStaging: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(loc.ASDir(), StateFileName)); err != nil {
 		t.Errorf("recovery did not swap the converted AdaptationSet in: %v", err)
@@ -639,7 +639,7 @@ func TestConvertStuckSwapKeepsBothCopies(t *testing.T) {
 // Two AdaptationSets of one period may use the same representation ID; a
 // version belongs to the AdaptationSet that was converted, not to the ID.
 func TestURLVersionIsPerAdaptationSet(t *testing.T) {
-	r := NewRegistry(t.TempDir(), "c", nil)
+	r := newRegistry(t.TempDir(), "c", nil)
 	reps := map[string]cenc.TrackProtection{"x": {}}
 	r.decrypted[ASKey{"p0", "1"}] = asState{Reps: reps, URLVersion: 1}
 	r.decrypted[ASKey{"p0", "2"}] = asState{Reps: reps}
@@ -666,8 +666,8 @@ func TestMissingKeyMessageIsShared(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := loadedRegistry(t, dataDir, audioKey)
-	if err := r.Convert(context.Background(), onlyConversion(t, r), run); err == nil {
-		t.Fatal("Convert of a segment without its key succeeded")
+	if err := r.convertAS(context.Background(), onlyConversion(t, r), run); err == nil {
+		t.Fatal("convertAS of a segment without its key succeeded")
 	}
 	converting, ok := warningOf(r.Warnings(nil, true), KindMissingKey)
 	if !ok || converting.Message != base {
@@ -725,19 +725,19 @@ func TestConvertibleNeedsEveryRepresentationsInit(t *testing.T) {
 			r := loadedRegistry(t, dataDir, audioKey)
 
 			r.AddKeys([]cenc.Key{mustKey(t, missingKey)})
-			if pending, _ := r.Convertible(tc.listed); len(pending) != 0 {
-				t.Fatalf("Convertible while a1 has no init = %+v, want none", pending)
+			if pending, _ := r.convertible(tc.listed); len(pending) != 0 {
+				t.Fatalf("convertible while a1 has no init = %+v, want none", pending)
 			}
 			if err := store.Write(a1.InitPath(), readFixture(t, append(video, "init.mp4")...)); err != nil {
 				t.Fatal(err)
 			}
-			if pending, _ := r.Convertible(tc.listed); len(pending) != 0 {
-				t.Fatalf("Convertible without a1's key = %+v, want none", pending)
+			if pending, _ := r.convertible(tc.listed); len(pending) != 0 {
+				t.Fatalf("convertible without a1's key = %+v, want none", pending)
 			}
 			r.AddKeys([]cenc.Key{mustKey(t, videoKey)})
-			pending, err := r.Convertible(tc.listed)
+			pending, err := r.convertible(tc.listed)
 			if err != nil || len(pending) != 1 || !slices.Equal(pending[0].repIDs, []string{"a0", "a1"}) {
-				t.Errorf("Convertible with every init and key = %+v, %v; want the AdaptationSet with a0 and a1", pending, err)
+				t.Errorf("convertible with every init and key = %+v, %v; want the AdaptationSet with a0 and a1", pending, err)
 			}
 		})
 	}

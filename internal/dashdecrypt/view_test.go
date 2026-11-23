@@ -45,7 +45,7 @@ func audioInit(t *testing.T) []byte {
 // registry decrypted, never touches the MPD it was given, and follows the
 // registry as more are decrypted.
 func TestServeStripsDecryptedContentProtection(t *testing.T) {
-	r := NewRegistry(t.TempDir(), "c", keySet(t, videoKey, audioKey))
+	r := newRegistry(t.TempDir(), "c", keySet(t, videoKey, audioKey))
 	p := fixtureMPD(t)
 	video, audio := p.Periods[0].AdaptationSets[0], p.Periods[0].AdaptationSets[1]
 
@@ -95,7 +95,7 @@ func TestServeStripsDecryptedContentProtection(t *testing.T) {
 // the HLS track list offers it, and an AdaptationSet whose every listed
 // representation is refused, and leaves the source MPD alone.
 func TestServeLeavesOutRefusedRepresentations(t *testing.T) {
-	r := NewRegistry(t.TempDir(), "c", keySet(t, videoKey, audioKey))
+	r := newRegistry(t.TempDir(), "c", keySet(t, videoKey, audioKey))
 	p := fixtureMPD(t)
 	video := p.Periods[0].AdaptationSets[0]
 	original := video.Representations[0].ID
@@ -140,7 +140,7 @@ func TestServeLeavesOutRefusedRepresentations(t *testing.T) {
 // AdaptationSet the served MPD still protects while the channel is not
 // served as HLS.
 func TestWarningsReportsHLSClosed(t *testing.T) {
-	r := NewRegistry(t.TempDir(), "c", keySet(t, videoKey))
+	r := newRegistry(t.TempDir(), "c", keySet(t, videoKey))
 	p := fixtureMPD(t)
 	if err := prepare(r, p, "0", p.Periods[0].AdaptationSets[0].Representations[0].ID, "video", videoInit(t)); err != nil {
 		t.Fatal(err)

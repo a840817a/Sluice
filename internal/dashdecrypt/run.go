@@ -19,7 +19,7 @@ import (
 // called outside every lock of the registry, after exclusive returned.
 func (r *Registry) RunConverter(ctx context.Context, listed ListedReps, exclusive Exclusive, settled func(as ASKey, err error)) {
 	for {
-		pending, err := r.Convertible(listed)
+		pending, err := r.convertible(listed)
 		if err != nil {
 			slog.Warn("listing AdaptationSets to convert failed", "channel", r.channelID, "err", err)
 		}
@@ -27,7 +27,7 @@ func (r *Registry) RunConverter(ctx context.Context, listed ListedReps, exclusiv
 			if ctx.Err() != nil {
 				return
 			}
-			err := r.Convert(ctx, c, exclusive)
+			err := r.convertAS(ctx, c, exclusive)
 			if err != nil && ctx.Err() != nil {
 				return
 			}

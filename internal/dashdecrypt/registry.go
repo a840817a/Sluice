@@ -15,7 +15,7 @@
 // lacked, the KIDs whose segments were withheld, and never a key. The file
 // exists exactly when the AdaptationSet is decrypted: it is written before the
 // first clear init, or, for an AdaptationSet first stored as ciphertext,
-// swapped in with the files Convert rewrote once its keys arrived. It is read
+// swapped in with the files convertAS rewrote once its keys arrived. It is read
 // back when the channel starts.
 //
 // Content keys never appear in a log line, a warning or an error.
@@ -113,11 +113,11 @@ type Registry struct {
 	// seen is every KID an init of this channel has carried.
 	seen map[cenc.KID]bool
 	// failed holds the AdaptationSets whose conversion failed, which
-	// Convertible leaves out, with the KIDs whose missing keys failed it.
+	// convertible leaves out, with the KIDs whose missing keys failed it.
 	// AddKeys ends an entry when it adds a key for one of those KIDs, or
 	// adds any key for an entry that lists none.
 	failed map[ASKey][]cenc.KID
-	// wake is Wake's channel.
+	// wake holds a pending wake-up of the converter (nudge).
 	wake chan struct{}
 	// wakeOnStore holds the representations whose init prepareInit found
 	// may complete a conversion; initStored wakes the converter once it is
@@ -142,9 +142,9 @@ type warningKey struct {
 	kind string
 }
 
-// NewRegistry returns the registry of channelID, whose media lives under
-// dataDir, decrypting with keys. It knows no decision until Load.
-func NewRegistry(dataDir, channelID string, keys cenc.KeySet) *Registry {
+// newRegistry returns the registry of channelID, whose media lives under
+// dataDir, decrypting with keys. It knows no decision until load.
+func newRegistry(dataDir, channelID string, keys cenc.KeySet) *Registry {
 	r := &Registry{
 		dataDir:     dataDir,
 		channelID:   channelID,
@@ -168,16 +168,16 @@ func NewRegistry(dataDir, channelID string, keys cenc.KeySet) *Registry {
 
 // Open returns the registry of channelID, whose media lives under dataDir,
 // decrypting with keys, once it has finished or undone the conversions a
-// crash interrupted (RecoverStaging) and read the decisions stored on disk
-// (Load). It runs before anything reads or writes the channel's stored
+// crash interrupted (recoverStaging) and read the decisions stored on disk
+// (load). It runs before anything reads or writes the channel's stored
 // media. Only a failed recovery is returned: the channel cannot run until an
 // operator resolves it. A decision that cannot be read is logged.
 func Open(dataDir, channelID string, keys cenc.KeySet) (*Registry, error) {
-	if err := RecoverStaging(store.ChannelDir(dataDir, channelID)); err != nil {
+	if err := recoverStaging(store.ChannelDir(dataDir, channelID)); err != nil {
 		return nil, err
 	}
-	r := NewRegistry(dataDir, channelID, keys)
-	if err := r.Load(); err != nil {
+	r := newRegistry(dataDir, channelID, keys)
+	if err := r.load(); err != nil {
 		slog.Warn("decrypt state could not be read", "channel", channelID, "err", err)
 	}
 	return r, nil
@@ -185,8 +185,8 @@ func Open(dataDir, channelID string, keys cenc.KeySet) (*Registry, error) {
 
 // AddKeys gives the registry more keys. AdaptationSets decided from now on
 // can use them, and one already stored as ciphertext can be converted
-// (Convertible), including one whose conversion failed before for want of
-// one of them, or for a reason no KID names; Wake says so. A KID they cover
+// (convertible), including one whose conversion failed before for want of
+// one of them, or for a reason no KID names; the converter is woken. A KID they cover
 // leaves the missing_key warnings at once, though the segments withheld for
 // it are stored only when fetched again (Retriable). It returns the KIDs of
 // keys.
@@ -319,7 +319,7 @@ func (r *Registry) initLock(as ASKey) *sync.RWMutex {
 	return l
 }
 
-// Load reads the decision of every AdaptationSet stored on disk: a
+// load reads the decision of every AdaptationSet stored on disk: a
 // decrypt.json makes it decrypted, and the inits of its representations are
 // cleared again, which repairs a crash between writing the file and the
 // clear init. An AdaptationSet without one keeps what it stores, and an
@@ -327,7 +327,7 @@ func (r *Registry) initLock(as ASKey) *sync.RWMutex {
 //
 // Only a failure to list the channel's directories is returned; a damaged
 // AdaptationSet is logged and reported as a warning.
-func (r *Registry) Load() error {
+func (r *Registry) load() error {
 	periods, err := store.ScanChannel(r.dataDir, r.channelID)
 	if err != nil {
 		return err
@@ -437,8 +437,8 @@ func (r *Registry) reclearInit(path string) {
 //     and fails otherwise, so the AdaptationSet never mixes the two;
 //   - one that already stores media or inits (held is true, or a
 //     representation directory of it is not empty), or that this run
-//     already decided to keep, gets orig, and initStored makes Wake
-//     deliver when orig's KID has a key or orig is clear, since the stored
+//     already decided to keep, gets orig, and initStored wakes the
+//     converter when orig's KID has a key or orig is clear, since the stored
 //     AdaptationSet may be convertible once this init is stored;
 //   - a new one gets every representation's init (fetch, for those of
 //     task.ASInits other than task's own) and is decrypted when every KID has
@@ -469,7 +469,7 @@ func (r *Registry) prepareInit(ctx context.Context, task *queue.SegmentTask, ori
 		r.mu.RUnlock()
 		r.keepDecided(key, d)
 		// A clear init can complete one too: every representation's init
-		// must be stored (Convertible), so the converter is woken only once
+		// must be stored (convertible), so the converter is woken only once
 		// this one is (initStored).
 		if d.warning == nil {
 			r.mu.Lock()
@@ -863,8 +863,8 @@ func fetchWithRetry(ctx context.Context, fetch FetchInit, ref queue.InitRef) ([]
 // StoreInit stores the init of task's representation, given orig, the init
 // as the origin serves it, in one step: it holds off a conversion of the
 // AdaptationSet from swapping its directory, decides what to store
-// (prepareInit), has write store it, and only if write succeeds makes Wake
-// deliver where the stored init may complete a conversion. write's error is
+// (prepareInit), has write store it, and only if write succeeds wakes
+// the converter where the stored init may complete a conversion. write's error is
 // returned as it is.
 func (r *Registry) StoreInit(ctx context.Context, task *queue.SegmentTask, orig []byte, held bool, fetch FetchInit, write func(init []byte) error) error {
 	defer r.holdInit(asKeyOf(task))()
