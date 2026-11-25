@@ -486,6 +486,44 @@ func snapshotTrackedSegments(channelID string, ci *index.ChannelIndex) (map[stri
 	return maxByRep, segNosByRep
 }
 
+// fetchIndexes reads, for each of fs, the index of its representation, and
+// the init's byte range where the MPD gives none. It is the only place
+// planning reaches the origin. A failed index fetch is recorded in its
+// result: the representation is skipped this pass, not fatal.
+func (w *Watcher) fetchIndexes(ctx context.Context, fs []sidxFetch) map[string]sidxResult {
+	out := make(map[string]sidxResult, len(fs))
+	for _, f := range fs {
+		res := sidxResult{init: f.init.Range}
+		if f.probeInit {
+			// No initRange specified: probe the first 64 KB of the file
+			// to find the moov box boundaries, avoiding a full-file download.
+			const initProbeSize = 65535
+			probeData, err := w.fetchRange(ctx, f.init.URL, 0, initProbeSize)
+			if err == nil {
+				if s, e, ok := validate.FindMoovRange(probeData); ok {
+					res.init = imdp.ByteRange{Start: s, End: e}
+				}
+				// If moov extends beyond the probe window, leave the End at 0
+				// so the fetcher falls back to a full-file download.
+			}
+		}
+		data, err := w.fetchRange(ctx, f.index.URL, f.index.Range.Start, f.index.Range.End)
+		if err != nil {
+			slog.Warn("SegmentBase sidx fetch failed",
+				"channel", w.channelID,
+				"rep", f.repKey,
+				"url", f.index.URL,
+				"err", err,
+			)
+			res.err = err
+		} else {
+			res.sidx = data
+		}
+		out[f.repKey] = res
+	}
+	return out
+}
+
 // fetchRange fetches a byte range from url using the watcher's HTTP client.
 func (w *Watcher) fetchRange(ctx context.Context, url string, start, end uint64) ([]byte, error) {
 	// The requested range bounds the read: an origin that ignores Range and
