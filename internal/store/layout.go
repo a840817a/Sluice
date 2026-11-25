@@ -82,7 +82,13 @@ func ChannelDir(dataDir, channelID string) string {
 // PeriodsDir is the directory that holds every period of a channel's stored
 // media.
 func PeriodsDir(dataDir, channelID string) string {
-	return filepath.Join(ChannelDir(dataDir, channelID), periodsDirName)
+	return PeriodsDirIn(ChannelDir(dataDir, channelID))
+}
+
+// PeriodsDirIn is PeriodsDir for a caller that holds the channel's directory
+// rather than the data directory and the channel ID.
+func PeriodsDirIn(channelDir string) string {
+	return filepath.Join(channelDir, periodsDirName)
 }
 
 // OriginMPDFileName is the copy of the origin MPD a period directory keeps.
