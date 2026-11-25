@@ -61,7 +61,7 @@ func TestRelativeAdaptationSetBaseURLAppliesOnce(t *testing.T) {
 	p := parseMPD(t, raw)
 	w := baseURLWatcher(origin.URL + "/live/manifest.mpd")
 
-	tasks, _ := w.discoverTasks(context.Background(), p, time.Now(), nil, nil, nil)
+	tasks := w.discoverTasks(context.Background(), p, time.Now(), nil).tasks
 	byRep := tasksByRep(tasks)
 
 	a0 := byRep["a0"]
@@ -118,7 +118,7 @@ func TestAlternativeBaseURLsBecomeDistinctFallbacks(t *testing.T) {
 	p := parseMPD(t, raw)
 	w := baseURLWatcher("https://origin.test/live/manifest.mpd")
 
-	tasks, _ := w.discoverTasks(context.Background(), p, time.Now(), nil, nil, nil)
+	tasks := w.discoverTasks(context.Background(), p, time.Now(), nil).tasks
 	byRep := tasksByRep(tasks)
 
 	v0 := byRep["v0"]
