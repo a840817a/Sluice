@@ -279,7 +279,7 @@ func TestMuxErrorsFailTheJobWithTheirCode(t *testing.T) {
 	os.WriteFile(loc(dir, "c", "q", videoRep).SegmentPath(2, ".m4s"), []byte("not an mp4 segment"), 0o644)
 	job, _ := r.Enqueue("c", sel("v", "a"), 1)
 	j := waitDone(t, r, job.ID)
-	if j.State != StateFailed || j.Error == nil || j.Error.Code != CodeIO {
+	if j.State != StateFailed || j.Error == nil || j.Error.Code != CodeMalformedMedia {
 		t.Fatalf("job = %+v %+v", j, j.Error)
 	}
 	for _, n := range listDir(t, exportsDir(dir)) {
@@ -509,5 +509,17 @@ func TestDeleteBetweenDetachMarkAndWriteStaysDeleted(t *testing.T) {
 	}
 	if _, err := os.Stat(r.metaPath(j)); !os.IsNotExist(err) {
 		t.Fatalf("the deleted Export's metadata is back: %v", err)
+	}
+}
+
+func TestMalformedSegmentFailsAsMalformedMedia(t *testing.T) {
+	dir := t.TempDir()
+	seed(t, dir, "c", "p", "clear", videoRep, audioRep)
+	// Inspect probes the first segment only, so the job gets as far as the
+	// plan, which reads segment 2.
+	patchFile(t, loc(dir, "c", "p", videoRep).SegmentPath(2, ".m4s"), "moof", "mooX")
+	j, _ := runExport(t, dir, vodView(t, dir, "c"), sel("v", "a"))
+	if j.State != StateFailed || j.Error == nil || j.Error.Code != CodeMalformedMedia {
+		t.Fatalf("job = %+v %+v", j, j.Error)
 	}
 }

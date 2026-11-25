@@ -273,6 +273,8 @@ func classify(err error) *Failure {
 		return &Failure{Code: CodeDiskFull, Detail: "the disk filled up while writing the file"}
 	case errors.As(err, &me):
 		return &Failure{Code: me.Code, Detail: me.Detail}
+	case errors.Is(err, mp4mux.ErrMalformed):
+		return &Failure{Code: CodeMalformedMedia, Detail: err.Error()}
 	case errors.Is(err, context.Canceled):
 		return &Failure{Code: CodeChannelStopped, Detail: "the channel stopped while this export ran"}
 	}

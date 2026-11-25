@@ -155,6 +155,7 @@ const FAILURE_TEXT = {
   timeline_regression: '時間軸倒退，無法接合',
   missing_key: '缺少解密用的 content key',
   internal: '內部錯誤',
+  malformed_media: '媒體片段格式損毀，無法讀取',
 };
 
 /** One Reason as text: the readable cause, then the server's detail and where. */
