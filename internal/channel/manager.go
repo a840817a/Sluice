@@ -97,7 +97,7 @@ type Runtime struct {
 	// HTTP handlers read them concurrently, so they are atomics rather than
 	// plain fields.
 	vodIndex          atomic.Pointer[index.ChannelIndex] // non-nil after a successful VOD transition
-	vodMPD            atomic.Pointer[imdp.ParsedMPD]     // DASH: what ParsedMPD returns once VOD (vodOriginMPD)
+	vodMPD            atomic.Pointer[imdp.ParsedMPD]     // DASH: what ParsedMPD returns once VOD (Description.VOD)
 	finalDuration     atomic.Int64                       // time.Duration: mediaPresentationDuration from finalMPD
 	staticIngestStart atomic.Pointer[time.Time]          // set when a static origin is first detected
 }
@@ -179,7 +179,7 @@ func (rt *Runtime) IsHLSSource() bool { return rt.hls != nil }
 
 // ParsedMPD returns the most recently fetched origin MPD, or nil for HLS
 // channels, which have no MPD at all. Once the channel is VOD it is that MPD
-// with every period the VOD index holds put back (vodOriginMPD).
+// with every period the VOD index holds put back (Description.VOD).
 //
 // On a DASH decrypt channel the AdaptationSets it decrypted carry no
 // ContentProtection, and the representations it refused are left out

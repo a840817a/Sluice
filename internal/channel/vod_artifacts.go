@@ -76,8 +76,9 @@ type vodArtifacts struct {
 	// reads back; nil for HLS.
 	desc *dashingest.Description
 	keys *hlskey.Cache
-	// originMPD is what the VOD serves its DASH manifests from, and
-	// periodWarnings name the periods it had to leave out (vodOriginMPD).
+	// originMPD is what the VOD serves its DASH manifests from, before the
+	// channel's decryption is applied (served), and periodWarnings name the
+	// periods it had to leave out (dashingest.Description.VOD).
 	originMPD      *imdp.ParsedMPD
 	periodWarnings []string
 }
@@ -93,14 +94,18 @@ func (v vodAsset) capture(rt *Runtime, candidate *index.ChannelIndex) (vodArtifa
 	}
 	sv := rt.servingAs(ModeVOD, candidate)
 	snapshot := candidate.Snapshot()
-	originMPD, periodWarnings := vodOriginMPD(sv.ParsedMPD, snapshot, v.dataDir, rt.ID)
+	desc := rt.description()
+	var originMPD *imdp.ParsedMPD
+	var periodWarnings []string
+	if desc != nil {
+		originMPD, periodWarnings = desc.VOD(snapshot)
+	}
 	// A period put back from its saved origin MPD still carries the
 	// ContentProtection of AdaptationSets this channel decrypted, and the
 	// representations it refused.
-	originMPD = rt.served(originMPD)
-	if originMPD != sv.ParsedMPD {
-		sv.ParsedMPD = originMPD
-		sv.Tracks = rt.tracks(originMPD)
+	if served := rt.served(originMPD); served != sv.ParsedMPD {
+		sv.ParsedMPD = served
+		sv.Tracks = rt.tracks(served)
 	}
 
 	a := vodArtifacts{
@@ -109,7 +114,7 @@ func (v vodAsset) capture(rt *Runtime, candidate *index.ChannelIndex) (vodArtifa
 		render:         v.render,
 		serving:        sv,
 		snapshot:       snapshot,
-		desc:           rt.description(),
+		desc:           desc,
 		originMPD:      originMPD,
 		periodWarnings: periodWarnings,
 	}
@@ -211,13 +216,14 @@ func (v vodAsset) restoreOriginMPD(rt *Runtime) error {
 }
 
 // restorePeriods puts every stored period back into the origin MPD
-// restoreOriginMPD read (vodOriginMPD), once the runtime serves its VOD index.
+// restoreOriginMPD read (dashingest.Description.VOD), once the runtime serves
+// its VOD index.
 func (v vodAsset) restorePeriods(rt *Runtime) {
 	if rt.watcher == nil {
 		return
 	}
 	if vod := rt.VODIndex(); vod != nil {
-		merged, warnings := vodOriginMPD(rt.description().Live(), vod.Snapshot(), v.dataDir, rt.ID)
+		merged, warnings := rt.description().VOD(vod.Snapshot())
 		for _, w := range warnings {
 			slog.Warn("VOD restore: "+w, "channel", rt.ID)
 		}

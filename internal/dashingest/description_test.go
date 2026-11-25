@@ -201,3 +201,60 @@ func TestPersistThenRestoreRoundTrips(t *testing.T) {
 		t.Errorf("restored periods = %v, want a:v-a b:v-b", got)
 	}
 }
+
+// VOD describes each stored period from the copy saved in its directory,
+// falls back to the last MPD's period of the same origin Period ID, and
+// leaves out, with a warning, a period it can describe neither way.
+func TestDescriptionVODDescribesEveryStoredPeriod(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		final     []string // gateway periods the origin's last MPD lists
+		stored    []string // periods the VOD index holds
+		saved     []string // periods with a saved origin MPD listing them
+		want      string   // period ID: representation ID, in order
+		wantWarns int
+	}{
+		{name: "all listed", final: []string{"a", "b"}, stored: []string{"a", "b"}, want: "a:v-a b:v-b"},
+		{name: "rolled off, saved", final: []string{"b"}, stored: []string{"a", "b"}, saved: []string{"a"}, want: "a:v-a b:v-b"},
+		{name: "restart, saved", final: []string{"a.r1"}, stored: []string{"a", "a.r1"}, saved: []string{"a"}, want: "a:v-a a.r1:v-a"},
+		{name: "restart, not saved", final: []string{"a.r1"}, stored: []string{"a", "a.r1"}, want: "a:v-a a.r1:v-a"},
+		{name: "rolled off, not saved", final: []string{"b"}, stored: []string{"a", "b"}, want: "b:v-b", wantWarns: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			// A saved copy, like the origin's last MPD, holds the origin's
+			// own Period IDs; Accept names the latter's as the index does.
+			for _, id := range tc.saved {
+				_, raw := periodsMPD(t, []string{index.OriginPeriodID(id)})
+				if err := store.Write(store.PeriodOriginMPDPath(dataDir, "ch", id), raw); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var origin []string
+			for _, id := range tc.final {
+				origin = append(origin, index.OriginPeriodID(id))
+			}
+			final, _ := periodsMPD(t, origin)
+			ci := storedPeriods(t, tc.stored...)
+			d := NewDescription(dataDir, "ch", ci)
+			live := d.Accept(nil, final, nil, time.Now())
+			before := len(live.Periods)
+
+			got, warnings := d.VOD(ci.Snapshot())
+
+			var desc []string
+			for _, p := range got.Periods {
+				desc = append(desc, p.ID+":"+p.AdaptationSets[0].Representations[0].ID)
+			}
+			if strings.Join(desc, " ") != tc.want {
+				t.Errorf("periods = %v, want %s", desc, tc.want)
+			}
+			if len(warnings) != tc.wantWarns {
+				t.Errorf("warnings = %q, want %d", warnings, tc.wantWarns)
+			}
+			if d.Live() != live || len(live.Periods) != before {
+				t.Errorf("Live was modified: %d periods, had %d", len(live.Periods), before)
+			}
+		})
+	}
+}
