@@ -9,8 +9,8 @@ import (
 	imdp "github.com/a840817a/sluice/internal/mpd"
 )
 
-// HLSSynthOptions controls MPD synthesis for an HLS source.
-type HLSSynthOptions struct {
+// HLSTrackOptions says how the tracks of an HLS source are laid out.
+type HLSTrackOptions struct {
 	// ASID and MediaType must match how the ingest side keyed the index,
 	// otherwise the generator cannot find the segments to build a timeline from.
 	ASID      string
@@ -21,26 +21,19 @@ type HLSSynthOptions struct {
 	// source). AudioASID must match how the ingest side keyed the audio index.
 	Audio     []hlsdesc.Rendition
 	AudioASID string
-	// VOD renders a static presentation; otherwise dynamic.
-	VOD bool
 	// AvailabilityStartTime anchors a dynamic presentation. It must be stable
 	// across requests — a value that moves makes the live edge jump.
 	AvailabilityStartTime time.Time
-	// MinimumUpdatePeriod suggests how often clients should reload.
-	MinimumUpdatePeriod time.Duration
-	// TimeShiftBufferDepth is the DVR depth to advertise.
-	TimeShiftBufferDepth time.Duration
 }
 
-// SynthesizeHLSMPD builds the MPD an HLS source does not have.
+// DescribeHLSTracks lays out the tracks of an HLS source as the parsed MPD
+// Generate reads.
 //
-// The gateway's MPD generator is written against a parsed origin MPD. An HLS
-// source has none, but everything the generator actually needs is either known
+// An HLS source has no MPD, but what Generate needs of one is either known
 // from the master playlist (representation IDs, bandwidth, codecs, resolution)
-// or already in the segment index (timing). Producing a stand-in ParsedMPD lets
-// the entire tested generator — segment timeline, live-window projection,
-// presentationTimeOffset alignment, VOD duration — be reused unchanged rather
-// than duplicated for HLS.
+// or already in the segment index (timing). The description carries only the
+// tracks: which output mode the manifest takes, and its update period and
+// window, come from GeneratorConfig, and the timeline from the index.
 //
 // Only fMP4 sources should be published this way. MPEG-TS cannot appear in a
 // DASH presentation without remuxing, which this gateway deliberately does not
@@ -48,21 +41,12 @@ type HLSSynthOptions struct {
 //
 // Returns nil when no variant has any published segment, since a presentation
 // with nothing in it is not worth serving.
-func SynthesizeHLSMPD(variants []hlsdesc.Variant, snap index.Snapshot, o HLSSynthOptions) *imdp.ParsedMPD {
+func DescribeHLSTracks(variants []hlsdesc.Variant, snap index.Snapshot, o HLSTrackOptions) *imdp.ParsedMPD {
 	if len(variants) == 0 {
 		return nil
 	}
 
-	p := &imdp.ParsedMPD{
-		Type:                 imdp.PresentationDynamic,
-		MinimumUpdatePeriod:  o.MinimumUpdatePeriod,
-		TimeShiftBufferDepth: o.TimeShiftBufferDepth,
-	}
-	if o.VOD {
-		p.Type = imdp.PresentationStatic
-	} else {
-		p.AvailabilityStartTime = o.AvailabilityStartTime
-	}
+	p := &imdp.ParsedMPD{AvailabilityStartTime: o.AvailabilityStartTime}
 
 	// When audio is demuxed, a variant's CODECS lists both the video and audio
 	// codecs; the video AdaptationSet should advertise only the video part, and
@@ -78,12 +62,7 @@ func SynthesizeHLSMPD(variants []hlsdesc.Variant, snap index.Snapshot, o HLSSynt
 			MimeType:  o.MimeType,
 		}
 		for _, v := range variants {
-			// The timescale has to match what the index recorded, because the
-			// generator builds the timeline from indexed PTS values using it.
-			// It comes from the init segment's mdhd box and can legitimately
-			// differ between representations.
-			ts := repTimescale(snap, periodID, o.ASID, v.RepID)
-			if ts == 0 {
+			if !hasTimedSegments(snap, periodID, o.ASID, v.RepID) {
 				continue // nothing published for this representation yet
 			}
 			codecs := v.Codecs
@@ -97,10 +76,6 @@ func SynthesizeHLSMPD(variants []hlsdesc.Variant, snap index.Snapshot, o HLSSynt
 				Width:     uint64(v.Width),
 				Height:    uint64(v.Height),
 				MimeType:  o.MimeType,
-				// A SegmentTemplate carrying only the timescale is enough: the
-				// generator supplies its own media and init paths, and replaces
-				// any fixed duration with a SegmentTimeline built from the index.
-				SegTemplate: &imdp.ParsedSegmentTemplate{Timescale: ts},
 			})
 		}
 		if len(vas.Representations) > 0 {
@@ -114,18 +89,16 @@ func SynthesizeHLSMPD(variants []hlsdesc.Variant, snap index.Snapshot, o HLSSynt
 				MimeType:  "audio/mp4",
 			}
 			for _, a := range o.Audio {
-				ts := repTimescale(snap, periodID, o.AudioASID, a.RepID)
-				if ts == 0 {
+				if !hasTimedSegments(snap, periodID, o.AudioASID, a.RepID) {
 					continue
 				}
 				// HLS names a demuxed audio track's codec only in the
 				// variants' CODECS, so it is taken from there.
 				codecs := audioCodecsFrom(variants)
 				aas.Representations = append(aas.Representations, &imdp.ParsedRepresentation{
-					ID:          a.RepID,
-					Codecs:      codecs,
-					MimeType:    "audio/mp4",
-					SegTemplate: &imdp.ParsedSegmentTemplate{Timescale: ts},
+					ID:       a.RepID,
+					Codecs:   codecs,
+					MimeType: "audio/mp4",
 				})
 			}
 			if len(aas.Representations) > 0 {
@@ -147,15 +120,16 @@ func SynthesizeHLSMPD(variants []hlsdesc.Variant, snap index.Snapshot, o HLSSynt
 	return p
 }
 
-// repTimescale reports the timescale recorded for a representation's published
-// segments, or 0 when it has none.
-func repTimescale(snap index.Snapshot, periodID, asID, repID string) uint64 {
+// hasTimedSegments reports whether a representation has a published segment
+// the index recorded a timescale for, which Generate needs to write its
+// timeline.
+func hasTimedSegments(snap index.Snapshot, periodID, asID, repID string) bool {
 	for _, s := range snap.Published(periodID, asID, repID) {
 		if s.Timescale > 0 {
-			return uint64(s.Timescale)
+			return true
 		}
 	}
-	return 0
+	return false
 }
 
 // videoCodecs returns the comma-separated video codecs from a variant CODECS

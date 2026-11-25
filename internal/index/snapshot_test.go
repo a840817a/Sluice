@@ -105,7 +105,7 @@ func TestSnapshotPeriodIDsSorted(t *testing.T) {
 }
 
 // A representation that exists but has published nothing must not appear as a
-// period with content — SynthesizeHLSMPD keys off PeriodIDs to decide which
+// period with content — DescribeHLSTracks keys off PeriodIDs to decide which
 // periods to emit at all.
 func TestSnapshotIncludesRepsWithNoPublishedSegments(t *testing.T) {
 	ci := NewChannelIndex(PublishAVBarrier, Retention{})
