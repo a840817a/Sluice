@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/a840817a/sluice/internal/index"
+	"github.com/a840817a/sluice/internal/index/indextest"
 )
 
 // A segment still downloading when the playlist is polled again must not be
@@ -22,9 +23,9 @@ func TestASegmentInFlightIsNotQueuedAgain(t *testing.T) {
 	stored := w.broker.Pop() // 100: stored
 	slow := w.broker.Pop()   // 101: still downloading
 	last := w.broker.Pop()   // 102: stored
-	rep := w.ci.Period("0").AS(v.asID).Rep(v.RepID, 0)
+	ref := index.RepRef{PeriodID: "0", ASID: v.asID, RepID: v.RepID}
 	for _, a := range []uint64{stored.SegNo, last.SegNo} {
-		rep.RestorePublished(index.SegmentState{SegNo: a, StartPTS: int64(a) * 540000, EndPTS: int64(a+1) * 540000, Timescale: TSTimescale})
+		indextest.Publish(t, w.ci, indextest.Segs(ref, index.SegmentState{SegNo: a, StartPTS: int64(a) * 540000, EndPTS: int64(a+1) * 540000, Timescale: TSTimescale})...)
 	}
 	stored.Finish()
 	last.Finish()

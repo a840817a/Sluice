@@ -13,6 +13,7 @@ import (
 	"github.com/a840817a/sluice/internal/hlskey"
 	"github.com/a840817a/sluice/internal/hlssrc"
 	"github.com/a840817a/sluice/internal/index"
+	"github.com/a840817a/sluice/internal/index/indextest"
 	"github.com/a840817a/sluice/internal/queue"
 )
 
@@ -20,7 +21,7 @@ func newTestWatcher() *Watcher {
 	return NewWatcher(
 		config.Config{},
 		"ch1", "https://origin.example.com/live/master.m3u8", nil, "",
-		index.NewChannelIndex(index.PublishAVBarrier),
+		index.NewChannelIndex(index.PublishImmediately),
 		queue.NewBroker(4096),
 	)
 }
@@ -419,18 +420,15 @@ func TestKeyURIForIDRejectsUnknownID(t *testing.T) {
 
 // commitToIndex mimics the processor: it commits each drained task to the index
 // as a published segment, so a later poll sees them as already held.
-func commitToIndex(w *Watcher, tasks map[uint64]*queue.SegmentTask) {
+func commitToIndex(t testing.TB, w *Watcher, tasks map[uint64]*queue.SegmentTask) {
+	t.Helper()
 	for _, task := range tasks {
-		ps := w.ci.Period(task.PeriodID)
-		as := ps.AS(task.ASID)
-		as.SetMediaType(task.MediaType)
-		rep := as.Rep(task.RepID, 0)
-		rep.RestorePublished(index.SegmentState{
+		indextest.Publish(t, w.ci, indextest.Segs(index.RepRef{PeriodID: task.PeriodID, ASID: task.ASID, RepID: task.RepID, MediaType: task.MediaType}, index.SegmentState{
 			SegNo:     task.SegNo,
 			StartPTS:  task.StartPTS,
 			EndPTS:    task.StartPTS + int64(task.Duration),
 			Timescale: task.Timescale,
-		})
+		})...)
 	}
 }
 
@@ -441,7 +439,7 @@ func TestEnqueueNewBackfillsInteriorGap(t *testing.T) {
 
 	// First poll: 100,101,102 all enqueue and commit to the index.
 	w.enqueueNew(context.Background(), v, st, mediaPlaylist(100, 3, 6.0))
-	commitToIndex(w, drain(w.broker))
+	commitToIndex(t, w, drain(w.broker))
 
 	// Segment 103 was lost (never committed): simulate by committing only 104
 	// from the next window, leaving a hole at 103.
@@ -449,7 +447,7 @@ func TestEnqueueNewBackfillsInteriorGap(t *testing.T) {
 	tasks := drain(w.broker)
 	// 103 and 104 are new (>lastSeq 102); commit only 104, dropping 103.
 	delete(tasks, 103)
-	commitToIndex(w, tasks)
+	commitToIndex(t, w, tasks)
 
 	// A later poll still advertises 102..105. 103 is now an interior hole (below
 	// the high-water mark, still in the window) and must be re-enqueued.
@@ -496,7 +494,7 @@ func TestEnqueueNewSkipsGapWithoutAnchor(t *testing.T) {
 			delete(tasks, k)
 		}
 	}
-	commitToIndex(w, tasks)
+	commitToIndex(t, w, tasks)
 
 	// Re-poll the same window; 100 has no anchor (99 absent) so it is skipped,
 	// 101's anchor 100 is also absent so it is skipped too.

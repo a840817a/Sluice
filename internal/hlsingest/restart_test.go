@@ -6,6 +6,7 @@ import (
 
 	"github.com/a840817a/sluice/internal/config"
 	"github.com/a840817a/sluice/internal/index"
+	"github.com/a840817a/sluice/internal/index/indextest"
 	"github.com/a840817a/sluice/internal/queue"
 )
 
@@ -17,8 +18,9 @@ type heldSegments map[string]map[string][]uint64
 
 // restartedWatcher builds a watcher over an index that already holds segs, the
 // way a gateway restart finds a channel that was ingesting before it went down.
-func restartedWatcher(segs heldSegments) *Watcher {
-	ci := index.NewChannelIndex(index.PublishAVBarrier)
+func restartedWatcher(t testing.TB, segs heldSegments) *Watcher {
+	t.Helper()
+	ci := index.NewChannelIndex(index.PublishImmediately)
 	for periodID, reps := range segs {
 		for repID, nums := range reps {
 			v, mediaType := testVariant(), "video"
@@ -26,14 +28,12 @@ func restartedWatcher(segs heldSegments) *Watcher {
 				v, mediaType = audioVariant(), "audio"
 			}
 			asID := v.asID
-			as := ci.Period(periodID).AS(asID)
-			as.SetMediaType(mediaType)
-			rep := as.Rep(repID, 0)
+			ref := index.RepRef{PeriodID: periodID, ASID: asID, RepID: repID, MediaType: mediaType}
 			for _, n := range nums {
 				start := int64(n-nums[0]) * 6 * TSTimescale
-				rep.RestorePublished(index.SegmentState{
+				indextest.Publish(t, ci, indextest.Segs(ref, index.SegmentState{
 					SegNo: n, StartPTS: start, EndPTS: start + 6*TSTimescale, Timescale: TSTimescale,
-				})
+				})...)
 			}
 		}
 	}
@@ -112,7 +112,7 @@ func TestRestartIngestsIntoTheLatestPeriod(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			w := restartedWatcher(tc.held)
+			w := restartedWatcher(t, tc.held)
 			v := testVariant()
 			st := w.newVariantState(v)
 
@@ -147,7 +147,7 @@ func TestRestartIngestsIntoTheLatestPeriod(t *testing.T) {
 // happened during downtime on its own first poll. They must all move into the
 // same new period, as they do for a reset seen while running.
 func TestRestartResetPutsAllRenditionsInOnePeriod(t *testing.T) {
-	w := restartedWatcher(heldSegments{
+	w := restartedWatcher(t, heldSegments{
 		"0": {"v0": {100, 101, 102}, "a0": {100, 101, 102}},
 		"1": {"v0": {50, 51, 52}, "a0": {50, 51, 52}},
 	})
@@ -167,7 +167,7 @@ func TestRestartResetPutsAllRenditionsInOnePeriod(t *testing.T) {
 // An empty playlist says nothing about the origin's numbering, so it must not
 // use up the first-poll check: the reset is still detected on the next poll.
 func TestRestartResetDetectedAfterAnEmptyFirstPlaylist(t *testing.T) {
-	w := restartedWatcher(heldSegments{
+	w := restartedWatcher(t, heldSegments{
 		"0": {"v0": {100, 101, 102}},
 		"1": {"v0": {50, 51, 52}},
 	})
