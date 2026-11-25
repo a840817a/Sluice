@@ -255,17 +255,7 @@ func removeFiles(paths []string) {
 func (in *Intake) persistSegmentMeta(task *queue.SegmentTask, seg index.SegmentState) {
 	path := in.location(task).SidecarPath()
 
-	m := store.SegmentMeta{
-		SegNo:         seg.SegNo,
-		StartPTS:      seg.StartPTS,
-		EndPTS:        seg.EndPTS,
-		Timescale:     seg.Timescale,
-		Discontinuity: seg.Discontinuity,
-		KeyURI:        seg.KeyURI,
-		IV:            seg.IV,
-	}
-
-	if err := store.AppendSegmentMeta(path, m); err != nil {
+	if err := store.AppendSegmentMeta(path, index.RecordOf(seg)); err != nil {
 		// Not fatal: the segment is already on disk and serving. Only restart
 		// recovery degrades.
 		slog.Warn("segment metadata append failed",
