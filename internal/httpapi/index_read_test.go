@@ -11,6 +11,7 @@ import (
 	ch "github.com/a840817a/sluice/internal/channel"
 	"github.com/a840817a/sluice/internal/config"
 	"github.com/a840817a/sluice/internal/index"
+	"github.com/a840817a/sluice/internal/index/indextest"
 )
 
 func TestMediaHandlersHonorIndexPublicationRules(t *testing.T) {
@@ -39,8 +40,13 @@ func TestMediaHandlersHonorIndexPublicationRules(t *testing.T) {
 	if code, _ := get(t, h, "/v1/channels/c/segments/0/v/1.ts"); code != http.StatusNotFound {
 		t.Fatalf("committed media status=%d", code)
 	}
+	// The audio segment that lets the barrier through arrives with the video
+	// one, in the same publication.
+	indextest.Publish(t, ci,
+		indextest.Seg{Ref: index.RepRef{PeriodID: "0", ASID: "0", RepID: "v", MediaType: index.MediaVideo}, State: index.SegmentState{SegNo: 2, Path: write("2.ts", "published-media"), InitPath: write("init.mp4", "published-init"), EndPTS: 10, Timescale: 1}},
+		indextest.Seg{Ref: index.RepRef{PeriodID: "0", ASID: "1", RepID: "a", MediaType: index.MediaAudio}, State: index.SegmentState{SegNo: 2, EndPTS: 10, Timescale: 1}},
+	)
 	rep := ci.FindRep("0", "0", "v")
-	rep.RestorePublished(index.SegmentState{SegNo: 2, Path: write("2.ts", "published-media"), InitPath: write("init.mp4", "published-init"), EndPTS: 10, Timescale: 1})
 	if code, body := get(t, h, "/v1/channels/c/init/0/v.mp4"); code != http.StatusOK || string(body) != "published-init" {
 		t.Fatalf("published init: %d %q", code, body)
 	}
