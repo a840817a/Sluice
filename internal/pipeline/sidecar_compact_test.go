@@ -31,11 +31,11 @@ func TestSidecarCompactionKeepsSegmentsStillOnDisk(t *testing.T) {
 			p.sidecarAppends[task.RepKey()] = sidecarCompactEvery - 1
 			task.SegNo = 1
 			p.persistSegmentMeta(task, index.SegmentState{SegNo: 1, EndPTS: 1, Timescale: 1})
-			records, err := store.ReadSegmentMeta(store.RepLocation{DataDir: dir, ChannelID: "ch", PeriodID: "0", MediaType: tc.mediaType, ASID: "0", RepID: "r0"}.SidecarPath())
+			records, err := store.RepLocation{DataDir: dir, ChannelID: "ch", PeriodID: "0", MediaType: tc.mediaType, ASID: "0", RepID: "r0"}.Records()
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(records) != 1 || records[0].SegNo != 0 {
+			if _, ok := records[0]; len(records) != 1 || !ok {
 				t.Errorf("sidecar after compaction holds %d records (%+v), want only segment 0's", len(records), records)
 			}
 		})
