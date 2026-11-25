@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/a840817a/sluice/internal/cenc"
@@ -416,25 +416,38 @@ func TestInspectMissingInitRotationKID(t *testing.T) {
 }
 
 // Pass 1 of the muxer reads only boxes, so the source parses ciphertext
-// without a key: only a pass that needs the samples decrypts.
-func TestDecryptSourceDecryptsOnlyWhenPayloadIsNeeded(t *testing.T) {
-	src := filepath.Join(fixtures, "cenc", videoRep.dir)
-	init, _ := os.ReadFile(filepath.Join(src, "init.mp4"))
-	var segs []FMP4Seg
-	for n := 1; n <= 4; n++ {
-		segs = append(segs, FMP4Seg{Path: filepath.Join(src, fmt.Sprintf("seg-%d.m4s", n)), Init: init})
+// without a key: only a pass that needs the samples decrypts. Inspect looks
+// up keys to judge the inits; building and planning the tracks does not.
+func TestExportDecryptsOnlyWhenPayloadIsNeeded(t *testing.T) {
+	dir := t.TempDir()
+	seed(t, dir, "c", "p", "cenc", videoRep)
+	ks := fixtureKeys(t)
+	var lookups atomic.Int32
+	v := decryptView(vodView(t, dir, "c"), ks)
+	v.Keys = func(kid cenc.KID) ([16]byte, bool) {
+		lookups.Add(1)
+		return ks.Lookup(kid)
 	}
-	s := &decryptSource{init: init, segs: segs, roles: []string{"vide"}} // no keys at all
-	trs, err := s.Open(os.ReadFile)
-	tr := trs[0]
+	p := Inspect(v, sel("v"))
+	if !p.Eligible {
+		t.Fatalf("reasons = %+v", p.Reasons)
+	}
+	lookups.Store(0)
+	trs, err := p.Tracks()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mp4mux.Plan(context.Background(), []mp4mux.Track{tr}); err != nil {
+	if _, err := mp4mux.Plan(context.Background(), trs); err != nil {
 		t.Fatalf("planning must not need a key: %v", err)
 	}
-	if _, err := tr.Read(context.Background(), 0, true); !errors.Is(err, cenc.ErrMissingKey) {
-		t.Fatalf("a payload read without a key = %v, want ErrMissingKey", err)
+	if n := lookups.Load(); n != 0 {
+		t.Fatalf("building and planning the tracks looked up %d keys, want none", n)
+	}
+	if _, err := trs[0].Read(context.Background(), 0, true); err != nil {
+		t.Fatal(err)
+	}
+	if lookups.Load() == 0 {
+		t.Fatal("a payload read did not look up a key")
 	}
 }
 

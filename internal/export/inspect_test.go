@@ -346,3 +346,21 @@ func TestInspectUnrecordedWebVTTIsAHole(t *testing.T) {
 		t.Errorf("segments = %d, want the 2 the index knows", len(rp.segs))
 	}
 }
+
+// An init is encrypted because of what its boxes say, not because its bytes
+// contain a protected-entry name: a clear init whose handler name happens to
+// spell "encv" is clear.
+func TestInspectClearInitWithEncvInItsBytesIsClear(t *testing.T) {
+	dir := t.TempDir()
+	seed(t, dir, "c", "p", "clear", videoRep, audioRep)
+	patchFile(t, loc(dir, "c", "p", videoRep).InitPath(), "Bento4", "encv44")
+	p := Inspect(vodView(t, dir, "c"), sel("v", "a"))
+	if !p.Eligible {
+		t.Fatalf("reasons = %+v", p.Reasons)
+	}
+	for _, o := range p.Options {
+		if o.Encrypted {
+			t.Fatalf("option %+v is reported encrypted", o)
+		}
+	}
+}
