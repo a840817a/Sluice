@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/a840817a/sluice/internal/index"
+	"github.com/a840817a/sluice/internal/index/indextest"
 )
 
 // An AdaptationSet the gateway does not publish takes its ContentProtection
@@ -38,10 +39,9 @@ func TestDroppedAdaptationSetDoesNotLendItsContentProtection(t *testing.T) {
 </MPD>`
 
 	ci := index.NewChannelIndex(index.PublishAVBarrier)
-	rep := ci.Period("p0").AS("1").Rep("a0", 32)
-	rep.RestorePublished(index.SegmentState{
+	indextest.Publish(t, ci, indextest.Segs(index.RepRef{PeriodID: "p0", ASID: "1", RepID: "a0", MediaType: index.MediaAudio}, index.SegmentState{
 		SegNo: 1, StartPTS: 0, EndPTS: 360000, Timescale: 90000, Path: "/data/ch/a0/1.m4s",
-	})
+	})...)
 
 	xml := generateOrFail(t, raw, ci.Snapshot())
 

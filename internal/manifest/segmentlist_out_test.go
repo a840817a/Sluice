@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/a840817a/sluice/internal/index"
+	"github.com/a840817a/sluice/internal/index/indextest"
 	imdp "github.com/a840817a/sluice/internal/mpd"
 )
 
@@ -41,15 +42,15 @@ const segmentListOrigin = `<?xml version="1.0" encoding="utf-8"?>
 func publishedIndex(t *testing.T, timescale uint32, durTicks int64, segNos ...uint64) index.Snapshot {
 	t.Helper()
 	ci := index.NewChannelIndex(index.PublishAVBarrier)
-	rep := ci.Period("p0").AS("0").Rep("v0", 32)
+	ref := index.RepRef{PeriodID: "p0", ASID: "0", RepID: "v0", MediaType: index.MediaVideo}
 
 	published := map[uint64]struct{}{}
 	for _, n := range segNos {
 		start := int64(n-1) * durTicks
-		rep.RestorePublished(index.SegmentState{
+		indextest.Publish(t, ci, indextest.Segs(ref, index.SegmentState{
 			SegNo: n, StartPTS: start, EndPTS: start + durTicks,
 			Timescale: timescale, Path: "/data/ch/v0/" + string(rune('0'+n)) + ".m4s",
-		})
+		})...)
 		published[n] = struct{}{}
 	}
 	return ci.Snapshot()
