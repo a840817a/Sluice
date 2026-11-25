@@ -15,6 +15,7 @@ import (
 	"github.com/a840817a/sluice/internal/hlsdesc"
 	"github.com/a840817a/sluice/internal/hlsingest"
 	"github.com/a840817a/sluice/internal/index"
+	"github.com/a840817a/sluice/internal/index/indextest"
 	imdp "github.com/a840817a/sluice/internal/mpd"
 )
 
@@ -29,16 +30,15 @@ func testGenerator() *Generator {
 
 // hlsIndex holds n published fMP4 segments of one video representation of an
 // HLS source, in the AdaptationSet the HLS ingest writes video to.
-func hlsIndex(repID string, n int) *index.ChannelIndex {
+func hlsIndex(t testing.TB, repID string, n int) *index.ChannelIndex {
+	t.Helper()
 	ci := index.NewChannelIndex(index.PublishAVBarrier)
-	as := ci.Period("0").AS(hlsingest.VideoASID)
-	as.SetMediaType(index.MediaVideo)
-	rep := as.Rep(repID, 0)
+	ref := index.RepRef{PeriodID: "0", ASID: hlsingest.VideoASID, RepID: repID, MediaType: index.MediaVideo}
 	for i := 0; i < n; i++ {
-		rep.RestorePublished(index.SegmentState{
+		indextest.Publish(t, ci, indextest.Segs(ref, index.SegmentState{
 			SegNo: uint64(i), StartPTS: int64(i) * 4000, EndPTS: int64(i+1) * 4000, Timescale: 1000,
 			Path: "/d/" + repID + ".m4s", InitPath: "/d/" + repID + "/init.mp4",
-		})
+		})...)
 	}
 	return ci
 }
@@ -94,7 +94,7 @@ func TestDASHRefusesWhatTheChannelCannotServe(t *testing.T) {
 		ch   Channel
 		want error
 	}{
-		{"MPEG-TS HLS source", Channel{ID: "c1", Index: hlsIndex("v0", 3), IsHLSSource: true, Tracks: Tracks{ServesHLS: true}}, ErrNotServed},
+		{"MPEG-TS HLS source", Channel{ID: "c1", Index: hlsIndex(t, "v0", 3), IsHLSSource: true, Tracks: Tracks{ServesHLS: true}}, ErrNotServed},
 		{"DASH source before its first MPD", Channel{ID: "c1", Index: index.NewChannelIndex(index.PublishAVBarrier), Tracks: Tracks{ServesHLS: true, ServesDASH: true}}, ErrNotReady},
 		{"fMP4 HLS source with nothing published", fmp4HLSChannel(index.NewChannelIndex(index.PublishAVBarrier)), ErrNotReady},
 	} {
@@ -114,7 +114,7 @@ func TestDASHRefusesWhatTheChannelCannotServe(t *testing.T) {
 // variants and published segments, live until the channel is VOD.
 func TestDASHSynthesizesAnHLSSourcesMPD(t *testing.T) {
 	g := testGenerator()
-	ch := fmp4HLSChannel(hlsIndex("v0", 5))
+	ch := fmp4HLSChannel(hlsIndex(t, "v0", 5))
 
 	live, err := g.DASHNow(ch)
 	if err != nil {
@@ -145,7 +145,7 @@ func TestDASHSynthesizesAnHLSSourcesMPD(t *testing.T) {
 // configured window.
 func TestDASHWindowFollowsKeepAll(t *testing.T) {
 	g := testGenerator()
-	ch := fmp4HLSChannel(hlsIndex("v0", 5))
+	ch := fmp4HLSChannel(hlsIndex(t, "v0", 5))
 
 	windowed, err := g.DASHNow(ch)
 	if err != nil {

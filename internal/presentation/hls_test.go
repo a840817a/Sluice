@@ -10,6 +10,7 @@ import (
 	"github.com/a840817a/sluice/internal/hlsdesc"
 	"github.com/a840817a/sluice/internal/hlsout"
 	"github.com/a840817a/sluice/internal/index"
+	"github.com/a840817a/sluice/internal/index/indextest"
 	imdp "github.com/a840817a/sluice/internal/mpd"
 )
 
@@ -55,9 +56,12 @@ func TestUnpublishedSegmentAtAPeriodEdgeKeepsBothPeriods(t *testing.T) {
 func TestHLSMediaFollowsTheDocumentOrderAndInitURLs(t *testing.T) {
 	ci := index.NewChannelIndex(index.PublishAVBarrier)
 	for _, id := range []string{"2", "10"} {
+		ref := index.RepRef{PeriodID: id, ASID: "0", RepID: "v", MediaType: index.MediaVideo}
+		indextest.Publish(t, ci, indextest.Segs(ref, index.SegmentState{SegNo: 1, InitPath: "published", EndPTS: 1, Timescale: 1, Path: "/x.m4s"})...)
+		// An audio AdaptationSet with no segment holds the barrier, so the
+		// next video segment stays committed: the pending init.
 		ci.Period(id).AS("1").SetMediaType(index.MediaAudio)
-		ci.Commit(index.RepRef{PeriodID: id, ASID: "0", RepID: "v", MediaType: index.MediaVideo}, 0, index.SegmentState{SegNo: 2, InitPath: "pending"})
-		ci.FindRep(id, "0", "v").RestorePublished(index.SegmentState{SegNo: 1, InitPath: "published", EndPTS: 1, Timescale: 1, Path: "/x.m4s"})
+		ci.Commit(ref, 0, index.SegmentState{SegNo: 2, InitPath: "pending"})
 	}
 	ch := Channel{
 		ID: "c", Index: ci, VOD: true,
@@ -95,7 +99,7 @@ func TestMasterRefusesWhatTheChannelCannotServe(t *testing.T) {
 	if _, err := g.Master(undiscovered); !errors.Is(err, ErrNotReady) {
 		t.Errorf("no tracks yet: Master error = %v, want ErrNotReady", err)
 	}
-	out, err := g.Master(fmp4HLSChannel(hlsIndex("v0", 1)))
+	out, err := g.Master(fmp4HLSChannel(hlsIndex(t, "v0", 1)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +113,7 @@ func TestMediaRefusesWhatTheChannelCannotServe(t *testing.T) {
 	if _, err := g.Media(Channel{ID: "c1", Tracks: Tracks{ServesDASH: true}}, "v0"); !errors.Is(err, ErrNotServed) {
 		t.Errorf("encrypted DASH source: Media error = %v, want ErrNotServed", err)
 	}
-	if _, err := g.Media(fmp4HLSChannel(hlsIndex("v0", 1)), "nope"); !errors.Is(err, ErrNotServed) {
+	if _, err := g.Media(fmp4HLSChannel(hlsIndex(t, "v0", 1)), "nope"); !errors.Is(err, ErrNotServed) {
 		t.Errorf("unknown representation: Media error = %v, want ErrNotServed", err)
 	}
 }
@@ -122,7 +126,7 @@ func segmentCount(playlist []byte) int {
 // channel that keeps everything, or has become VOD, lists every segment.
 func TestMediaWindow(t *testing.T) {
 	g := testGenerator()
-	ch := fmp4HLSChannel(hlsIndex("v0", 40))
+	ch := fmp4HLSChannel(hlsIndex(t, "v0", 40))
 
 	for _, tc := range []struct {
 		name         string
@@ -155,15 +159,14 @@ func TestMediaWindow(t *testing.T) {
 func TestMediaTargetDurationNeverShrinks(t *testing.T) {
 	g := testGenerator()
 	long := index.NewChannelIndex(index.PublishAVBarrier)
-	as := long.Period("0").AS("0")
-	as.SetMediaType(index.MediaVideo)
-	as.Rep("v0", 0).RestorePublished(index.SegmentState{SegNo: 0, EndPTS: 10000, Timescale: 1000, Path: "/d/0.m4s", InitPath: "/d/init.mp4"})
+	indextest.Publish(t, long, indextest.Segs(index.RepRef{PeriodID: "0", ASID: "0", RepID: "v0", MediaType: index.MediaVideo},
+		index.SegmentState{SegNo: 0, EndPTS: 10000, Timescale: 1000, Path: "/d/0.m4s", InitPath: "/d/init.mp4"})...)
 
 	first, err := g.Media(fmp4HLSChannel(long), "v0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	later, err := g.Media(fmp4HLSChannel(hlsIndex("v0", 3)), "v0")
+	later, err := g.Media(fmp4HLSChannel(hlsIndex(t, "v0", 3)), "v0")
 	if err != nil {
 		t.Fatal(err)
 	}
