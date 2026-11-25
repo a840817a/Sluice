@@ -464,14 +464,7 @@ func segmentDuration(s index.SegmentState) float64 {
 // segmentExt returns the stored extension so the outbound URI matches the file
 // actually on disk.
 func segmentExt(s index.SegmentState) string {
-	switch {
-	case strings.HasSuffix(s.Path, store.ExtTS):
-		return store.ExtTS
-	case strings.HasSuffix(s.Path, store.ExtVTT):
-		return store.ExtVTT
-	default:
-		return store.ExtFMP4
-	}
+	return store.FormatOfPath(s.Path).Ext()
 }
 
 // ceilMaxDuration returns the smallest integer >= the longest segment duration,

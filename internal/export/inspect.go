@@ -267,14 +267,13 @@ func newInspection(v View) *inspection {
 func formatOf(rd *repData) string {
 	for _, rp := range rd.periods {
 		for _, s := range rp.segs {
-			switch filepath.Ext(s.path) {
-			case store.ExtFMP4:
-				return "fmp4"
-			case store.ExtTS:
+			switch store.FormatOfPath(s.path) {
+			case store.FormatTS:
 				return "ts"
-			case store.ExtVTT:
+			case store.FormatWebVTT:
 				return "text"
 			}
+			return "fmp4"
 		}
 	}
 	for _, rp := range rd.periods {
