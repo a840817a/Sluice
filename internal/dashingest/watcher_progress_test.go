@@ -50,7 +50,7 @@ func TestProcessMPDPublishesStaticTotal(t *testing.T) {
 	}
 
 	w, prog := newProgressWatcher(t)
-	w.processMPD(context.Background(), p)
+	w.processMPD(context.Background(), p, nil)
 
 	snap := prog.Snapshot()
 	if !snap.TotalKnown {
@@ -97,7 +97,7 @@ func TestProcessMPDPublishesNoTotalForDynamic(t *testing.T) {
 	}
 
 	w, prog := newProgressWatcher(t)
-	w.processMPD(context.Background(), p)
+	w.processMPD(context.Background(), p, nil)
 
 	snap := prog.Snapshot()
 	if snap.TotalKnown || snap.ExpectedSegments != 0 {
@@ -140,7 +140,7 @@ func TestProcessMPDFlagsTruncatedTotal(t *testing.T) {
 	}
 
 	w, prog := newProgressWatcher(t)
-	w.processMPD(context.Background(), p)
+	w.processMPD(context.Background(), p, nil)
 
 	snap := prog.Snapshot()
 	if !snap.TotalCapped {

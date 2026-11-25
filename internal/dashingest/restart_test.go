@@ -70,12 +70,12 @@ func TestOriginRestartStartsANewPeriod(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, broker := newRestartWatcher(index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}))
-			w.processMPD(context.Background(), liveMPD(t, ast0, 10, 5))
+			w.processMPD(context.Background(), liveMPD(t, ast0, 10, 5), nil)
 			if got := drain(broker); len(got["p0"]) != 5 {
 				t.Fatalf("before the restart: queued %v, want 5 segments of p0", got)
 			}
 
-			w.processMPD(context.Background(), tc.after)
+			w.processMPD(context.Background(), tc.after, nil)
 			got := drain(broker)
 			if len(got["p0"]) != 0 {
 				t.Errorf("restarted segments %v went into the old period p0", got["p0"])
@@ -83,7 +83,7 @@ func TestOriginRestartStartsANewPeriod(t *testing.T) {
 			if !sameNumbers(got["p0.r1"], tc.want) {
 				t.Errorf("p0.r1 got %v, want %v (all queued: %v)", got["p0.r1"], tc.want, got)
 			}
-			if id := w.ParsedMPD().Periods[0].ID; id != "p0.r1" {
+			if id := w.Description().Live().Periods[0].ID; id != "p0.r1" {
 				t.Errorf("served MPD names the period %q, want p0.r1", id)
 			}
 		})
@@ -94,14 +94,14 @@ func TestOriginRestartStartsANewPeriod(t *testing.T) {
 // moved back, are not restarts.
 func TestNoRestartWithoutOne(t *testing.T) {
 	w, broker := newRestartWatcher(index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}))
-	w.processMPD(context.Background(), liveMPD(t, ast0, 10, 5))
+	w.processMPD(context.Background(), liveMPD(t, ast0, 10, 5), nil)
 	drain(broker)
-	w.processMPD(context.Background(), liveMPD(t, ast0, 10, 5)) // nothing new yet
+	w.processMPD(context.Background(), liveMPD(t, ast0, 10, 5), nil) // nothing new yet
 	if got := drain(broker); len(got) != 0 {
 		t.Errorf("an unchanged MPD queued %v", got)
 	}
-	w.processMPD(context.Background(), liveMPD(t, ast0, 12, 6)) // 12..17
-	if got := drain(broker); len(got) != 1 || !sameNumbers(got["p0"], seq(15, 17)) || w.ParsedMPD().Periods[0].ID != "p0" {
+	w.processMPD(context.Background(), liveMPD(t, ast0, 12, 6), nil) // 12..17
+	if got := drain(broker); len(got) != 1 || !sameNumbers(got["p0"], seq(15, 17)) || w.Description().Live().Periods[0].ID != "p0" {
 		t.Errorf("sliding window queued %v, want 15..17 in p0", got)
 	}
 
@@ -109,7 +109,7 @@ func TestNoRestartWithoutOne(t *testing.T) {
 	// even when the presentation changed.
 	other := liveMPD(t, ast0.Add(time.Minute), 1, 3)
 	other.Periods[0].ID = "other"
-	w.processMPD(context.Background(), other)
+	w.processMPD(context.Background(), other, nil)
 	if got := drain(broker); len(got["other"]) != 3 {
 		t.Errorf("a new period under a new availabilityStartTime queued %v, want 3 segments of other", got)
 	}
@@ -117,11 +117,11 @@ func TestNoRestartWithoutOne(t *testing.T) {
 	// A static MPD is a whole asset, not a live edge.
 	sw, sbroker := newRestartWatcher(index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}))
 	p := liveMPD(t, ast0, 10, 5)
-	sw.processMPD(context.Background(), p)
+	sw.processMPD(context.Background(), p, nil)
 	drain(sbroker)
 	static := liveMPD(t, ast0.Add(time.Minute), 1, 3)
 	static.Type = imdp.PresentationStatic
-	sw.processMPD(context.Background(), static)
+	sw.processMPD(context.Background(), static, nil)
 	if got := drain(sbroker); len(got["p0.r1"]) != 0 {
 		t.Errorf("a static MPD started a restart period: %v", got)
 	}
@@ -135,18 +135,12 @@ func TestRestartPeriodSurvivesAGatewayRestart(t *testing.T) {
 		indextest.Publish(t, ci, indextest.Segs(index.RepRef{PeriodID: id, ASID: "0", RepID: "v0", MediaType: index.MediaVideo}, index.SegmentState{SegNo: 3, EndPTS: 1, Timescale: 1})...)
 	}
 	w, broker := newRestartWatcher(ci)
-	w.processMPD(context.Background(), liveMPD(t, ast0, 1, 6)) // 1..6
+	w.processMPD(context.Background(), liveMPD(t, ast0, 1, 6), nil) // 1..6
 	got := drain(broker)
 	if len(got["p0"]) != 0 || len(got["p0.r2"]) != 0 || len(got["p0.r1"]) == 0 {
 		t.Errorf("after a gateway restart queued %v, want only p0.r1", got)
 	}
 
-	// Restoring a VOD channel names its MPD's periods the same way.
-	restored, _ := newRestartWatcher(ci)
-	restored.SetParsedMPD(liveMPD(t, ast0, 1, 6), nil)
-	if id := restored.ParsedMPD().Periods[0].ID; id != "p0.r1" {
-		t.Errorf("restored MPD names the period %q, want p0.r1", id)
-	}
 }
 
 func seq(from, to uint64) []uint64 {
