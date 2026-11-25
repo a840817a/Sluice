@@ -25,7 +25,7 @@ func TestGenerateEmptyBaseIsRootRelative(t *testing.T) {
 	}
 
 	ci := index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})
-	out, err := Generate(p, ci.Snapshot(), GeneratorConfig{ChannelID: "ch1"})
+	out, err := Generate(p, ci.Snapshot(), GeneratorConfig{Mode: OutputMode(p.Type, false, false), ChannelID: "ch1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestTimelineSurvivesRelativeBase(t *testing.T) {
 	snap := ci.Snapshot()
 
 	for _, base := range []string{"", "https://gw.example.com"} {
-		out, err := Generate(p, snap, GeneratorConfig{GatewayBaseURL: base, ChannelID: "ch1"})
+		out, err := Generate(p, snap, GeneratorConfig{Mode: OutputMode(p.Type, false, false), GatewayBaseURL: base, ChannelID: "ch1"})
 		if err != nil {
 			t.Fatalf("base %q: %v", base, err)
 		}

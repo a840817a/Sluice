@@ -20,6 +20,7 @@ func TestGenerateStaticMPD(t *testing.T) {
 
 	ci := index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})
 	cfg := GeneratorConfig{
+		Mode:           OutputMode(p.Type, false, false),
 		GatewayBaseURL: "https://gw.example.com",
 		ChannelID:      "ch1",
 		LicenseURL:     "https://gw.example.com/v1/channels/ch1/license",
@@ -86,6 +87,7 @@ func TestGenerateStaticMPD_DisablesSelectedDRM(t *testing.T) {
 
 	ci := index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})
 	cfg := GeneratorConfig{
+		Mode:            OutputMode(p.Type, false, false),
 		GatewayBaseURL:  "https://gw.example.com",
 		ChannelID:       "ch1",
 		LicenseURL:      "https://gw.example.com/v1/channels/ch1/license/playready",

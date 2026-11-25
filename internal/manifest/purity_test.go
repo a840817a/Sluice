@@ -46,6 +46,7 @@ func TestSnapshotAndGenerateLeaveIndexUntouched(t *testing.T) {
 
 	snap := ci.Snapshot()
 	if _, err := Generate(p, snap, GeneratorConfig{
+		Mode:           OutputMode(p.Type, false, false),
 		GatewayBaseURL: "https://gw.example.com",
 		ChannelID:      "ch1",
 	}); err != nil {
@@ -68,6 +69,7 @@ func TestSnapshotAndGenerateLeaveIndexUntouched(t *testing.T) {
 func TestGenerateIsReproducibleWithPinnedClock(t *testing.T) {
 	p := testMPD(t)
 	cfg := GeneratorConfig{
+		Mode:           OutputMode(p.Type, false, false),
 		GatewayBaseURL: "https://gw.example.com",
 		ChannelID:      "ch1",
 		Now:            time.Date(2026, 7, 26, 12, 0, 0, 0, time.UTC),
@@ -95,6 +97,7 @@ func TestGenerateZeroNowUsesWallClock(t *testing.T) {
 
 	before := time.Now().UTC().Add(-time.Second)
 	out, err := Generate(p, index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}).Snapshot(), GeneratorConfig{
+		Mode:           OutputMode(p.Type, false, false),
 		GatewayBaseURL: "https://gw.example.com",
 		ChannelID:      "ch1",
 	})

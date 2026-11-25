@@ -82,8 +82,11 @@ func (g *Generator) DASH(ch Channel, snap index.Snapshot) ([]byte, error) {
 	}
 
 	p := ch.ParsedMPD
+	origType := imdp.PresentationDynamic // an HLS source has no origin MPD to ask
 	if ch.IsHLSSource {
 		p = g.synthesizeHLSMPD(ch, snap, w.Depth)
+	} else if p != nil {
+		origType = p.Type
 	}
 	if p == nil {
 		return nil, notReady("manifest not yet available")
@@ -98,9 +101,8 @@ func (g *Generator) DASH(ch Channel, snap index.Snapshot) ([]byte, error) {
 		DisableWidevine:             !ch.Widevine,
 		Window:                      w,
 		FallbackMinimumUpdatePeriod: g.pollInterval,
-		VODMode:                     ch.VOD,
+		Mode:                        manifest.OutputMode(origType, ch.VOD, ch.StaticIngesting),
 		FinalDuration:               ch.FinalDuration,
-		StaticIngesting:             ch.StaticIngesting,
 		StaticIngestStart:           ch.StaticIngestStart,
 		URLVersion:                  ch.URLVersion,
 	}

@@ -166,6 +166,7 @@ func TestSynthesizedMPDGeneratesPlayableManifest(t *testing.T) {
 	p := SynthesizeHLSMPD(testVariants(), ci.Snapshot(), synthOpts())
 
 	out, err := Generate(p, ci.Snapshot(), GeneratorConfig{
+		Mode:                        OutputMode(p.Type, false, false),
 		GatewayBaseURL:              "https://gw.example.com",
 		ChannelID:                   "ch1",
 		Window:                      index.Window{Depth: time.Hour},
