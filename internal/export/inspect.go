@@ -329,6 +329,10 @@ func buildRepPeriod(tp index.TimelinePeriod, committed []index.SegmentState) *re
 		rp.last = max(rp.last, nos[len(nos)-1])
 	}
 
+	var onDisk map[uint64]store.StoredFile
+	if dir != "" {
+		onDisk, _ = store.RepFiles(dir)
+	}
 	var missing []uint64
 	probe := func(from, to uint64) { // from..to inclusive
 		if from > to {
@@ -336,11 +340,11 @@ func buildRepPeriod(tp index.TimelinePeriod, committed []index.SegmentState) *re
 		}
 		for n, count := from, 0; ; n++ {
 			if count < maxGapProbe && dir != "" {
-				// An MPEG-TS file the index never saw has no sidecar record: its
-				// key, IV and place in time are unknown, and the VOD rebuild
-				// leaves it out as well.
-				if path, ok := store.SegmentFile(dir, n); ok && filepath.Ext(path) != store.ExtTS {
-					known[n] = segment{no: n, path: path, initPath: "", unpublished: true}
+				// An MPEG-TS or WebVTT file the index never saw has no sidecar
+				// record: its key, IV and place in time are unknown, and the
+				// VOD rebuild leaves it out as well.
+				if f, ok := onDisk[n]; ok && f.Ext == store.ExtFMP4 {
+					known[n] = segment{no: n, path: f.Path, initPath: "", unpublished: true}
 				} else {
 					missing = append(missing, n)
 				}
