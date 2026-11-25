@@ -739,9 +739,9 @@ func TestTSSourceDecryptsToTheClearBytes(t *testing.T) {
 		}
 		segs[i] = TSSeg{Path: p, KeyURI: aesURI, IV: aesIV()}
 	}
-	m := &tsMux{s: &tsSource{segs: segs, key: func(string) ([]byte, error) { return aesKey, nil }}, read: os.ReadFile}
+	key := func(string) ([]byte, error) { return aesKey, nil }
 	for i := range segs {
-		got, err := m.segmentBytes(i)
+		got, err := readTSSegment(os.ReadFile, key, segs[i])
 		if err != nil {
 			t.Fatal(err)
 		}

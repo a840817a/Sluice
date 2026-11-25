@@ -113,22 +113,37 @@ func (m *tsMux) wants(role string) bool {
 // segmentBytes reads and, when needed, decrypts segment seg. The buffer is
 // the caller's.
 func (m *tsMux) segmentBytes(seg int) ([]byte, error) {
-	g := m.s.segs[seg]
-	data, err := m.read(g.Path)
+	return readTSSegment(m.read, m.s.key, m.s.segs[seg])
+}
+
+// usableKey returns the AES-128 key at uri when key (the gateway's own
+// store; nil: none) holds one of the right length.
+func usableKey(key func(string) ([]byte, error), uri string) ([]byte, bool) {
+	if key == nil {
+		return nil, false
+	}
+	k, err := key(uri)
+	if err != nil || len(k) != hlskey.KeyLength {
+		return nil, false
+	}
+	return k, true
+}
+
+// readTSSegment reads segment g and, when it is AES-128 ciphertext,
+// decrypts it in memory with a key from key. The buffer is the caller's.
+func readTSSegment(read, key func(string) ([]byte, error), g TSSeg) ([]byte, error) {
+	data, err := read(g.Path)
 	if err != nil {
 		return nil, err
 	}
 	if g.KeyURI == "" {
 		return data, nil
 	}
-	if m.s.key == nil {
+	k, ok := usableKey(key, g.KeyURI)
+	if !ok {
 		return nil, missingKey(g.KeyURI)
 	}
-	key, err := m.s.key(g.KeyURI)
-	if err != nil {
-		return nil, missingKey(g.KeyURI)
-	}
-	plain, err := hlskey.Decrypt(data, key, g.IV)
+	plain, err := hlskey.Decrypt(data, k, g.IV)
 	if err != nil {
 		return nil, fmt.Errorf("decrypt %s: %w", filepath.Base(g.Path), err)
 	}
@@ -199,16 +214,13 @@ func (m *tsMux) init() error {
 		if err != nil {
 			return err
 		}
-		if res.SampleAES {
-			return &FailError{Failure{Code: CodeTSSampleAES, Detail: "the segments are SAMPLE-AES encrypted"}}
+		trs, err := tsTracks(res, m.s.roles)
+		if err != nil {
+			return err
 		}
-		for i, role := range m.s.roles {
+		for i, tr := range trs {
 			if found[i] {
 				continue
-			}
-			tr, err := pick(res, role)
-			if err != nil {
-				return err
 			}
 			if tr != nil && tr.Spec != nil {
 				m.specs[i], found[i] = *tr.Spec, true
@@ -226,21 +238,27 @@ func (m *tsMux) init() error {
 	return nil
 }
 
-// pick returns the track of res with the given role, or an error when the
-// stream is unsupported.
-func pick(res *tsdemux.Result, role string) (*tsdemux.Track, error) {
-	var tr *tsdemux.Track
-	var uerr error
-	if role == "vide" {
-		tr, uerr = res.Video, res.VideoErr
-	} else {
-		tr, uerr = res.Audio, res.AudioErr
+// tsTracks is the track of res for each of roles ("vide" or "soun"), nil
+// where this segment carries no samples of that stream. It is the one place
+// that reads a tsdemux.Result: SAMPLE-AES streams fail with CodeTSSampleAES,
+// an unsupported stream of one of roles with CodeUnsupportedCodec.
+func tsTracks(res *tsdemux.Result, roles []string) ([]*tsdemux.Track, error) {
+	if res.SampleAES {
+		return nil, &FailError{Failure{Code: CodeTSSampleAES, Detail: "its streams are SAMPLE-AES encrypted, which this gateway does not decrypt"}}
 	}
-	var ue *tsdemux.UnsupportedError
-	if errors.As(uerr, &ue) {
-		return nil, &FailError{Failure{Code: CodeUnsupportedCodec, Detail: ue.Error()}}
+	out := make([]*tsdemux.Track, len(roles))
+	for i, role := range roles {
+		tr, uerr := res.Audio, res.AudioErr
+		if role == "vide" {
+			tr, uerr = res.Video, res.VideoErr
+		}
+		var ue *tsdemux.UnsupportedError
+		if errors.As(uerr, &ue) {
+			return nil, &FailError{Failure{Code: CodeUnsupportedCodec, Detail: ue.Error()}}
+		}
+		out[i] = tr
 	}
-	return tr, nil
+	return out, nil
 }
 
 func (m *tsMux) Specs() []mp4mux.TrackSpec { return m.specs }
@@ -255,15 +273,13 @@ func (m *tsMux) Load(ctx context.Context, seg int, payload bool) ([]mp4mux.Fragm
 	if err != nil {
 		return nil, err
 	}
-	if res.SampleAES {
-		return nil, &FailError{Failure{Code: CodeTSSampleAES, Detail: "the segments are SAMPLE-AES encrypted"}}
+	trs, err := tsTracks(res, m.s.roles)
+	if err != nil {
+		return nil, err
 	}
 	out := make([]mp4mux.Fragment, len(m.s.roles))
 	for i, role := range m.s.roles {
-		tr, err := pick(res, role)
-		if err != nil {
-			return nil, err
-		}
+		tr := trs[i]
 		if tr == nil {
 			continue // this segment carries none of that stream
 		}

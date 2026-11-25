@@ -42,11 +42,7 @@ func (in *inspection) haveKey(uri string) bool {
 	if ok, seen := in.keyOK[uri]; seen {
 		return ok
 	}
-	ok := false
-	if in.v.HLSKey != nil {
-		k, err := in.v.HLSKey(uri)
-		ok = err == nil && len(k) == hlskey.KeyLength
-	}
+	_, ok := usableKey(in.v.HLSKey, uri)
 	in.keyOK[uri] = ok
 	return ok
 }
