@@ -343,7 +343,7 @@ func buildRepPeriod(tp index.TimelinePeriod, committed []index.SegmentState) *re
 				// An MPEG-TS or WebVTT file the index never saw has no sidecar
 				// record: its key, IV and place in time are unknown, and the
 				// VOD rebuild leaves it out as well.
-				if f, ok := onDisk[n]; ok && f.Ext == store.ExtFMP4 {
+				if f, ok := onDisk[n]; ok && f.Format.TimedByContainer() {
 					known[n] = segment{no: n, path: f.Path, initPath: "", unpublished: true}
 				} else {
 					missing = append(missing, n)

@@ -456,13 +456,13 @@ func (c *converter) convertFile(rel string) error {
 		}
 	}
 	tp, encrypted := c.reps[repID]
-	switch _, ext, isSeg := store.ParseSegmentFile(name); {
+	switch _, f, isSeg := store.ParseSegmentFile(name); {
 	case !encrypted:
 	case name == store.InitFileName:
 		if data, err = cenc.ClearInit(data); err != nil {
 			return err
 		}
-	case isSeg && ext == store.ExtFMP4:
+	case isSeg && f == store.FormatFMP4:
 		if err := cenc.DecryptSegment(data, tp, c.registry.Key); err != nil {
 			return err
 		}

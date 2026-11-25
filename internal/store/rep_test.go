@@ -133,9 +133,9 @@ func TestRepFilesListsSegmentsOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[uint64]StoredFile{
-		1: {SegNo: 1, Path: l.SegmentPath(1, ExtTS), Ext: ExtTS, Size: 1},
-		2: {SegNo: 2, Path: l.SegmentPath(2, ExtVTT), Ext: ExtVTT, Size: 2},
-		3: {SegNo: 3, Path: l.SegmentPath(3, ExtFMP4), Ext: ExtFMP4, Size: 3},
+		1: {SegNo: 1, Path: l.SegmentPath(1, ExtTS), Format: FormatTS, Size: 1},
+		2: {SegNo: 2, Path: l.SegmentPath(2, ExtVTT), Format: FormatWebVTT, Size: 2},
+		3: {SegNo: 3, Path: l.SegmentPath(3, ExtFMP4), Format: FormatFMP4, Size: 3},
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("RepFiles = %+v, want %+v", got, want)
