@@ -35,11 +35,11 @@ type SegmentMeta struct {
 	IV     []byte `json:"iv,omitempty"`
 }
 
-// AppendSegmentMeta appends one record.
+// appendSegmentMeta appends one record.
 //
 // Appending rather than rewriting keeps the per-segment cost constant and means
-// a crash can only ever damage the final line, which ReadSegmentMeta discards.
-func AppendSegmentMeta(path string, m SegmentMeta) error {
+// a crash can only ever damage the final line, which readSegmentMeta discards.
+func appendSegmentMeta(path string, m SegmentMeta) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -59,12 +59,12 @@ func AppendSegmentMeta(path string, m SegmentMeta) error {
 	return nil
 }
 
-// ReadSegmentMeta reads every intact record, in file order.
+// readSegmentMeta reads every intact record, in file order.
 //
 // A missing file is not an error: a representation that has committed nothing
 // yet simply has no sidecar. Unparseable lines are skipped rather than failing
 // the read, so one torn line from a crash cannot cost the whole DVR window.
-func ReadSegmentMeta(path string) ([]SegmentMeta, error) {
+func readSegmentMeta(path string) ([]SegmentMeta, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -98,10 +98,10 @@ func ReadSegmentMeta(path string) ([]SegmentMeta, error) {
 	return out, nil
 }
 
-// SegmentMetaByNo indexes records by segment number, keeping the last record
+// segmentMetaByNo indexes records by segment number, keeping the last record
 // written for each. A segment refetched after expiry appends a fresh record,
 // and the newest one is the truth.
-func SegmentMetaByNo(records []SegmentMeta) map[uint64]SegmentMeta {
+func segmentMetaByNo(records []SegmentMeta) map[uint64]SegmentMeta {
 	out := make(map[uint64]SegmentMeta, len(records))
 	for _, m := range records {
 		out[m.SegNo] = m
@@ -109,15 +109,15 @@ func SegmentMetaByNo(records []SegmentMeta) map[uint64]SegmentMeta {
 	return out
 }
 
-// CompactSegmentMeta rewrites the sidecar keeping one record per segment for
+// compactSegmentMeta rewrites the sidecar keeping one record per segment for
 // which keep returns true, in segment order.
 //
 // This is what bounds the file: records for segments that have been expired off
 // disk are dropped, and duplicates collapse. The rewrite goes to a temporary
 // file and is renamed into place, so a crash during compaction leaves the
 // previous sidecar intact.
-func CompactSegmentMeta(path string, keep func(segNo uint64) bool) error {
-	records, err := ReadSegmentMeta(path)
+func compactSegmentMeta(path string, keep func(segNo uint64) bool) error {
+	records, err := readSegmentMeta(path)
 	if err != nil {
 		return err
 	}
@@ -125,7 +125,7 @@ func CompactSegmentMeta(path string, keep func(segNo uint64) bool) error {
 		return nil
 	}
 
-	byNo := SegmentMetaByNo(records)
+	byNo := segmentMetaByNo(records)
 	kept := make([]SegmentMeta, 0, len(byNo))
 	for segNo, m := range byNo {
 		if keep(segNo) {

@@ -539,7 +539,7 @@ func recoverStaging(channelDir string) error {
 			continue
 		}
 		dir := filepath.Join(root, pe.Name())
-		liveParent := filepath.Join(channelDir, "periods", pe.Name())
+		liveParent := filepath.Join(store.PeriodsDirIn(channelDir), pe.Name())
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			errs = append(errs, err)

@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -69,4 +70,31 @@ func WriteDurable(dest string, data []byte, mode os.FileMode) error {
 			return nil
 		}
 	}
+}
+
+// SyncChannel persists the directory entries of every directory under a
+// channel's periods directory, deepest first, so a name made durable is never
+// below one that is not. It returns one error per directory that could not be
+// synced. A channel with no periods directory has nothing to sync.
+func SyncChannel(dataDir, channelID string) []error {
+	var dirs []string
+	err := filepath.WalkDir(PeriodsDir(dataDir, channelID), func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			dirs = append(dirs, path)
+		}
+		return nil
+	})
+	var errs []error
+	if err != nil && !os.IsNotExist(err) {
+		errs = append(errs, err)
+	}
+	for i := len(dirs) - 1; i >= 0; i-- {
+		if err := SyncDir(dirs[i]); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errs
 }

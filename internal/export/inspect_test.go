@@ -7,6 +7,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/a840817a/sluice/internal/index"
+	"github.com/a840817a/sluice/internal/index/indextest"
 	"github.com/a840817a/sluice/internal/mp4mux"
 	"github.com/a840817a/sluice/internal/store"
 )
@@ -164,7 +166,7 @@ func TestInspectReasons(t *testing.T) {
 			clear(t, dir)
 			// Only the video marks a discontinuity before segment 3.
 			l := loc(dir, "c", "p", videoRep)
-			if err := store.AppendSegmentMeta(l.SidecarPath(), store.SegmentMeta{SegNo: 3, Discontinuity: true}); err != nil {
+			if err := l.AppendRecord(store.SegmentMeta{SegNo: 3, Discontinuity: true}); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -207,7 +209,7 @@ func TestInspectDiscontinuitiesAlignedByOrdinal(t *testing.T) {
 	dir := t.TempDir()
 	seed(t, dir, "c", "p", "clear", videoRep, audioRep)
 	for _, r := range []fixRep{videoRep, audioRep} {
-		if err := store.AppendSegmentMeta(loc(dir, "c", "p", r).SidecarPath(), store.SegmentMeta{SegNo: 3, Discontinuity: true}); err != nil {
+		if err := loc(dir, "c", "p", r).AppendRecord(store.SegmentMeta{SegNo: 3, Discontinuity: true}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -308,5 +310,39 @@ func TestInspectEmptyPeriodDirectoryIsNotAPeriod(t *testing.T) {
 	p := Inspect(vodView(t, dir, "c"), sel("v", "a"))
 	if !p.Eligible {
 		t.Fatalf("reasons = %+v", p.Reasons)
+	}
+}
+
+// A WebVTT file on disk with no sidecar record has no place in time: the VOD
+// rebuild leaves it out, and the key and IV a record would carry are unknown.
+// The probe for a gap must treat it as missing, as it does an MPEG-TS file.
+func TestInspectUnrecordedWebVTTIsAHole(t *testing.T) {
+	dir := t.TempDir()
+	rep := fixRep{"s", "text", "2", "text/s"}
+	l := loc(dir, "c", "p", rep)
+	for n := uint64(1); n <= 3; n++ {
+		if _, err := l.WriteSegment(n, store.ExtVTT, []byte("WEBVTT\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
+	ref := index.RepRef{PeriodID: "p", ASID: "2", RepID: "s", MediaType: "text"}
+	var states []index.SegmentState
+	for _, n := range []uint64{1, 3} {
+		states = append(states, index.SegmentState{SegNo: n, Path: l.SegmentPath(n, store.ExtVTT), StartPTS: int64(n) * 90000, EndPTS: int64(n+1) * 90000, Timescale: 90000})
+	}
+	indextest.Publish(t, ci, indextest.Segs(ref, states...)...)
+
+	in := newInspection(View{Running: true, VOD: true, Index: ci})
+	rd := in.reps["s"]
+	if rd == nil || len(rd.periods) != 1 {
+		t.Fatalf("inspection of the text representation = %+v", rd)
+	}
+	rp := rd.periods[0]
+	if !slices.Equal(rp.holes, []Range{{2, 2}}) {
+		t.Errorf("holes = %v, want [{2 2}]: an unrecorded WebVTT file is not a stored segment", rp.holes)
+	}
+	if len(rp.segs) != 2 {
+		t.Errorf("segments = %d, want the 2 the index knows", len(rp.segs))
 	}
 }
