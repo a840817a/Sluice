@@ -89,8 +89,15 @@ func PeriodsDirIn(channelDir string) string {
 	return filepath.Join(channelDir, periodsDirName)
 }
 
-// OriginMPDFileName is the copy of the origin MPD a period directory keeps.
+// OriginMPDFileName is the copy of the origin MPD a period directory keeps,
+// and the last origin MPD a VOD channel's directory keeps.
 const OriginMPDFileName = "origin.mpd"
+
+// ChannelOriginMPDPath is where a DASH channel keeps the last origin MPD it
+// served before it became VOD, which a VOD restart reads back.
+func ChannelOriginMPDPath(dataDir, channelID string) string {
+	return filepath.Join(ChannelDir(dataDir, channelID), OriginMPDFileName)
+}
 
 // PeriodOriginMPDPath is where a DASH channel keeps the last origin MPD that
 // listed period periodID, so the period can still be described once the

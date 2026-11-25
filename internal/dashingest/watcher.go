@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -438,19 +437,6 @@ func (w *Watcher) periodsToSave(p *imdp.ParsedMPD) map[string]string {
 		out[period.ID] = contents
 	}
 	return out
-}
-
-// periodContents names the AdaptationSets and representations a period lists.
-func periodContents(period *imdp.ParsedPeriod) string {
-	var b strings.Builder
-	for _, as := range period.AdaptationSets {
-		b.WriteString(as.ID)
-		for _, rep := range as.Representations {
-			b.WriteString("/" + rep.ID)
-		}
-		b.WriteString(";")
-	}
-	return b.String()
 }
 
 // savePeriodMPDs writes raw, the origin MPD that lists periods, into each
