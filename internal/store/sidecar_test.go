@@ -3,6 +3,7 @@ package store
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -38,7 +39,7 @@ func TestSidecarAppendAndRead(t *testing.T) {
 		t.Fatalf("read %d records, want %d", len(got), len(want))
 	}
 	for i := range want {
-		if got[i] != want[i] {
+		if !reflect.DeepEqual(got[i], want[i]) {
 			t.Errorf("record %d = %+v, want %+v", i, got[i], want[i])
 		}
 	}
@@ -54,7 +55,7 @@ func TestSidecarRoundTripsAllFields(t *testing.T) {
 		Timescale:     90000,
 		Discontinuity: true,
 		KeyURI:        "https://drm.example.com/k1.bin",
-		IV:            "000102030405060708090a0b0c0d0e0f",
+		IV:            []byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
 	}
 	if err := AppendSegmentMeta(path, want); err != nil {
 		t.Fatalf("AppendSegmentMeta: %v", err)
@@ -64,7 +65,7 @@ func TestSidecarRoundTripsAllFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadSegmentMeta: %v", err)
 	}
-	if len(got) != 1 || got[0] != want {
+	if len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 		t.Errorf("round trip = %+v, want %+v", got, want)
 	}
 }

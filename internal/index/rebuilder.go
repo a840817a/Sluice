@@ -1,7 +1,6 @@
 package index
 
 import (
-	"encoding/hex"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -97,13 +96,10 @@ func RebuildFromDisk(ci *ChannelIndex, dataDir, channelID string) error {
 							Path:          segPath,
 							Discontinuity: m.Discontinuity,
 							KeyURI:        m.KeyURI,
-						}
-						// Segments stored as ciphertext keep their key material so
-						// the playlist can re-advertise EXT-X-KEY after a restart.
-						if m.IV != "" {
-							if iv, err := hex.DecodeString(m.IV); err == nil {
-								st.IV = iv
-							}
+							// Segments stored as ciphertext keep their key material
+							// so the playlist can re-advertise EXT-X-KEY after a
+							// restart.
+							IV: m.IV,
 						}
 						sidecarStates = append(sidecarStates, st)
 						continue
@@ -192,11 +188,7 @@ func RebuildFromDisk(ci *ChannelIndex, dataDir, channelID string) error {
 					if m, ok := metaByNo[se.segNo]; ok {
 						st.Discontinuity = m.Discontinuity
 						st.KeyURI = m.KeyURI
-						if m.IV != "" {
-							if iv, err := hex.DecodeString(m.IV); err == nil {
-								st.IV = iv
-							}
-						}
+						st.IV = m.IV
 					}
 					rep.commit(st)
 				}

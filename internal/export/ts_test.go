@@ -74,7 +74,7 @@ func seedTS(t testing.TB, dataDir, channel, period string, r fixRep, f tsFix, o 
 			}
 		}
 		if o.keyURI != "" {
-			m.KeyURI, m.IV = o.keyURI, hex.EncodeToString(o.iv)
+			m.KeyURI, m.IV = o.keyURI, o.iv
 		}
 		if err := store.AppendSegmentMeta(l.SidecarPath(), m); err != nil {
 			t.Fatal(err)
@@ -597,7 +597,7 @@ func TestMPEGTSAES128MissingKey(t *testing.T) {
 	// A second key that only a later segment uses.
 	l := loc(dir, "c", "p", tsMuxedRep)
 	if err := store.AppendSegmentMeta(l.SidecarPath(), store.SegmentMeta{SegNo: 4, StartPTS: 4 * 45000, EndPTS: 5 * 45000, Timescale: 90000,
-		KeyURI: "http://origin.test/key2", IV: hex.EncodeToString(aesIV())}); err != nil {
+		KeyURI: "http://origin.test/key2", IV: aesIV()}); err != nil {
 		t.Fatal(err)
 	}
 	for name, hls := range map[string]func(string) ([]byte, error){

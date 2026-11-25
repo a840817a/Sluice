@@ -6,7 +6,6 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -201,7 +200,7 @@ func TestStorePassthroughCiphertext(t *testing.T) {
 		t.Errorf("segment key = %q %x, want %q %x", seg.KeyURI, seg.IV, task.KeyURI, iv)
 	}
 	records, _ := store.ReadSegmentMeta(location(dir, task).SidecarPath())
-	if len(records) != 1 || records[0].IV != hex.EncodeToString(iv) {
+	if len(records) != 1 || !bytes.Equal(records[0].IV, iv) {
 		t.Errorf("sidecar = %+v, want the IV recorded", records)
 	}
 

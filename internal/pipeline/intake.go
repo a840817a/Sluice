@@ -2,7 +2,6 @@ package pipeline
 
 import (
 	"context"
-	"encoding/hex"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -263,9 +262,7 @@ func (in *Intake) persistSegmentMeta(task *queue.SegmentTask, seg index.SegmentS
 		Timescale:     seg.Timescale,
 		Discontinuity: seg.Discontinuity,
 		KeyURI:        seg.KeyURI,
-	}
-	if len(seg.IV) > 0 {
-		m.IV = hex.EncodeToString(seg.IV)
+		IV:            seg.IV,
 	}
 
 	if err := store.AppendSegmentMeta(path, m); err != nil {

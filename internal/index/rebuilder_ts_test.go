@@ -1,7 +1,6 @@
 package index
 
 import (
-	"encoding/hex"
 	"os"
 	"path/filepath"
 	"testing"
@@ -30,7 +29,7 @@ func writeTSRep(t *testing.T, dataDir, channelID string, n int, withKey bool) {
 		}
 		if withKey {
 			m.KeyURI = "https://drm.example.com/k1.bin"
-			m.IV = hex.EncodeToString([]byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, byte(i)})
+			m.IV = []byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, byte(i)}
 		}
 		side := store.RepLocation{DataDir: dataDir, ChannelID: channelID, PeriodID: "0", MediaType: "video", ASID: "0", RepID: "v0"}.SidecarPath()
 		if err := store.AppendSegmentMeta(side, m); err != nil {

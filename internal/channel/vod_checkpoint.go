@@ -1,7 +1,6 @@
 package channel
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -118,7 +117,7 @@ func repairSidecar(dir string, segments map[uint64]string, known map[uint64]inde
 		byNo[seg.SegNo] = store.SegmentMeta{
 			SegNo: seg.SegNo, StartPTS: seg.StartPTS, EndPTS: seg.EndPTS,
 			Timescale: seg.Timescale, Discontinuity: seg.Discontinuity,
-			KeyURI: seg.KeyURI, IV: hex.EncodeToString(seg.IV),
+			KeyURI: seg.KeyURI, IV: seg.IV,
 		}
 	}
 	numbers := make([]uint64, 0, len(segments))
