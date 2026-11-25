@@ -11,12 +11,15 @@ import (
 func TestTimelineRetainsPublishedHistory(t *testing.T) {
 	ci := NewChannelIndex(PublishAVBarrier)
 	rep := ci.Period("10").AS("0").Rep("v", 2)
+	ref := RepRef{PeriodID: "10", ASID: "0", RepID: "v", MediaType: MediaVideo}
 	for _, n := range []uint64{100, 101, 103, 102} {
-		rep.RestorePublished(SegmentState{SegNo: n, Discontinuity: n == 101, EndPTS: int64(n), Timescale: 1, InitPath: "init"})
+		// The ring holds two, so the first segments are evicted: the history
+		// under test is what outlives them.
+		ci.Commit(ref, 0, SegmentState{SegNo: n, Discontinuity: n == 101, EndPTS: int64(n), Timescale: 1, InitPath: "init"})
 	}
 	rep.commit(SegmentState{SegNo: 104, Discontinuity: true, InitPath: "pending"})
-	ci.Period("2").AS("0").Rep("v", 0).RestorePublished(SegmentState{SegNo: 1})
-	ci.Period("1").AS("0").Rep("other", 0).RestorePublished(SegmentState{SegNo: 99})
+	publishAll(t, ci, RepRef{PeriodID: "2", ASID: "0", RepID: "v", MediaType: MediaVideo}, SegmentState{SegNo: 1})
+	publishAll(t, ci, RepRef{PeriodID: "1", ASID: "0", RepID: "other", MediaType: MediaVideo}, SegmentState{SegNo: 99})
 	got := ci.Timeline("v", nil)
 	if len(got) != 2 || got[0].PeriodID != "2" || got[1].PeriodID != "10" {
 		t.Fatalf("periods = %+v", got)
@@ -34,9 +37,10 @@ func TestTimelineRetainsPublishedHistory(t *testing.T) {
 
 func TestRepresentationReadsAreDetached(t *testing.T) {
 	ci := NewChannelIndex(PublishImmediately)
-	rep := ci.Period("0").AS("0").Rep("v", 2)
+	ci.Period("0").AS("0").Rep("v", 2)
+	ref := RepRef{PeriodID: "0", ASID: "0", RepID: "v", MediaType: MediaVideo}
 	iv := []byte{1, 2}
-	rep.RestorePublished(SegmentState{SegNo: 1, IV: iv, Discontinuity: true, InitPath: "old"})
+	publishAll(t, ci, ref, SegmentState{SegNo: 1, IV: iv, Discontinuity: true, InitPath: "old"})
 	periods := ci.Timeline("v", nil)
 	snap := ci.Snapshot()
 	iv[0] = 9
@@ -50,9 +54,9 @@ func TestRepresentationReadsAreDetached(t *testing.T) {
 	}
 	// Replacement and eviction must not alter any field already returned.
 	before := ci.Timeline("v", nil)[0]
-	rep.RestorePublished(SegmentState{SegNo: 2, Discontinuity: true, InitPath: "new"})
-	rep.RestorePublished(SegmentState{SegNo: 3, InitPath: "new"})
-	rep.ExpireOlderThan(1)
+	publishAll(t, ci, ref, SegmentState{SegNo: 2, Discontinuity: true, InitPath: "new"})
+	publishAll(t, ci, ref, SegmentState{SegNo: 3, InitPath: "new"})
+	ci.FindRep("0", "0", "v").ExpireOlderThan(1)
 	if before.Last != 1 || before.InitPath != "old" || !slices.Equal(segNos(before.Segments), []uint64{1}) || !slices.Equal(before.Discontinuities, []uint64{1}) {
 		t.Fatalf("later writes changed read: %+v", before)
 	}
@@ -60,9 +64,11 @@ func TestRepresentationReadsAreDetached(t *testing.T) {
 
 func TestRepresentationReadIsCoherentDuringPublication(t *testing.T) {
 	ci := NewChannelIndex(PublishImmediately)
-	rep := ci.Period("0").AS("0").Rep("v", 1)
+	ci.Period("0").AS("0").Rep("v", 1)
+	ref := RepRef{PeriodID: "0", ASID: "0", RepID: "v", MediaType: MediaVideo}
 	publish := func(n uint64) {
-		rep.RestorePublished(SegmentState{SegNo: n, InitPath: fmt.Sprint(n), Discontinuity: true})
+		// The ring holds one segment, so each publication evicts the last.
+		ci.Commit(ref, 0, SegmentState{SegNo: n, InitPath: fmt.Sprint(n), Discontinuity: true})
 	}
 	publish(1)
 	done := make(chan struct{})
@@ -74,18 +80,29 @@ func TestRepresentationReadIsCoherentDuringPublication(t *testing.T) {
 		}
 	}()
 	defer func() { <-done }()
+	seen := 0
 	for i := 0; ; i++ {
 		p := ci.Timeline("v", nil)[0]
-		if len(p.Segments) != 1 || p.First != 1 {
+		if len(p.Segments) > 1 || p.First != 1 {
 			t.Fatalf("invalid read: %+v", p)
 		}
-		n := p.Segments[0].SegNo
-		if p.Last != n || p.InitPath != fmt.Sprint(n) || len(p.Discontinuities) != int(n) || p.Discontinuities[len(p.Discontinuities)-1] != n {
-			t.Fatalf("fields from different publications: segment=%d last=%d init=%s discontinuities=%d", n, p.Last, p.InitPath, len(p.Discontinuities))
+		// A new segment is committed before it is published, and the
+		// one-slot ring gives its slot to the commit, so the window is empty
+		// in between. Whenever a segment is visible, every field must come
+		// from its publication.
+		if len(p.Segments) == 1 {
+			seen++
+			n := p.Segments[0].SegNo
+			if p.Last != n || p.InitPath != fmt.Sprint(n) || len(p.Discontinuities) != int(n) || p.Discontinuities[len(p.Discontinuities)-1] != n {
+				t.Fatalf("fields from different publications: segment=%d last=%d init=%s discontinuities=%d", n, p.Last, p.InitPath, len(p.Discontinuities))
+			}
 		}
 		select {
 		case <-done:
 			if i >= 100 {
+				if seen == 0 {
+					t.Fatal("no read ever saw a published segment")
+				}
 				return
 			}
 		default:
@@ -96,10 +113,11 @@ func TestRepresentationReadIsCoherentDuringPublication(t *testing.T) {
 func TestPublishedSegmentPathHonorsPeriodAndPublication(t *testing.T) {
 	ci := NewChannelIndex(PublishAVBarrier)
 	rep := ci.Period("old").AS("0").Rep("v", 2)
-	rep.RestorePublished(SegmentState{SegNo: 1, Path: "evicted"})
-	rep.RestorePublished(SegmentState{SegNo: 5, Path: "old.ts", EndPTS: 10, Timescale: 1})
+	old := RepRef{PeriodID: "old", ASID: "0", RepID: "v", MediaType: MediaVideo}
+	ci.Commit(old, 0, SegmentState{SegNo: 1, Path: "evicted"})
+	publishAll(t, ci, old, SegmentState{SegNo: 5, Path: "old.ts", EndPTS: 10, Timescale: 1})
 	rep.commit(SegmentState{SegNo: 6, Path: "pending"})
-	ci.Period("new").AS("0").Rep("v", 0).RestorePublished(SegmentState{SegNo: 5, Path: "new.m4s"})
+	publishAll(t, ci, RepRef{PeriodID: "new", ASID: "0", RepID: "v", MediaType: MediaVideo}, SegmentState{SegNo: 5, Path: "new.m4s"})
 	for _, tc := range []struct {
 		period string
 		n      uint64
@@ -118,9 +136,12 @@ func TestPublishedSegmentPathHonorsPeriodAndPublication(t *testing.T) {
 func TestInitPathPrefersPublishedAndFallsBackToCommitted(t *testing.T) {
 	for _, acrossAS := range []bool{false, true} {
 		t.Run(fmt.Sprint(acrossAS), func(t *testing.T) {
-			ci := NewChannelIndex(PublishAVBarrier)
+			// Immediately, because the A/V barrier would publish the
+			// committed segment 2 together with the next published one.
+			ci := NewChannelIndex(PublishImmediately)
 			rep := ci.Period("0").AS("0").Rep("v", 0)
-			rep.RestorePublished(SegmentState{SegNo: 1}) // self-contained published content
+			first := RepRef{PeriodID: "0", ASID: "0", RepID: "v", MediaType: MediaVideo}
+			publishAll(t, ci, first, SegmentState{SegNo: 1}) // self-contained published content
 			rep.commit(SegmentState{SegNo: 2, InitPath: "pending"})
 			if got := ci.InitPath("0", "v"); got != "pending" {
 				t.Fatalf("committed fallback = %q", got)
@@ -128,12 +149,13 @@ func TestInitPathPrefersPublishedAndFallsBackToCommitted(t *testing.T) {
 			if got := ci.Timeline("v", nil)[0].InitPath; got != "pending" {
 				t.Fatalf("period fallback = %q", got)
 			}
-			published := rep
+			published, publishedRef := rep, first
 			if acrossAS {
+				publishedRef.ASID = "1"
 				published = ci.Period("0").AS("1").Rep("v", 0)
 			}
-			published.RestorePublished(SegmentState{SegNo: 3, InitPath: "published", EndPTS: 10, Timescale: 1})
-			ci.Period("1").AS("0").Rep("v", 0).RestorePublished(SegmentState{SegNo: 3, InitPath: "other-period"})
+			publishAll(t, ci, publishedRef, SegmentState{SegNo: 3, InitPath: "published", EndPTS: 10, Timescale: 1})
+			publishAll(t, ci, RepRef{PeriodID: "1", ASID: "0", RepID: "v", MediaType: MediaVideo}, SegmentState{SegNo: 3, InitPath: "other-period"})
 			for i := 0; i < 30; i++ {
 				if got := ci.InitPath("0", "v"); got != "published" {
 					t.Fatalf("published priority = %q", got)
@@ -165,9 +187,9 @@ func TestReadMissingRepresentationCreatesNothing(t *testing.T) {
 
 func TestTimelineSortsSegments(t *testing.T) {
 	ci := NewChannelIndex(PublishImmediately)
-	rep := ci.Period("0").AS("0").Rep("v", 0)
+	ref := RepRef{PeriodID: "0", ASID: "0", RepID: "v", MediaType: MediaVideo}
 	for _, n := range []uint64{8, 3, 5} {
-		rep.RestorePublished(SegmentState{SegNo: n, Discontinuity: true})
+		publishAll(t, ci, ref, SegmentState{SegNo: n, Discontinuity: true})
 	}
 	p := ci.Timeline("v", nil)[0]
 	if !slices.Equal(segNos(p.Segments), []uint64{3, 5, 8}) || !slices.Equal(p.Discontinuities, []uint64{3, 5, 8}) {
@@ -175,7 +197,7 @@ func TestTimelineSortsSegments(t *testing.T) {
 	}
 	// URLs identify a representation without its AdaptationSet. Preserve the
 	// existing merge if two AdaptationSets happen to contain the same ID.
-	ci.Period("0").AS("1").Rep("v", 0).RestorePublished(SegmentState{SegNo: 7, Discontinuity: true})
+	publishAll(t, ci, RepRef{PeriodID: "0", ASID: "1", RepID: "v", MediaType: MediaVideo}, SegmentState{SegNo: 7, Discontinuity: true})
 	for i := 0; i < 30; i++ {
 		p = ci.Timeline("v", nil)[0]
 		if !slices.Equal(segNos(p.Segments), []uint64{3, 5, 7, 8}) || !slices.Equal(p.Discontinuities, []uint64{3, 5, 7, 8}) {

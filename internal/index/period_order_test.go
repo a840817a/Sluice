@@ -10,7 +10,7 @@ import (
 func TestSnapshotOrdersNumericPeriodsNumerically(t *testing.T) {
 	ci := NewChannelIndex(PublishAVBarrier)
 	for _, id := range []string{"10", "2", "0", "1"} {
-		ci.Period(id).AS("0").Rep("v0", 8).RestorePublished(SegmentState{SegNo: 1, EndPTS: 1, Timescale: 1})
+		publishAll(t, ci, RepRef{PeriodID: id, ASID: "0", RepID: "v0", MediaType: MediaVideo}, SegmentState{SegNo: 1, EndPTS: 1, Timescale: 1})
 	}
 	if got, want := ci.Snapshot().PeriodIDs(nil), []string{"0", "1", "2", "10"}; !slices.Equal(got, want) {
 		t.Errorf("PeriodIDs = %v, want %v", got, want)
@@ -79,8 +79,9 @@ func TestSegNoRangeSurvivesEviction(t *testing.T) {
 // EXT-X-DISCONTINUITY-SEQUENCE must keep counting one whose segment has been
 // evicted. Only publication records one, and a restored segment counts.
 func TestDiscontinuitiesSurviveEviction(t *testing.T) {
-	rep := NewChannelIndex(PublishAVBarrier).Period("0").AS("0").Rep("v0", 2)
-	rep.RestorePublished(SegmentState{SegNo: 9, EndPTS: 1, Timescale: 1, Discontinuity: true})
+	ci := NewChannelIndex(PublishAVBarrier)
+	rep := ci.Period("0").AS("0").Rep("v0", 2)
+	publishAll(t, ci, RepRef{PeriodID: "0", ASID: "0", RepID: "v0", MediaType: MediaVideo}, SegmentState{SegNo: 9, EndPTS: 1, Timescale: 1, Discontinuity: true})
 	for n := uint64(10); n <= 14; n++ {
 		rep.commit(SegmentState{SegNo: n, EndPTS: 1, Timescale: 1, Discontinuity: n == 11})
 		rep.markPublished(map[uint64]struct{}{n: {}})
