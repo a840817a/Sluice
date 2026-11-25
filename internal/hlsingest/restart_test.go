@@ -20,7 +20,7 @@ type heldSegments map[string]map[string][]uint64
 // way a gateway restart finds a channel that was ingesting before it went down.
 func restartedWatcher(t testing.TB, segs heldSegments) *Watcher {
 	t.Helper()
-	ci := index.NewChannelIndex(index.PublishImmediately)
+	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
 	for periodID, reps := range segs {
 		for repID, nums := range reps {
 			v, mediaType := testVariant(), "video"

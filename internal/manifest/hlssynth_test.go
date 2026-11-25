@@ -16,7 +16,7 @@ const cmafTimescale = 48000
 // cmafIndex builds an index holding n published fMP4 segments per representation.
 func cmafIndex(t testing.TB, periodID string, repIDs []string, n int) *index.ChannelIndex {
 	t.Helper()
-	ci := index.NewChannelIndex(index.PublishAVBarrier)
+	ci := index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})
 	ps := ci.Period(periodID)
 	as := ps.AS("0")
 	as.SetMediaType("video")
@@ -123,7 +123,7 @@ func TestSynthesizeHLSMPDSkipsRepsWithNoSegments(t *testing.T) {
 }
 
 func TestSynthesizeHLSMPDNilWhenNothingPublished(t *testing.T) {
-	if p := SynthesizeHLSMPD(testVariants(), index.NewChannelIndex(index.PublishAVBarrier).Snapshot(), synthOpts()); p != nil {
+	if p := SynthesizeHLSMPD(testVariants(), index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}).Snapshot(), synthOpts()); p != nil {
 		t.Errorf("expected nil for an empty index, got %+v", p)
 	}
 	if p := SynthesizeHLSMPD(nil, cmafIndex(t, "0", []string{"v0"}, 2).Snapshot(), synthOpts()); p != nil {

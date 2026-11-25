@@ -50,7 +50,7 @@ func TestVODOriginIsKnownBeforeEnqueueFinishes(t *testing.T) {
 	prog := progress.New()
 	w := NewWatcher(config.Config{Store: config.StoreConfig{DataDir: t.TempDir()}},
 		"vodsig", origin.URL+"/master.m3u8", nil, "",
-		index.NewChannelIndex(index.PublishAVBarrier), broker)
+		index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), broker)
 	w.SetProgress(prog)
 
 	ctx, cancel := context.WithCancel(context.Background())

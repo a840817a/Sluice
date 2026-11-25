@@ -67,7 +67,7 @@ func TestVODOriginMPDDescribesEveryStoredPeriod(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			ci := index.NewChannelIndex(index.PublishAVBarrier)
+			ci := index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})
 			for _, id := range tc.stored {
 				indextest.Publish(t, ci, indextest.Segs(index.RepRef{PeriodID: id, ASID: "0", RepID: "v", MediaType: index.MediaVideo}, index.SegmentState{SegNo: 1, StartPTS: 0, EndPTS: 2, Timescale: 1})...)
 			}

@@ -60,7 +60,7 @@ type testPeriod struct {
 // does, and reads representation v0's Timeline back.
 func timeline(t testing.TB, periods ...testPeriod) []index.TimelinePeriod {
 	t.Helper()
-	ci := index.NewChannelIndex(index.PublishImmediately)
+	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
 	var order []string
 	for _, p := range periods {
 		ref := index.RepRef{PeriodID: p.id, ASID: "0", RepID: "v0"}

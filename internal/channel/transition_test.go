@@ -25,7 +25,7 @@ func registerRuntime(t *testing.T, m *Manager, id string, mode ChannelMode) *Run
 
 	rt := &Runtime{
 		ID:       id,
-		Index:    index.NewChannelIndex(index.PublishAVBarrier),
+		Index:    index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}),
 		Progress: progress.New(),
 		cancel:   cancel,
 		vodDone:  make(chan struct{}),

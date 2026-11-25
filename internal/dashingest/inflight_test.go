@@ -12,7 +12,7 @@ import (
 // second time, even once a later segment has been stored around it: the
 // broker already holds that work, as an attempt in flight.
 func TestASegmentInFlightIsNotQueuedAgain(t *testing.T) {
-	ci := index.NewChannelIndex(index.PublishImmediately)
+	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
 	w, broker := newRestartWatcher(ci)
 	w.processMPD(context.Background(), liveMPD(t, ast0, 1, 4))
 

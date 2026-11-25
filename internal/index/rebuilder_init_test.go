@@ -50,7 +50,7 @@ func TestRebuildExcludesUnreadyInit(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				ci := NewChannelIndex(PublishAVBarrier)
+				ci := NewChannelIndex(PublishAVBarrier, Retention{})
 				var err error
 				if mode == "vod" {
 					err = RebuildFromDiskForVOD(ci, dir, "ch")

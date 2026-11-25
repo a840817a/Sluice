@@ -46,7 +46,7 @@ func buildLocalFixture(t *testing.T) (channelDir string, ci *index.ChannelIndex,
 		t.Fatal(err)
 	}
 
-	ci = index.NewChannelIndex(index.PublishAVBarrier)
+	ci = index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})
 	ref := index.RepRef{PeriodID: "1", ASID: "0", RepID: "1", MediaType: index.MediaVideo}
 	for i, n := range segNos {
 		p := store.RepLocation{DataDir: dataDir, ChannelID: channelID, PeriodID: "1", MediaType: "video", ASID: "0", RepID: "1"}.SegmentPath(n, store.ExtFMP4)

@@ -56,7 +56,7 @@ func TestFinishInitStoresTheRegistrysDecision(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			pr := newInitPreparer(config.Config{}, index.NewChannelIndex(index.PublishImmediately))
+			pr := newInitPreparer(config.Config{}, index.NewChannelIndex(index.PublishImmediately, index.Retention{}))
 			pr.protection = DASHDecrypt(reg)
 
 			task := &queue.SegmentTask{ChannelID: "ch", PeriodID: "p0", ASID: "1", RepID: "a0", MediaType: "audio"}

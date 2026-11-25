@@ -102,14 +102,14 @@ func TestTimeline(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ci := NewChannelIndex(PublishImmediately)
+			ci := NewChannelIndex(PublishImmediately, Retention{})
 			tc.build(ci)
 			if got := timelineString(ci.Timeline("v", tc.docOrder)); got != tc.want {
 				t.Errorf("Timeline =\n  %s\nwant\n  %s", got, tc.want)
 			}
 		})
 	}
-	if tl := NewChannelIndex(PublishImmediately).Timeline("v", nil); len(tl) != 0 {
+	if tl := NewChannelIndex(PublishImmediately, Retention{}).Timeline("v", nil); len(tl) != 0 {
 		t.Errorf("empty index Timeline = %v", tl)
 	}
 }

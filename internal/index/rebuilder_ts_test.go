@@ -63,7 +63,7 @@ func TestRebuildRestoresTSSegmentsFromSidecar(t *testing.T) {
 	dir := t.TempDir()
 	writeTSRep(t, dir, "ch1", 5, false)
 
-	ci := NewChannelIndex(PublishAVBarrier)
+	ci := NewChannelIndex(PublishAVBarrier, Retention{})
 	if err := RebuildFromDiskWithCapacity(ci, dir, "ch1", 120); err != nil {
 		t.Fatalf("RebuildFromDiskWithCapacity: %v", err)
 	}
@@ -110,7 +110,7 @@ func TestRebuildRestoresKeyMaterial(t *testing.T) {
 	dir := t.TempDir()
 	writeTSRep(t, dir, "ch1", 3, true)
 
-	ci := NewChannelIndex(PublishAVBarrier)
+	ci := NewChannelIndex(PublishAVBarrier, Retention{})
 	if err := RebuildFromDiskWithCapacity(ci, dir, "ch1", 120); err != nil {
 		t.Fatalf("RebuildFromDiskWithCapacity: %v", err)
 	}
@@ -135,7 +135,7 @@ func TestRebuildKeepsNewestTSSegmentsWhenRingIsBounded(t *testing.T) {
 	dir := t.TempDir()
 	writeTSRep(t, dir, "ch1", 20, false)
 
-	ci := NewChannelIndex(PublishAVBarrier)
+	ci := NewChannelIndex(PublishAVBarrier, Retention{})
 	if err := RebuildFromDiskWithCapacity(ci, dir, "ch1", 5); err != nil {
 		t.Fatalf("rebuild: %v", err)
 	}
@@ -161,7 +161,7 @@ func TestRebuildSkipsTSSegmentsWithNoMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ci := NewChannelIndex(PublishAVBarrier)
+	ci := NewChannelIndex(PublishAVBarrier, Retention{})
 	if err := RebuildFromDiskWithCapacity(ci, dir, "ch1", 120); err != nil {
 		t.Fatalf("rebuild: %v", err)
 	}
@@ -187,7 +187,7 @@ func TestRebuildIgnoresSidecarFileAsSegment(t *testing.T) {
 		t.Fatal("test setup: sidecar is not beside the segments")
 	}
 
-	ci := NewChannelIndex(PublishAVBarrier)
+	ci := NewChannelIndex(PublishAVBarrier, Retention{})
 	if err := RebuildFromDiskWithCapacity(ci, dir, "ch1", 120); err != nil {
 		t.Fatalf("rebuild: %v", err)
 	}
@@ -213,7 +213,7 @@ func TestRebuildRestoresWebVTTSegmentsFromSidecar(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	ci := NewChannelIndex(PublishImmediately)
+	ci := NewChannelIndex(PublishImmediately, Retention{})
 	if err := RebuildFromDiskWithCapacity(ci, dir, "ch1", 120); err != nil {
 		t.Fatal(err)
 	}

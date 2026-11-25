@@ -80,15 +80,24 @@ type ChannelIndex struct {
 	periods map[string]*PeriodState
 	// policy decides when a committed segment is published; see Commit.
 	policy PublishPolicy
+	// retention is what the index keeps; see Retention.
+	retention Retention
+	// ringCap is each representation's ring capacity: 0 (unbounded) unless
+	// retention is bounded. Tests in this package may set it directly.
+	ringCap int
 }
 
-// NewChannelIndex returns an empty index that publishes under policy. The
-// policy follows the channel's source protocol, and every index built for a
-// channel — live, rebuilt at a restart, rebuilt for VOD — must use the same
-// one, or segments a player has already seen can vanish when the index is
-// rebuilt.
-func NewChannelIndex(policy PublishPolicy) *ChannelIndex {
-	return &ChannelIndex{periods: make(map[string]*PeriodState), policy: policy}
+// NewChannelIndex returns an empty index that publishes under policy and
+// keeps what retention says. The policy follows the channel's source
+// protocol, and every index built for a channel — live, rebuilt at a restart,
+// rebuilt for VOD — must use the same one, or segments a player has already
+// seen can vanish when the index is rebuilt.
+func NewChannelIndex(policy PublishPolicy, retention Retention) *ChannelIndex {
+	ci := &ChannelIndex{periods: make(map[string]*PeriodState), policy: policy, retention: retention}
+	if retention.Bounded {
+		ci.ringCap = liveRingCapacity
+	}
+	return ci
 }
 
 // CommitResult is what one Commit did.

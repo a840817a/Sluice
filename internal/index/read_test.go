@@ -9,7 +9,7 @@ import (
 )
 
 func TestTimelineRetainsPublishedHistory(t *testing.T) {
-	ci := NewChannelIndex(PublishAVBarrier)
+	ci := NewChannelIndex(PublishAVBarrier, Retention{})
 	rep := ci.Period("10").AS("0").rep("v", 2)
 	ref := RepRef{PeriodID: "10", ASID: "0", RepID: "v", MediaType: MediaVideo}
 	for _, n := range []uint64{100, 101, 103, 102} {
@@ -36,7 +36,7 @@ func TestTimelineRetainsPublishedHistory(t *testing.T) {
 }
 
 func TestRepresentationReadsAreDetached(t *testing.T) {
-	ci := NewChannelIndex(PublishImmediately)
+	ci := NewChannelIndex(PublishImmediately, Retention{})
 	ci.Period("0").AS("0").rep("v", 2)
 	ref := RepRef{PeriodID: "0", ASID: "0", RepID: "v", MediaType: MediaVideo}
 	iv := []byte{1, 2}
@@ -63,7 +63,7 @@ func TestRepresentationReadsAreDetached(t *testing.T) {
 }
 
 func TestRepresentationReadIsCoherentDuringPublication(t *testing.T) {
-	ci := NewChannelIndex(PublishImmediately)
+	ci := NewChannelIndex(PublishImmediately, Retention{})
 	ci.Period("0").AS("0").rep("v", 1)
 	ref := RepRef{PeriodID: "0", ASID: "0", RepID: "v", MediaType: MediaVideo}
 	publish := func(n uint64) {
@@ -111,7 +111,7 @@ func TestRepresentationReadIsCoherentDuringPublication(t *testing.T) {
 }
 
 func TestPublishedSegmentPathHonorsPeriodAndPublication(t *testing.T) {
-	ci := NewChannelIndex(PublishAVBarrier)
+	ci := NewChannelIndex(PublishAVBarrier, Retention{})
 	rep := ci.Period("old").AS("0").rep("v", 2)
 	old := RepRef{PeriodID: "old", ASID: "0", RepID: "v", MediaType: MediaVideo}
 	ci.Commit(old, 0, SegmentState{SegNo: 1, Path: "evicted"})
@@ -138,7 +138,7 @@ func TestInitPathPrefersPublishedAndFallsBackToCommitted(t *testing.T) {
 		t.Run(fmt.Sprint(acrossAS), func(t *testing.T) {
 			// Immediately, because the A/V barrier would publish the
 			// committed segment 2 together with the next published one.
-			ci := NewChannelIndex(PublishImmediately)
+			ci := NewChannelIndex(PublishImmediately, Retention{})
 			rep := ci.Period("0").AS("0").rep("v", 0)
 			first := RepRef{PeriodID: "0", ASID: "0", RepID: "v", MediaType: MediaVideo}
 			publishAll(t, ci, first, SegmentState{SegNo: 1}) // self-contained published content
@@ -173,7 +173,7 @@ func TestInitPathPrefersPublishedAndFallsBackToCommitted(t *testing.T) {
 }
 
 func TestReadMissingRepresentationCreatesNothing(t *testing.T) {
-	ci := NewChannelIndex(PublishImmediately)
+	ci := NewChannelIndex(PublishImmediately, Retention{})
 	ci.Period("0").AS("0").rep("known", 0)
 	before := ci.Snapshot()
 	if len(ci.Timeline("missing", nil)) != 0 || ci.InitPath("missing", "v") != "" || ci.InitPath("0", "missing") != "" || ci.PublishedSegmentPath("missing", "v", 1) != "" || ci.PublishedSegmentPath("0", "missing", 1) != "" {
@@ -186,7 +186,7 @@ func TestReadMissingRepresentationCreatesNothing(t *testing.T) {
 }
 
 func TestTimelineSortsSegments(t *testing.T) {
-	ci := NewChannelIndex(PublishImmediately)
+	ci := NewChannelIndex(PublishImmediately, Retention{})
 	ref := RepRef{PeriodID: "0", ASID: "0", RepID: "v", MediaType: MediaVideo}
 	for _, n := range []uint64{8, 3, 5} {
 		publishAll(t, ci, ref, SegmentState{SegNo: n, Discontinuity: true})

@@ -10,7 +10,7 @@ import (
 // with no AdaptationSet and an AdaptationSet with no representation, which
 // ForEachRep never yields.
 func TestLayoutReportsEveryLevelInOrder(t *testing.T) {
-	ci := NewChannelIndex(PublishAVBarrier)
+	ci := NewChannelIndex(PublishAVBarrier, Retention{})
 	ci.Period("empty")
 	v := ci.Period("p").AS("0")
 	v1 := RepRef{PeriodID: "p", ASID: "0", RepID: "v1", MediaType: MediaVideo}
@@ -46,7 +46,7 @@ func TestLayoutReportsEveryLevelInOrder(t *testing.T) {
 // or Layout that read the period map unlocked while a commit added a period
 // would be reported.
 func TestIndexReadsLockThemselves(t *testing.T) {
-	ci := NewChannelIndex(PublishAVBarrier)
+	ci := NewChannelIndex(PublishAVBarrier, Retention{})
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {

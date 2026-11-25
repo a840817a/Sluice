@@ -33,7 +33,7 @@ func TestRebuildReadsIDsBackFromDirectoryNames(t *testing.T) {
 	put(filepath.Join(dataDir, "ch", "periods", "p 1", "video_0", "r:1"))
 	put(filepath.Join(dataDir, "ch", "periods", "~YQ", "video_0", "v0"))
 
-	ci := NewChannelIndex(PublishAVBarrier)
+	ci := NewChannelIndex(PublishAVBarrier, Retention{})
 	if err := RebuildFromDiskWithCapacity(ci, dataDir, "ch", 120); err != nil {
 		t.Fatalf("RebuildFromDiskWithCapacity: %v", err)
 	}

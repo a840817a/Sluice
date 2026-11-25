@@ -85,7 +85,7 @@ func (f fakeKeys) Get(context.Context, string) ([]byte, error) { return f.key, f
 func newTestIntake(t *testing.T) (*Intake, *index.ChannelIndex, string) {
 	t.Helper()
 	dir := t.TempDir()
-	ci := index.NewChannelIndex(index.PublishImmediately)
+	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
 	return NewIntake(config.Config{Store: config.StoreConfig{DataDir: dir}}, "ch", ci), ci, dir
 }
 
@@ -270,7 +270,7 @@ func TestStoreRetriesAFailedWrite(t *testing.T) {
 	if err := os.WriteFile(notADir, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	ci := index.NewChannelIndex(index.PublishImmediately)
+	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
 	in := NewIntake(config.Config{Store: config.StoreConfig{DataDir: notADir}}, "ch", ci)
 
 	out := in.Store(context.Background(), videoTask(1, queue.FormatTS), tsSegment())
@@ -285,7 +285,7 @@ func TestStoreRetriesAFailedWrite(t *testing.T) {
 // Storing a segment expires what its arrival pushed out of the window.
 func TestStoreExpiresWhatLeftTheWindow(t *testing.T) {
 	dir := t.TempDir()
-	ci := index.NewChannelIndex(index.PublishImmediately)
+	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
 	in := NewIntake(config.Config{
 		Store:  config.StoreConfig{DataDir: dir},
 		Window: config.WindowConfig{Depth: 4 * time.Second},
@@ -336,8 +336,9 @@ func gone(t *testing.T, path string) bool {
 func TestStoreDeletesAPeriodThatStoppedReceivingSegments(t *testing.T) {
 	t.Skip("W6a step 5")
 	dir := t.TempDir()
-	ci := index.NewChannelIndex(index.PublishImmediately)
-	in := NewIntake(onExpireConfig(dir, 4*time.Second), "ch", ci)
+	cfg := onExpireConfig(dir, 4*time.Second)
+	ci := index.NewChannelIndex(index.PublishImmediately, Retention(cfg))
+	in := NewIntake(cfg, "ch", ci)
 
 	var aPaths []string
 	for n := uint64(0); n < 3; n++ {
@@ -379,13 +380,14 @@ func TestStoreDeletesWhatTheRingEvicted(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			ci := index.NewChannelIndex(tc.policy)
+			// An hour's window holds all 121 segments: only the ring (120)
+			// can make 0 leave.
+			cfg := onExpireConfig(dir, time.Hour)
+			ci := index.NewChannelIndex(tc.policy, Retention(cfg))
 			if tc.policy == index.PublishAVBarrier {
 				ci.Period("0").AS("1").SetMediaType(index.MediaAudio)
 			}
-			// An hour's window holds all 121 segments: only the ring (120)
-			// can make 0 leave.
-			in := NewIntake(onExpireConfig(dir, time.Hour), "ch", ci)
+			in := NewIntake(cfg, "ch", ci)
 			for n := uint64(0); n < 121; n++ {
 				storeTS(t, in, videoTask(n, queue.FormatTS))
 			}
@@ -421,7 +423,7 @@ func TestProcessorActsOnTheOutcome(t *testing.T) {
 			}
 			broker := queue.NewBroker(4)
 			prog := progress.New()
-			p := NewProcessor(config.Config{Store: config.StoreConfig{DataDir: dir}}, "ch", index.NewChannelIndex(index.PublishImmediately), broker)
+			p := NewProcessor(config.Config{Store: config.StoreConfig{DataDir: dir}}, "ch", index.NewChannelIndex(index.PublishImmediately, index.Retention{}), broker)
 			p.SetProgress(prog)
 			task := videoTask(1, queue.FormatTS)
 

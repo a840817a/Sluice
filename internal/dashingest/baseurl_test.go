@@ -15,7 +15,7 @@ import (
 // baseURLWatcher is a watcher whose manifest lives at mpdURL.
 func baseURLWatcher(mpdURL string) *Watcher {
 	return NewWatcher(config.Config{Origin: config.OriginConfig{SourceURL: mpdURL}},
-		"ch", nil, index.NewChannelIndex(index.PublishAVBarrier), queue.NewBroker(0))
+		"ch", nil, index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), queue.NewBroker(0))
 }
 
 // tasksByRep groups tasks by representation ID, in discovery order.

@@ -12,7 +12,7 @@ func TestCommitPublishesUnderTheIndexPolicy(t *testing.T) {
 	seg := SegmentState{SegNo: 1, StartPTS: 0, EndPTS: 90000, Timescale: 90000}
 
 	t.Run("A/V barrier", func(t *testing.T) {
-		ci := NewChannelIndex(PublishAVBarrier)
+		ci := NewChannelIndex(PublishAVBarrier, Retention{})
 		ci.Period("p").AS("1").SetMediaType(MediaAudio)
 		if got := ci.Commit(video, 8, seg); !got.New || got.Published != 0 {
 			t.Errorf("video before its audio = %+v, want new and nothing published", got)
@@ -25,7 +25,7 @@ func TestCommitPublishesUnderTheIndexPolicy(t *testing.T) {
 		}
 	})
 	t.Run("immediately", func(t *testing.T) {
-		ci := NewChannelIndex(PublishImmediately)
+		ci := NewChannelIndex(PublishImmediately, Retention{})
 		ci.Period("p").AS("1").SetMediaType(MediaAudio)
 		if got := ci.Commit(video, 8, seg); !got.New || got.Published != 1 {
 			t.Errorf("video before its audio = %+v, want new and published", got)
@@ -39,7 +39,7 @@ func TestCommitPublishesUnderTheIndexPolicy(t *testing.T) {
 // A segment still in the ring is held whatever its status, Expired included,
 // and the list comes back in SegNo order however the segments arrived.
 func TestHeldCountsEveryStatus(t *testing.T) {
-	ci := NewChannelIndex(PublishImmediately)
+	ci := NewChannelIndex(PublishImmediately, Retention{})
 	ref := RepRef{PeriodID: "p", ASID: "0", RepID: "v", MediaType: MediaVideo}
 	publishAll(t, ci, ref,
 		SegmentState{SegNo: 3, EndPTS: 3, Timescale: 1, IV: []byte{9}},

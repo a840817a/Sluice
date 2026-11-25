@@ -24,7 +24,7 @@ func TestGenerateEmptyBaseIsRootRelative(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ci := index.NewChannelIndex(index.PublishAVBarrier)
+	ci := index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})
 	out, err := Generate(p, ci.Snapshot(), GeneratorConfig{ChannelID: "ch1"})
 	if err != nil {
 		t.Fatal(err)
@@ -73,7 +73,7 @@ func TestTimelineSurvivesRelativeBase(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ci := index.NewChannelIndex(index.PublishAVBarrier)
+	ci := index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})
 	as := ci.Period("p0").AS("0")
 	as.SetMediaType(index.MediaVideo)
 	ref := index.RepRef{PeriodID: "p0", ASID: "0", RepID: "v0"}

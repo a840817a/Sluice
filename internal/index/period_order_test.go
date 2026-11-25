@@ -8,7 +8,7 @@ import (
 // HLS names periods by number. Sorted as strings, period 10 would come before
 // period 2, and every consumer of the order would put a later stream first.
 func TestSnapshotOrdersNumericPeriodsNumerically(t *testing.T) {
-	ci := NewChannelIndex(PublishAVBarrier)
+	ci := NewChannelIndex(PublishAVBarrier, Retention{})
 	for _, id := range []string{"10", "2", "0", "1"} {
 		publishAll(t, ci, RepRef{PeriodID: id, ASID: "0", RepID: "v0", MediaType: MediaVideo}, SegmentState{SegNo: 1, EndPTS: 1, Timescale: 1})
 	}
@@ -56,7 +56,7 @@ func TestOrderPeriodIDsPlacesRestartsAfterTheirPeriod(t *testing.T) {
 // later period's segments from it, and a shrinking range would renumber them
 // while a live window slides.
 func TestSegNoRangeSurvivesEviction(t *testing.T) {
-	rep := NewChannelIndex(PublishAVBarrier).Period("0").AS("0").rep("v0", 2)
+	rep := NewChannelIndex(PublishAVBarrier, Retention{}).Period("0").AS("0").rep("v0", 2)
 	if _, _, ok := rep.SegNoRange(); ok {
 		t.Fatal("an empty representation reported a range")
 	}
@@ -79,7 +79,7 @@ func TestSegNoRangeSurvivesEviction(t *testing.T) {
 // EXT-X-DISCONTINUITY-SEQUENCE must keep counting one whose segment has been
 // evicted. Only publication records one, and a restored segment counts.
 func TestDiscontinuitiesSurviveEviction(t *testing.T) {
-	ci := NewChannelIndex(PublishAVBarrier)
+	ci := NewChannelIndex(PublishAVBarrier, Retention{})
 	rep := ci.Period("0").AS("0").rep("v0", 2)
 	publishAll(t, ci, RepRef{PeriodID: "0", ASID: "0", RepID: "v0", MediaType: MediaVideo}, SegmentState{SegNo: 9, EndPTS: 1, Timescale: 1, Discontinuity: true})
 	for n := uint64(10); n <= 14; n++ {
