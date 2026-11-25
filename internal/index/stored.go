@@ -15,3 +15,19 @@ func RecordOf(seg SegmentState) store.SegmentMeta {
 		IV:            seg.IV,
 	}
 }
+
+// stateOf is the committed state a rebuild gives a segment read back from
+// disk.
+func stateOf(s store.StoredSegment) SegmentState {
+	return SegmentState{
+		SegNo:         s.SegNo,
+		StartPTS:      s.StartPTS,
+		EndPTS:        s.EndPTS,
+		Timescale:     s.Timescale,
+		Path:          s.Path,
+		InitPath:      s.InitPath,
+		Discontinuity: s.Discontinuity,
+		KeyURI:        s.KeyURI,
+		IV:            s.IV,
+	}
+}
