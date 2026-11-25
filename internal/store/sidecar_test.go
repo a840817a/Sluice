@@ -26,14 +26,14 @@ func TestSidecarAppendAndRead(t *testing.T) {
 		meta(12, 1080000, 1620000),
 	}
 	for _, m := range want {
-		if err := AppendSegmentMeta(path, m); err != nil {
-			t.Fatalf("AppendSegmentMeta: %v", err)
+		if err := appendSegmentMeta(path, m); err != nil {
+			t.Fatalf("appendSegmentMeta: %v", err)
 		}
 	}
 
-	got, err := ReadSegmentMeta(path)
+	got, err := readSegmentMeta(path)
 	if err != nil {
-		t.Fatalf("ReadSegmentMeta: %v", err)
+		t.Fatalf("readSegmentMeta: %v", err)
 	}
 	if len(got) != len(want) {
 		t.Fatalf("read %d records, want %d", len(got), len(want))
@@ -57,13 +57,13 @@ func TestSidecarRoundTripsAllFields(t *testing.T) {
 		KeyURI:        "https://drm.example.com/k1.bin",
 		IV:            []byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
 	}
-	if err := AppendSegmentMeta(path, want); err != nil {
-		t.Fatalf("AppendSegmentMeta: %v", err)
+	if err := appendSegmentMeta(path, want); err != nil {
+		t.Fatalf("appendSegmentMeta: %v", err)
 	}
 
-	got, err := ReadSegmentMeta(path)
+	got, err := readSegmentMeta(path)
 	if err != nil {
-		t.Fatalf("ReadSegmentMeta: %v", err)
+		t.Fatalf("readSegmentMeta: %v", err)
 	}
 	if len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 		t.Errorf("round trip = %+v, want %+v", got, want)
@@ -73,9 +73,9 @@ func TestSidecarRoundTripsAllFields(t *testing.T) {
 func TestSidecarMissingFileIsNotAnError(t *testing.T) {
 	// A representation that has never committed a segment simply has no
 	// sidecar; that must read as empty rather than failing the whole rebuild.
-	got, err := ReadSegmentMeta(filepath.Join(t.TempDir(), "absent.jsonl"))
+	got, err := readSegmentMeta(filepath.Join(t.TempDir(), "absent.jsonl"))
 	if err != nil {
-		t.Fatalf("ReadSegmentMeta on a missing file = %v, want nil", err)
+		t.Fatalf("readSegmentMeta on a missing file = %v, want nil", err)
 	}
 	if len(got) != 0 {
 		t.Errorf("got %d records, want 0", len(got))
@@ -87,7 +87,7 @@ func TestSidecarSkipsTornFinalLine(t *testing.T) {
 	// must still be recoverable.
 	path := filepath.Join(t.TempDir(), "segments.jsonl")
 	for _, m := range []SegmentMeta{meta(1, 0, 100), meta(2, 100, 200)} {
-		if err := AppendSegmentMeta(path, m); err != nil {
+		if err := appendSegmentMeta(path, m); err != nil {
 			t.Fatalf("append: %v", err)
 		}
 	}
@@ -98,9 +98,9 @@ func TestSidecarSkipsTornFinalLine(t *testing.T) {
 	f.WriteString(`{"n":3,"s":200,"e":`) // truncated mid-object
 	f.Close()
 
-	got, err := ReadSegmentMeta(path)
+	got, err := readSegmentMeta(path)
 	if err != nil {
-		t.Fatalf("ReadSegmentMeta: %v", err)
+		t.Fatalf("readSegmentMeta: %v", err)
 	}
 	if len(got) != 2 {
 		t.Fatalf("recovered %d records, want 2 (torn line skipped)", len(got))
@@ -120,9 +120,9 @@ not json at all
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	got, err := ReadSegmentMeta(path)
+	got, err := readSegmentMeta(path)
 	if err != nil {
-		t.Fatalf("ReadSegmentMeta: %v", err)
+		t.Fatalf("readSegmentMeta: %v", err)
 	}
 	if len(got) != 2 {
 		t.Fatalf("recovered %d records, want 2", len(got))
@@ -133,20 +133,20 @@ func TestSidecarLaterRecordWinsForSameSegment(t *testing.T) {
 	// A segment refetched after an expiry is appended again. The newest record
 	// must be the one that survives.
 	path := filepath.Join(t.TempDir(), "segments.jsonl")
-	if err := AppendSegmentMeta(path, meta(5, 0, 100)); err != nil {
+	if err := appendSegmentMeta(path, meta(5, 0, 100)); err != nil {
 		t.Fatal(err)
 	}
-	if err := AppendSegmentMeta(path, meta(5, 999, 1999)); err != nil {
+	if err := appendSegmentMeta(path, meta(5, 999, 1999)); err != nil {
 		t.Fatal(err)
 	}
 
-	got, err := ReadSegmentMeta(path)
+	got, err := readSegmentMeta(path)
 	if err != nil {
-		t.Fatalf("ReadSegmentMeta: %v", err)
+		t.Fatalf("readSegmentMeta: %v", err)
 	}
-	byID := SegmentMetaByNo(got)
+	byID := segmentMetaByNo(got)
 	if len(byID) != 1 {
-		t.Fatalf("SegmentMetaByNo returned %d entries, want 1", len(byID))
+		t.Fatalf("segmentMetaByNo returned %d entries, want 1", len(byID))
 	}
 	if byID[5].StartPTS != 999 {
 		t.Errorf("StartPTS = %d, want the later record's 999", byID[5].StartPTS)
@@ -156,20 +156,20 @@ func TestSidecarLaterRecordWinsForSameSegment(t *testing.T) {
 func TestCompactSegmentMetaDropsVanishedSegments(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "segments.jsonl")
 	for i := uint64(1); i <= 5; i++ {
-		if err := AppendSegmentMeta(path, meta(i, int64(i)*100, int64(i+1)*100)); err != nil {
+		if err := appendSegmentMeta(path, meta(i, int64(i)*100, int64(i+1)*100)); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	// Segments 1 and 2 were expired off disk.
 	keep := func(segNo uint64) bool { return segNo >= 3 }
-	if err := CompactSegmentMeta(path, keep); err != nil {
-		t.Fatalf("CompactSegmentMeta: %v", err)
+	if err := compactSegmentMeta(path, keep); err != nil {
+		t.Fatalf("compactSegmentMeta: %v", err)
 	}
 
-	got, err := ReadSegmentMeta(path)
+	got, err := readSegmentMeta(path)
 	if err != nil {
-		t.Fatalf("ReadSegmentMeta: %v", err)
+		t.Fatalf("readSegmentMeta: %v", err)
 	}
 	if len(got) != 3 {
 		t.Fatalf("after compaction %d records, want 3", len(got))
@@ -181,10 +181,10 @@ func TestCompactSegmentMetaDropsVanishedSegments(t *testing.T) {
 	}
 
 	// The file must still be appendable and readable afterwards.
-	if err := AppendSegmentMeta(path, meta(6, 600, 700)); err != nil {
+	if err := appendSegmentMeta(path, meta(6, 600, 700)); err != nil {
 		t.Fatalf("append after compaction: %v", err)
 	}
-	got, _ = ReadSegmentMeta(path)
+	got, _ = readSegmentMeta(path)
 	if len(got) != 4 {
 		t.Errorf("after post-compaction append: %d records, want 4", len(got))
 	}
@@ -195,17 +195,17 @@ func TestCompactSegmentMetaDedupes(t *testing.T) {
 	// collapse to the newest.
 	path := filepath.Join(t.TempDir(), "segments.jsonl")
 	for i := 0; i < 10; i++ {
-		if err := AppendSegmentMeta(path, meta(1, int64(i), int64(i)+1)); err != nil {
+		if err := appendSegmentMeta(path, meta(1, int64(i), int64(i)+1)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := CompactSegmentMeta(path, func(uint64) bool { return true }); err != nil {
-		t.Fatalf("CompactSegmentMeta: %v", err)
+	if err := compactSegmentMeta(path, func(uint64) bool { return true }); err != nil {
+		t.Fatalf("compactSegmentMeta: %v", err)
 	}
 
-	got, err := ReadSegmentMeta(path)
+	got, err := readSegmentMeta(path)
 	if err != nil {
-		t.Fatalf("ReadSegmentMeta: %v", err)
+		t.Fatalf("readSegmentMeta: %v", err)
 	}
 	if len(got) != 1 {
 		t.Fatalf("after compaction %d records, want 1", len(got))
@@ -216,7 +216,7 @@ func TestCompactSegmentMetaDedupes(t *testing.T) {
 }
 
 func TestCompactSegmentMetaOnMissingFile(t *testing.T) {
-	err := CompactSegmentMeta(filepath.Join(t.TempDir(), "absent.jsonl"), func(uint64) bool { return true })
+	err := compactSegmentMeta(filepath.Join(t.TempDir(), "absent.jsonl"), func(uint64) bool { return true })
 	if err != nil {
 		t.Errorf("compacting a missing sidecar = %v, want nil", err)
 	}

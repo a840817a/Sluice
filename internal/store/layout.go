@@ -31,12 +31,12 @@ var segmentExts = []string{ExtFMP4, ExtTS, ExtVTT}
 // SegmentOnDisk reports whether the representation directory dir holds
 // segment segNo, in any stored format.
 func SegmentOnDisk(dir string, segNo uint64) bool {
-	_, ok := SegmentFile(dir, segNo)
+	_, ok := segmentFile(dir, segNo)
 	return ok
 }
 
-// SegmentFile is SegmentOnDisk that also returns the path of the file found.
-func SegmentFile(dir string, segNo uint64) (string, bool) {
+// segmentFile is SegmentOnDisk that also returns the path of the file found.
+func segmentFile(dir string, segNo uint64) (string, bool) {
 	for _, ext := range segmentExts {
 		p := filepath.Join(dir, fmt.Sprintf("%d%s", segNo, ext))
 		if _, err := os.Stat(p); err == nil {

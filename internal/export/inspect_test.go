@@ -166,7 +166,7 @@ func TestInspectReasons(t *testing.T) {
 			clear(t, dir)
 			// Only the video marks a discontinuity before segment 3.
 			l := loc(dir, "c", "p", videoRep)
-			if err := store.AppendSegmentMeta(l.SidecarPath(), store.SegmentMeta{SegNo: 3, Discontinuity: true}); err != nil {
+			if err := l.AppendRecord(store.SegmentMeta{SegNo: 3, Discontinuity: true}); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -209,7 +209,7 @@ func TestInspectDiscontinuitiesAlignedByOrdinal(t *testing.T) {
 	dir := t.TempDir()
 	seed(t, dir, "c", "p", "clear", videoRep, audioRep)
 	for _, r := range []fixRep{videoRep, audioRep} {
-		if err := store.AppendSegmentMeta(loc(dir, "c", "p", r).SidecarPath(), store.SegmentMeta{SegNo: 3, Discontinuity: true}); err != nil {
+		if err := loc(dir, "c", "p", r).AppendRecord(store.SegmentMeta{SegNo: 3, Discontinuity: true}); err != nil {
 			t.Fatal(err)
 		}
 	}

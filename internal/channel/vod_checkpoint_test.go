@@ -19,8 +19,10 @@ func TestCheckpointVODMediaRepairsHLSSidecarsPerRepresentation(t *testing.T) {
 	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
 	rt := &Runtime{ID: "channel", Index: ci, Source: hlsSource{w: &hlsingest.Watcher{}}}
 
-	videoPath := store.RepLocation{DataDir: dir, ChannelID: rt.ID, PeriodID: "p0", MediaType: index.MediaVideo, ASID: "0", RepID: "v0"}.SegmentPath(7, store.ExtTS)
-	audioPath := store.RepLocation{DataDir: dir, ChannelID: rt.ID, PeriodID: "p0", MediaType: index.MediaAudio, ASID: "1", RepID: "a0"}.SegmentPath(9, store.ExtTS)
+	videoLoc := store.RepLocation{DataDir: dir, ChannelID: rt.ID, PeriodID: "p0", MediaType: index.MediaVideo, ASID: "0", RepID: "v0"}
+	audioLoc := store.RepLocation{DataDir: dir, ChannelID: rt.ID, PeriodID: "p0", MediaType: index.MediaAudio, ASID: "1", RepID: "a0"}
+	videoPath := videoLoc.SegmentPath(7, store.ExtTS)
+	audioPath := audioLoc.SegmentPath(9, store.ExtTS)
 	for _, path := range []string{videoPath, audioPath} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatalf("mkdir %s: %v", path, err)
@@ -46,21 +48,22 @@ func TestCheckpointVODMediaRepairsHLSSidecarsPerRepresentation(t *testing.T) {
 
 	for _, tc := range []struct {
 		path      string
+		loc       store.RepLocation
 		segNo     uint64
 		timescale uint32
 		keyURI    string
 	}{
-		{videoPath, 7, 90_000, ""},
-		{audioPath, 9, 48_000, "https://keys.example.test/a"},
+		{videoPath, videoLoc, 7, 90_000, ""},
+		{audioPath, audioLoc, 9, 48_000, "https://keys.example.test/a"},
 	} {
-		records, err := store.ReadSegmentMeta(filepath.Join(filepath.Dir(tc.path), store.SidecarFileName))
+		records, err := tc.loc.Records()
 		if err != nil {
 			t.Fatalf("read sidecar for %s: %v", tc.path, err)
 		}
 		if len(records) != 1 {
 			t.Fatalf("sidecar for %s has %d records, want 1", tc.path, len(records))
 		}
-		if got := records[0]; got.SegNo != tc.segNo || got.Timescale != tc.timescale || got.KeyURI != tc.keyURI {
+		if got := records[tc.segNo]; got.SegNo != tc.segNo || got.Timescale != tc.timescale || got.KeyURI != tc.keyURI {
 			t.Errorf("sidecar for %s = %+v, want seg=%d timescale=%d key=%q", tc.path, got, tc.segNo, tc.timescale, tc.keyURI)
 		}
 	}
@@ -99,7 +102,8 @@ func TestCheckpointVODMediaRetriesAfterBlockedSidecarPath(t *testing.T) {
 	m := newTestManager(t, gocfg.Config{Store: gocfg.StoreConfig{DataDir: dir}})
 	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
 	rt := &Runtime{ID: "channel", Index: ci, Source: hlsSource{w: &hlsingest.Watcher{}}}
-	path := store.RepLocation{DataDir: dir, ChannelID: rt.ID, PeriodID: "p0", MediaType: index.MediaVideo, ASID: "0", RepID: "v0"}.SegmentPath(7, store.ExtTS)
+	l := store.RepLocation{DataDir: dir, ChannelID: rt.ID, PeriodID: "p0", MediaType: index.MediaVideo, ASID: "0", RepID: "v0"}
+	path := l.SegmentPath(7, store.ExtTS)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -123,11 +127,11 @@ func TestCheckpointVODMediaRetriesAfterBlockedSidecarPath(t *testing.T) {
 	if w := m.vod.checkpointMedia(rt); len(w) != 0 {
 		t.Fatalf("checkpointMedia retry warnings: %q", w)
 	}
-	records, err := store.ReadSegmentMeta(sidecar)
+	records, err := l.Records()
 	if err != nil {
 		t.Fatalf("read repaired sidecar: %v", err)
 	}
-	if len(records) != 1 || records[0].SegNo != 7 {
+	if _, ok := records[7]; len(records) != 1 || !ok {
 		t.Errorf("repaired sidecar = %+v, want segment 7", records)
 	}
 }
