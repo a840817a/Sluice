@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"sort"
 	"sync"
 	"time"
 
@@ -68,7 +67,10 @@ func (w *Watcher) OnFirstMPD(fn func()) { w.firstMPD = fn }
 // in the segment fetcher: an origin that requires an auth header for segments
 // almost always requires it for the manifest too.
 func NewWatcher(cfg config.Config, channelID string, origin *fetch.Origin, ci *index.ChannelIndex, broker *queue.Broker) *Watcher {
-	lk, _ := snapshotTrackedSegments(channelID, ci)
+	lk := make(map[string]uint64)
+	for k, r := range readHoldings(channelID, ci, nil) {
+		lk[k] = r.storedMax
+	}
 
 	return &Watcher{
 		cfg:       cfg,
@@ -168,7 +170,7 @@ func (w *Watcher) Run(ctx context.Context) error {
 // lists for them above the highest one the index tracks, as for a
 // representation seen for the first time when it tracks none. A dropped
 // segment below the highest tracked one needs nothing: every poll offers it
-// again, as long as the MPD still lists it (shouldFetchDynamicSegment).
+// again, as long as the MPD still lists it (holdings.wants).
 //
 // A static MPD is not polled again, so Rediscover enumerates the last one
 // once more for those representations, in the background, while the Run
@@ -179,14 +181,14 @@ func (w *Watcher) Rediscover(repKeys []string) {
 	if len(repKeys) == 0 {
 		return
 	}
-	var presentMax map[string]uint64
+	var stored holdings
 	if w.ci != nil {
-		presentMax, _ = snapshotTrackedSegments(w.channelID, w.ci)
+		stored = readHoldings(w.channelID, w.ci, nil)
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, k := range repKeys {
-		if held := presentMax[k]; held > 0 && held < w.lastKnown[k] {
+		if held := stored[k].storedMax; held > 0 && held < w.lastKnown[k] {
 			w.lastKnown[k] = held
 		} else if held == 0 {
 			delete(w.lastKnown, k)
@@ -208,8 +210,7 @@ func (w *Watcher) Rediscover(repKeys []string) {
 // rediscoverStatic pushes the segments of static MPD p for the
 // representations want names that are not on disk.
 func (w *Watcher) rediscoverStatic(ctx context.Context, p *imdp.ParsedMPD, want map[string]bool) {
-	tasks, _ := w.discoverTasks(ctx, p, time.Now(), nil, nil, nil)
-	for _, t := range tasks {
+	for _, t := range w.discoverTasks(ctx, p, time.Now(), nil).tasks {
 		if !want[t.RepKey()] {
 			continue
 		}
@@ -257,26 +258,25 @@ func (w *Watcher) fetchMPD(ctx context.Context) (*imdp.ParsedMPD, []byte, error)
 // enqueues the segments the accepted MPD lists.
 func (w *Watcher) processMPD(ctx context.Context, origin *imdp.ParsedMPD, raw []byte) {
 	now := time.Now()
-	presentMax, knownSegs := snapshotTrackedSegments(w.channelID, w.ci)
 
 	w.mu.Lock()
 	first := w.firstMPD
 	w.firstMPD = nil
-	snapshot := make(map[string]uint64, len(w.lastKnown))
+	enqueued := make(map[string]uint64, len(w.lastKnown))
 	for k, v := range w.lastKnown {
-		snapshot[k] = v
+		enqueued[k] = v
 	}
 	w.mu.Unlock()
 	// What the gateway holds or has queued for a representation, from which
 	// Accept starts a restart period (ADR-0007). It reads only copies:
 	// Accept must not take w.mu.
-	held := func(k string) uint64 { return max(presentMax[k], snapshot[k]) }
-	p := w.desc.Accept(raw, origin, held, now)
+	held := readHoldings(w.channelID, w.ci, enqueued)
+	p := w.desc.Accept(raw, origin, held.top, now)
 	if first != nil {
 		first()
 	}
 
-	tasks, truncated := w.discoverTasks(ctx, p, now, snapshot, presentMax, knownSegs)
+	pl := w.discoverTasks(ctx, p, now, held)
 
 	// A static MPD names its whole asset in one pass, and static discovery does
 	// not filter out what is already on disk, so the task count here is the
@@ -284,15 +284,15 @@ func (w *Watcher) processMPD(ctx context.Context, origin *imdp.ParsedMPD, raw []
 	// download bar. A dynamic MPD deliberately gets none: a live stream has no
 	// total, and inventing one is the bug this reporting replaces.
 	if p.Type == imdp.PresentationStatic {
-		w.prog.SetExpectedTotal(uint64(len(tasks)))
-		if truncated {
+		w.prog.SetExpectedTotal(pl.total)
+		if pl.capped {
 			w.prog.MarkCapped()
 		}
 	}
 
-	// Fed in presentation order, as discoverTasks returns them, so a bounded
+	// Fed in presentation order, as planMPD returns them, so a bounded
 	// queue holds every representation's next segments.
-	for _, t := range tasks {
+	for _, t := range pl.tasks {
 		if p.Type == imdp.PresentationStatic {
 			if !w.broker.PushPreserving(ctx, t) {
 				return // context cancelled mid-enumeration; Run reports it
@@ -300,7 +300,7 @@ func (w *Watcher) processMPD(ctx context.Context, origin *imdp.ParsedMPD, raw []
 		} else {
 			w.broker.Push(t)
 		}
-		// Update lastKnown using the same rep-level key format as DiscoverTasks.
+		// Update lastKnown using the same rep-level key format as planMPD.
 		rk := t.RepKey()
 		w.mu.Lock()
 		if t.SegNo > w.lastKnown[rk] {
@@ -315,175 +315,19 @@ func (w *Watcher) processMPD(ctx context.Context, origin *imdp.ParsedMPD, raw []
 	}
 }
 
-// discoverTasks returns the segment tasks p lists, of every addressing
-// scheme, in presentation order (lowest Priority first), and whether
-// DiscoverTasks truncated them. now and the arguments after it filter a
-// dynamic MPD's segments as DiscoverTasks describes.
-func (w *Watcher) discoverTasks(ctx context.Context, p *imdp.ParsedMPD, now time.Time, lastKnown, presentMax map[string]uint64, knownSegs map[string]map[uint64]struct{}) ([]*queue.SegmentTask, bool) {
-	// Collect tasks from SegmentTemplate and SegmentList representations.
-	tasks, truncated, listed := DiscoverTasks(p, w.cfg.Origin.SourceURL, w.channelID, now, lastKnown, presentMax, knownSegs)
-
-	// Collect tasks from SegmentBase representations (requires sidx fetch).
-	sbTasks, sbInits := w.discoverSegmentBaseTasks(ctx, p, w.cfg.Origin.SourceURL, now, lastKnown, presentMax, knownSegs)
-	tasks = append(tasks, sbTasks...)
-	shareASInits(p, tasks, listed, sbInits)
-
-	// The broker is fed in presentation order rather than one representation
-	// at a time. Discovery walks period → AdaptationSet → Representation, so
-	// its natural output is every segment of the first representation, then
-	// the next — and while the whole asset fits in the queue that does not
-	// matter, because the broker is a priority queue and pops by segment
-	// number anyway.
-	//
-	// A bounded queue removes that safety net: what has not been pushed
-	// cannot be chosen, so a representation-at-a-time feed leaves the queue
-	// holding only the first representation while the rest of the asset
-	// waits. Audio, discovered last, would not start until the video was
-	// nearly done — and with no audio to align against, the A/V barrier
-	// publishes nothing, so an ingest that is visibly progressing stays
-	// unplayable until the end.
-	sort.SliceStable(tasks, func(i, j int) bool { return tasks[i].Priority < tasks[j].Priority })
-	return tasks, truncated
-}
-
-// discoverSegmentBaseTasks fetches sidx boxes for all SegmentBase representations
-// in the parsed MPD and returns one SegmentTask per subsegment, and the init
-// of every addressable SegmentBase representation by AdaptationSet, including
-// one whose index could not be read this pass (see DiscoverTasks).
-func (w *Watcher) discoverSegmentBaseTasks(
-	ctx context.Context,
-	p *imdp.ParsedMPD,
-	mpdURL string,
-	now time.Time,
-	lastKnown map[string]uint64,
-	presentMax map[string]uint64,
-	knownSegs map[string]map[uint64]struct{},
-) ([]*queue.SegmentTask, InitLists) {
-	var tasks []*queue.SegmentTask
-	inits := InitLists{}
-	deadline := liveDeadline(p, now)
-
-	for _, period := range p.Periods {
-		for _, as := range period.AdaptationSets {
-			// As in DiscoverTasks, every task of the AdaptationSet locates
-			// the init of each of its representations.
-			asStart := len(tasks)
-			var asInits []queue.InitRef
-
-			for _, rep := range as.Representations {
-				a := p.Addressing(mpdURL, period, as, rep)
-				if a.Scheme() != imdp.SchemeBase {
-					continue
-				}
-				idx, ok := a.Index()
-				if !ok {
-					slog.Warn("SegmentBase rep has no addressable index, skipping",
-						"channel", w.channelID, "rep", rep.ID)
-					continue
-				}
-
-				init, _ := a.Init()
-				if init.Range == (imdp.ByteRange{}) {
-					// No initRange specified: probe the first 64 KB of the file
-					// to find the moov box boundaries, avoiding a full-file download.
-					const initProbeSize = 65535
-					probeData, err := w.fetchRange(ctx, init.URL, 0, initProbeSize)
-					if err == nil {
-						if s, e, ok := validate.FindMoovRange(probeData); ok {
-							init.Range = imdp.ByteRange{Start: s, End: e}
-						}
-						// If moov extends beyond the probe window, leave the End at 0
-						// so the fetcher falls back to a full-file download.
-					}
-				}
-
-				// The init is listed even if the index below cannot be read:
-				// the AdaptationSet is decided from every representation.
-				asInits = append(asInits, queue.InitRef{
-					RepID: rep.ID, InitURL: init.URL, InitRangeStart: init.Range.Start, InitRangeEnd: init.Range.End,
-				})
-
-				// Fetch the sidx bytes.
-				data, err := w.fetchRange(ctx, idx.URL, idx.Range.Start, idx.Range.End)
-				if err != nil {
-					slog.Warn("SegmentBase sidx fetch failed",
-						"channel", w.channelID,
-						"rep", rep.ID,
-						"url", idx.URL,
-						"err", err,
-					)
-					continue
-				}
-
-				// Parse sidx to enumerate subsegments.
-				segs, err := a.IndexedSegments(data)
-				if err != nil {
-					slog.Warn("SegmentBase sidx parse failed",
-						"rep", rep.ID, "err", err)
-					continue
-				}
-
-				rk := repKey(w.channelID, period.ID, as.ID, rep.ID)
-				for _, seg := range segs {
-					segNo := seg.Number
-					if p.Type == imdp.PresentationDynamic &&
-						!shouldFetchDynamicSegment(rk, segNo, lastKnown, presentMax, knownSegs) {
-						continue
-					}
-					// Match SegmentTemplate/SegmentList scheduling: oldest
-					// in-window segments are fetched first so they do not
-					// disappear from the origin's DVR window.
-					priority := int(segNo - 1)
-					tasks = append(tasks, &queue.SegmentTask{
-						ChannelID:      w.channelID,
-						PeriodID:       period.ID,
-						ASID:           as.ID,
-						RepID:          rep.ID,
-						MediaType:      string(as.MediaType),
-						SegNo:          segNo,
-						URL:            seg.Media.URL,
-						RangeStart:     seg.Media.Range.Start,
-						RangeEnd:       seg.Media.Range.End,
-						InitURL:        init.URL,
-						InitRangeStart: init.Range.Start,
-						InitRangeEnd:   init.Range.End,
-						FallbackURLs:   seg.Media.Fallbacks,
-						Priority:       priority,
-						Deadline:       deadline,
-						Duration:       seg.Duration,
-						Timescale:      seg.Timescale,
-					})
-				}
-			}
-			for _, t := range tasks[asStart:] {
-				t.ASInits = asInits
-			}
-			if len(asInits) > 0 {
-				inits[ASRef{PeriodID: period.ID, ASID: as.ID}] = asInits
-			}
-		}
-	}
-	return tasks, inits
-}
-
-func snapshotTrackedSegments(channelID string, ci *index.ChannelIndex) (map[string]uint64, map[string]map[uint64]struct{}) {
-	maxByRep := make(map[string]uint64)
-	segNosByRep := make(map[string]map[uint64]struct{})
-
-	ci.ForEachRep(func(ref index.RepRef, rep *index.RepresentationState) {
-		held := rep.Held()
-		if len(held) == 0 || held[len(held)-1].SegNo == 0 {
-			return
-		}
-		segNos := make(map[uint64]struct{}, len(held))
-		for _, s := range held {
-			segNos[s.SegNo] = struct{}{}
-		}
-		rk := repKey(channelID, ref.PeriodID, ref.ASID, ref.RepID)
-		maxByRep[rk] = held[len(held)-1].SegNo
-		segNosByRep[rk] = segNos
+// discoverTasks plans the segment tasks p lists, of every addressing scheme,
+// reading the SegmentBase representations' indexes from the origin. held
+// filters a dynamic MPD's segments as planMPD describes.
+func (w *Watcher) discoverTasks(ctx context.Context, p *imdp.ParsedMPD, now time.Time, held holdings) plan {
+	mpdURL := w.cfg.Origin.SourceURL
+	return planMPD(planInput{
+		mpd:       p,
+		mpdURL:    mpdURL,
+		channelID: w.channelID,
+		held:      held,
+		now:       now,
+		indexes:   w.fetchIndexes(ctx, segmentBaseFetches(p, mpdURL, w.channelID)),
 	})
-	return maxByRep, segNosByRep
 }
 
 // fetchIndexes reads, for each of fs, the index of its representation, and

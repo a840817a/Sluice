@@ -28,6 +28,16 @@ func segNos(pl plan, repID string) []uint64 {
 	return out
 }
 
+// heldThrough holds, as enqueued, every segment up to n of every
+// representation p plans.
+func heldThrough(p *imdp.ParsedMPD, mpdURL string, n uint64) holdings {
+	h := holdings{}
+	for _, task := range planMPD(planInput{mpd: p, mpdURL: mpdURL, channelID: "ch1", now: planNow}).tasks {
+		h[task.RepKey()] = repHolding{enqueued: n}
+	}
+	return h
+}
+
 // sidxOf is the sidx a segmentBaseFile holds, as fetchIndexes returns it.
 func sidxOf(file []byte, idxStart, idxEnd uint64) []byte { return file[idxStart : idxEnd+1] }
 
@@ -90,6 +100,9 @@ func TestPlanMPD(t *testing.T) {
 	file, idxStart, idxEnd := segmentBaseFile(t, 1000, 2000, 1500)
 	sbMPD := parseMPD(t, segmentBaseMPDFor("https://origin.example.com/video.mp4", idxStart, idxEnd))
 	sbRep := repKey("ch1", "p0", "0", "v0")
+	dynamicSBMPD := parseMPD(t, strings.Replace(
+		segmentBaseMPDFor("https://origin.example.com/video.mp4", idxStart, idxEnd),
+		`type="static"`, `type="dynamic" availabilityStartTime="2026-01-01T00:00:00Z"`, 1))
 	mixedMPD := parseMPD(t, mixedAddressingMPD("https://origin.example.com/b0.mp4", idxStart, idxEnd))
 	mixedB0 := repKey("ch1", "p0", "0", "b0")
 
@@ -128,7 +141,7 @@ func TestPlanMPD(t *testing.T) {
 		{
 			name: "static plan lists what is held again",
 			in: planInput{mpd: staticManifest, mpdURL: "https://origin.example.com/manifest.mpd",
-				held: holdings{repKey("ch1", "p0", "0", "0"): {enqueued: 15}}},
+				held: heldThrough(staticManifest, "https://origin.example.com/manifest.mpd", 15)},
 			check: func(t *testing.T, pl plan) {
 				if len(pl.tasks) != 75 {
 					t.Errorf("tasks = %d, want all 75 again", len(pl.tasks))
@@ -209,6 +222,20 @@ func TestPlanMPD(t *testing.T) {
 			},
 		},
 		{
+			name: "dynamic SegmentBase plan lists only what is newer than enqueued",
+			in: planInput{mpd: dynamicSBMPD, mpdURL: "https://origin.example.com/manifest.mpd", channelID: "ch1",
+				held: holdings{sbRep: {enqueued: 2}},
+				indexes: map[string]sidxResult{sbRep: {
+					init: imdp.ByteRange{Start: 0, End: sbInitSize - 1},
+					sidx: sidxOf(file, idxStart, idxEnd),
+				}}},
+			check: func(t *testing.T, pl plan) {
+				if len(pl.tasks) != 1 || pl.tasks[0].SegNo != 3 || pl.total != 0 {
+					t.Errorf("tasks = %v, total = %d, want only segment 3 and no total", segNos(pl, "v0"), pl.total)
+				}
+			},
+		},
+		{
 			name: "a SegmentBase representation whose sidx failed has no tasks",
 			in: planInput{mpd: sbMPD, mpdURL: "https://origin.example.com/manifest.mpd", channelID: "ch1",
 				indexes: map[string]sidxResult{sbRep: {
@@ -252,6 +279,11 @@ func TestPlanMPD(t *testing.T) {
 					}
 					if !slices.Equal(got, want) {
 						t.Errorf("task %s/%d lists the inits of %v, want %v", task.RepID, task.SegNo, got, want)
+					}
+					for _, ref := range task.ASInits {
+						if ref.RepID == "b0" && (ref.InitURL != "https://origin.example.com/b0.mp4" || ref.InitRangeStart != 0 || ref.InitRangeEnd != sbInitSize-1) {
+							t.Errorf("b0's init ref = %+v, want b0.mp4 bytes 0-%d", ref, sbInitSize-1)
+						}
 					}
 				}
 				if byRep["t0"] != 2 || byRep["b0"] != 3 || byRep["a0"] != 2 {
@@ -400,12 +432,4 @@ func TestFetchIndexesAsksForTheRangesTheMPDNames(t *testing.T) {
 			t.Errorf("init = %+v, want no range when the probe finds no moov", res.init)
 		}
 	})
-}
-
-func TestSegmentBaseFetchesLeavesOutWhatIsNotAddressable(t *testing.T) {
-	_, idxStart, idxEnd := segmentBaseFile(t, 500)
-	p := parseMPD(t, strings.Replace(segmentBaseMPDFor("", idxStart, idxEnd), "<BaseURL></BaseURL>", "", 1))
-	if fs := segmentBaseFetches(p, "", "ch"); len(fs) != 0 {
-		t.Errorf("fetches = %+v, want none: nothing to resolve the file against", fs)
-	}
 }

@@ -2,6 +2,7 @@ package dashingest
 
 import (
 	"log/slog"
+	"math"
 	"sort"
 	"time"
 
@@ -153,19 +154,7 @@ type plan struct {
 // in in.indexes.
 func planMPD(in planInput) plan {
 	p := in.mpd
-	var lastKnown, presentMax map[string]uint64
-	var knownSegs map[string]map[uint64]struct{}
-	if in.held != nil {
-		lastKnown = make(map[string]uint64, len(in.held))
-		presentMax = make(map[string]uint64, len(in.held))
-		knownSegs = make(map[string]map[uint64]struct{}, len(in.held))
-		for k, r := range in.held {
-			lastKnown[k] = r.enqueued
-			presentMax[k] = r.storedMax
-			knownSegs[k] = r.stored
-		}
-	}
-	tasks, truncated, listed := DiscoverTasks(p, in.mpdURL, in.channelID, in.now, lastKnown, presentMax, knownSegs)
+	tasks, truncated, listed := planListed(in)
 	sbTasks, sbInits := planSegmentBase(in)
 	tasks = append(tasks, sbTasks...)
 	shareASInits(p, tasks, listed, sbInits)
@@ -197,7 +186,7 @@ func planMPD(in planInput) plan {
 // planSegmentBase returns one task per subsegment of the SegmentBase
 // representations whose index in.indexes holds, and the init of every
 // addressable SegmentBase representation by AdaptationSet, including one whose
-// index could not be read (see DiscoverTasks).
+// index could not be read (see planListed).
 func planSegmentBase(in planInput) ([]*queue.SegmentTask, InitLists) {
 	p := in.mpd
 	var tasks []*queue.SegmentTask
@@ -206,7 +195,7 @@ func planSegmentBase(in planInput) ([]*queue.SegmentTask, InitLists) {
 
 	for _, period := range p.Periods {
 		for _, as := range period.AdaptationSets {
-			// As in DiscoverTasks, every task of the AdaptationSet locates
+			// As in planListed, every task of the AdaptationSet locates
 			// the init of each of its representations.
 			asStart := len(tasks)
 			var asInits []queue.InitRef
@@ -284,4 +273,152 @@ func planSegmentBase(in planInput) ([]*queue.SegmentTask, InitLists) {
 		}
 	}
 	return tasks, inits
+}
+
+// planListed returns the tasks of the SegmentTemplate and SegmentList
+// representations of in.mpd, whether any representation's enumeration was
+// truncated at mpd's per-representation cap (making len(tasks) a floor rather
+// than the true segment count), and the inits of the representations these
+// schemes locate, by AdaptationSet, whether or not they have a task this
+// pass. The tasks carry only those in ASInits; planMPD merges them with the
+// SegmentBase ones (shareASInits), since an AdaptationSet may mix them.
+//
+// For a dynamic MPD in.held, when set, drops what the gateway has already
+// enqueued, except a gap inside the current MPD window that is missing on
+// disk below the on-disk high-water mark.
+func planListed(in planInput) ([]*queue.SegmentTask, bool, InitLists) {
+	p, mpdURL, channelID, now := in.mpd, in.mpdURL, in.channelID, in.now
+	var tasks []*queue.SegmentTask
+	// truncated is OR'd across every representation: the cap applies per rep, so
+	// a multi-rep manifest can legitimately exceed it in total while each rep
+	// stays under, and any single truncated rep makes the whole count a floor.
+	truncated := false
+	// liveEdge / startEdge bracket the segment numbers found across all reps.
+	// Both are used to compute download priority (oldest segment first).
+	liveEdge := uint64(0)
+	startEdge := uint64(math.MaxUint64)
+
+	// First pass: collect all (rep, segNo) pairs and find live edge.
+	type entry struct {
+		periodID   string
+		asID       string
+		repID      string
+		mediaType  string
+		initURL    string
+		segNo      uint64
+		url        string
+		duration   uint64
+		timescale  uint32
+		rangeStart uint64
+		rangeEnd   uint64 // 0 = full download
+		// init byte range (SegmentList with <Initialization range="...">)
+		initRangeStart uint64
+		initRangeEnd   uint64
+		// fallback URLs derived from alternative <BaseURL> elements
+		fallbackURLs []string
+		// asInits locates every init of the entry's AdaptationSet.
+		asInits []queue.InitRef
+	}
+	var entries []entry
+	inits := InitLists{}
+
+	for _, period := range p.Periods {
+		for _, as := range period.AdaptationSets {
+			// Every entry of this AdaptationSet gets the init of every one of
+			// its representations, including those with no entry this pass.
+			asStart := len(entries)
+			var asInits []queue.InitRef
+
+			for _, rep := range as.Representations {
+				a := p.Addressing(mpdURL, period, as, rep)
+				if s := a.Scheme(); s != imdp.SchemeTemplate && s != imdp.SchemeList {
+					continue // SegmentBase handled separately in watcher
+				}
+				repKey := repKey(channelID, period.ID, as.ID, rep.ID)
+
+				init, hasInit := a.Init()
+				if hasInit {
+					asInits = append(asInits, queue.InitRef{
+						RepID: rep.ID, InitURL: init.URL, InitRangeStart: init.Range.Start, InitRangeEnd: init.Range.End,
+					})
+				}
+
+				segs, segsTruncated := a.Segments(now)
+				truncated = truncated || segsTruncated
+				for _, seg := range segs {
+					if p.Type == imdp.PresentationDynamic && in.held != nil &&
+						!in.held.wants(repKey, seg.Number) {
+						continue
+					}
+					if seg.Number > liveEdge {
+						liveEdge = seg.Number
+					}
+					if seg.Number < startEdge {
+						startEdge = seg.Number
+					}
+					entries = append(entries, entry{
+						periodID:       period.ID,
+						asID:           as.ID,
+						repID:          rep.ID,
+						mediaType:      string(as.MediaType),
+						initURL:        init.URL,
+						segNo:          seg.Number,
+						url:            seg.Media.URL,
+						duration:       seg.Duration,
+						timescale:      seg.Timescale,
+						rangeStart:     seg.Media.Range.Start,
+						rangeEnd:       seg.Media.Range.End,
+						initRangeStart: init.Range.Start,
+						initRangeEnd:   init.Range.End,
+						fallbackURLs:   seg.Media.Fallbacks,
+					})
+				}
+			}
+			for i := asStart; i < len(entries); i++ {
+				entries[i].asInits = asInits
+			}
+			if len(asInits) > 0 {
+				inits[ASRef{PeriodID: period.ID, ASID: as.ID}] = asInits
+			}
+		}
+	}
+
+	// Second pass: build tasks with priority relative to the oldest segment.
+	// Priority 0 = oldest/first segment (fetched first); higher = newer.
+	// Fetching oldest first ensures:
+	//   - Static VOD: segments published in order → progressive preview from segment 1.
+	//   - Dynamic live: oldest at-risk segments captured before CDN expiry;
+	//     live-edge segments are freshest and tolerate being fetched slightly later.
+	if startEdge == math.MaxUint64 {
+		startEdge = 0 // no entries; safe default
+	}
+	deadline := liveDeadline(p, now)
+	for _, e := range entries {
+		priority := 0
+		if e.segNo > startEdge {
+			priority = int(e.segNo - startEdge)
+		}
+		tasks = append(tasks, &queue.SegmentTask{
+			ChannelID:      channelID,
+			PeriodID:       e.periodID,
+			ASID:           e.asID,
+			RepID:          e.repID,
+			MediaType:      e.mediaType,
+			SegNo:          e.segNo,
+			URL:            e.url,
+			RangeStart:     e.rangeStart,
+			RangeEnd:       e.rangeEnd,
+			InitURL:        e.initURL,
+			InitRangeStart: e.initRangeStart,
+			InitRangeEnd:   e.initRangeEnd,
+			FallbackURLs:   e.fallbackURLs,
+			Priority:       priority,
+			Deadline:       deadline,
+			Duration:       e.duration,
+			Timescale:      e.timescale,
+			DASHFields:     queue.DASHFields{ASInits: e.asInits},
+		})
+	}
+
+	return tasks, truncated, inits
 }

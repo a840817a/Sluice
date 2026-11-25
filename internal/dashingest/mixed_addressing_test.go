@@ -1,15 +1,7 @@
 package dashingest
 
 import (
-	"context"
 	"fmt"
-	"slices"
-	"testing"
-	"time"
-
-	"github.com/a840817a/sluice/internal/config"
-	"github.com/a840817a/sluice/internal/index"
-	"github.com/a840817a/sluice/internal/queue"
 )
 
 // mixedAddressingMPD is one AdaptationSet whose representation t0 uses a
@@ -40,64 +32,4 @@ func mixedAddressingMPD(sbURL string, idxStart, idxEnd uint64) string {
     </AdaptationSet>
   </Period>
 </MPD>`, sbURL, idxStart, idxEnd, sbInitSize-1)
-}
-
-// Decrypting an AdaptationSet during ingest needs the init of every one of
-// its representations, so every task of it must locate all of them, whatever
-// addressing each representation uses. A list holding only the
-// SegmentTemplate half lets that half decide the AdaptationSet alone.
-func TestDiscoverTasksListEveryInitOfAMixedAdaptationSet(t *testing.T) {
-	tests := []struct {
-		name string
-		// sidxReadable is false when b0's index cannot be fetched, so b0
-		// has no task this pass; its init is still the AdaptationSet's.
-		sidxReadable bool
-	}{
-		{name: "both halves have tasks", sidxReadable: true},
-		{name: "SegmentBase index unreadable", sidxReadable: false},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			file, idxStart, idxEnd := segmentBaseFile(t, 1000, 2000)
-			origin := startRangeOrigin(t, file, &rangeOrigin{})
-			sbURL := origin.URL + "/b0.mp4"
-			if !tc.sidxReadable {
-				// The init region holds no sidx box.
-				idxStart, idxEnd = 0, sbInitSize-1
-			}
-			p := parseMPD(t, mixedAddressingMPD(sbURL, idxStart, idxEnd))
-			w := NewWatcher(config.Config{Origin: config.OriginConfig{SourceURL: origin.URL + "/manifest.mpd"}},
-				"ch", nil, index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), queue.NewBroker(0))
-
-			tasks, _ := w.discoverTasks(context.Background(), p, time.Now(), nil, nil, nil)
-
-			byRep := map[string]int{}
-			for _, task := range tasks {
-				byRep[task.RepID]++
-				var got []string
-				for _, ref := range task.ASInits {
-					got = append(got, ref.RepID)
-				}
-				want := []string{"t0", "b0"}
-				if task.RepID == "a0" {
-					want = []string{"a0"}
-				}
-				if !slices.Equal(got, want) {
-					t.Errorf("task %s/%d lists the inits of %v, want %v", task.RepID, task.SegNo, got, want)
-				}
-				for _, ref := range task.ASInits {
-					if ref.RepID == "b0" && (ref.InitURL != sbURL || ref.InitRangeStart != 0 || ref.InitRangeEnd != sbInitSize-1) {
-						t.Errorf("b0's init ref = %+v, want %s bytes 0-%d", ref, sbURL, sbInitSize-1)
-					}
-				}
-			}
-			wantB0 := 0
-			if tc.sidxReadable {
-				wantB0 = 2
-			}
-			if byRep["t0"] != 2 || byRep["b0"] != wantB0 || byRep["a0"] != 2 {
-				t.Errorf("tasks per representation = %v, want t0:2 b0:%d a0:2", byRep, wantB0)
-			}
-		})
-	}
 }
