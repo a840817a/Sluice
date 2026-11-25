@@ -168,7 +168,7 @@ func TestSynthesizedMPDGeneratesPlayableManifest(t *testing.T) {
 	out, err := Generate(p, ci.Snapshot(), GeneratorConfig{
 		GatewayBaseURL:              "https://gw.example.com",
 		ChannelID:                   "ch1",
-		WindowDepth:                 time.Hour,
+		Window:                      index.Window{Depth: time.Hour},
 		FallbackMinimumUpdatePeriod: 4 * time.Second,
 	})
 	if err != nil {

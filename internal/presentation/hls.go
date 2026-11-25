@@ -49,7 +49,7 @@ func (g *Generator) Media(ch Channel, repID string) ([]byte, error) {
 		RepID:          repID,
 		VOD:            ch.VOD,
 		TargetDuration: targetDur,
-		WindowSegments: windowSegments(g.windowDepth.Seconds(), targetDur, ch.KeepAll || ch.VOD),
+		WindowSegments: windowSegments(g.window.Depth.Seconds(), targetDur, ch.KeepAll || ch.VOD),
 		// Segments kept encrypted on disk are advertised with a key URI
 		// pointing at this gateway's proxy. Decrypt-on-ingest channels store
 		// cleartext and carry no key material, so nothing is emitted for them.

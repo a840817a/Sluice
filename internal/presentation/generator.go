@@ -38,10 +38,9 @@ func notReady(reason string) error  { return &unavailable{ErrNotReady, reason} }
 // Generator renders channels' DASH manifests and HLS playlists under one
 // gateway configuration. It is safe for concurrent use.
 type Generator struct {
-	baseURL        string
-	windowDepth    time.Duration
-	safeEdgeBuffer time.Duration
-	pollInterval   time.Duration
+	baseURL      string
+	window       index.Window
+	pollInterval time.Duration
 	// targetDuration keeps each HLS representation's advertised
 	// EXT-X-TARGETDURATION monotonically non-decreasing across reloads. Keys
 	// are "{channelID}/{repID}".
@@ -51,10 +50,9 @@ type Generator struct {
 // NewGenerator returns a Generator for the gateway configured by cfg.
 func NewGenerator(cfg config.Config) *Generator {
 	return &Generator{
-		baseURL:        cfg.Server.BaseURL,
-		windowDepth:    cfg.Window.Depth,
-		safeEdgeBuffer: cfg.Window.SafeEdgeBuffer,
-		pollInterval:   cfg.Origin.PollInterval,
+		baseURL:      cfg.Server.BaseURL,
+		window:       index.Window{Depth: cfg.Window.Depth, SafeEdge: cfg.Window.SafeEdgeBuffer},
+		pollInterval: cfg.Origin.PollInterval,
 	}
 }
 
@@ -78,14 +76,14 @@ func (g *Generator) DASH(ch Channel, snap index.Snapshot) ([]byte, error) {
 	if err := servesDASH(ch); err != nil {
 		return nil, err
 	}
-	windowDepth := g.windowDepth
+	w := g.window
 	if ch.KeepAll {
-		windowDepth = 24 * time.Hour
+		w.Depth = 24 * time.Hour
 	}
 
 	p := ch.ParsedMPD
 	if ch.IsHLSSource {
-		p = g.synthesizeHLSMPD(ch, snap, windowDepth)
+		p = g.synthesizeHLSMPD(ch, snap, w.Depth)
 	}
 	if p == nil {
 		return nil, notReady("manifest not yet available")
@@ -98,8 +96,7 @@ func (g *Generator) DASH(ch Channel, snap index.Snapshot) ([]byte, error) {
 		WidevineLicenseURL:          licenseURL(g.baseURL, ch.ID, "widevine", ch.Widevine),
 		DisablePlayReady:            !ch.PlayReady,
 		DisableWidevine:             !ch.Widevine,
-		WindowDepth:                 windowDepth,
-		SafeEdgeBuffer:              g.safeEdgeBuffer,
+		Window:                      w,
 		FallbackMinimumUpdatePeriod: g.pollInterval,
 		VODMode:                     ch.VOD,
 		FinalDuration:               ch.FinalDuration,
