@@ -465,35 +465,6 @@ func sampleEntryType(stsd []byte) string {
 	return string(stsd[20:24])
 }
 
-// problem is the first reason a Representation cannot be exported because of
-// what its init says, or nil.
-func (in *inspection) problem(rd *repData, info *initInfo, rp *repPeriod) *Reason {
-	r := func(code, detail string) *Reason {
-		return &Reason{Code: code, Detail: detail, RepID: rd.id, PeriodID: rp.periodID}
-	}
-	switch rd.f.name() {
-	case "ts":
-		return nil // judged from the stream, by tsProblem
-	case "text":
-		return r(CodeUnsupportedCodec, "subtitle Representations are not exported")
-	}
-	if info == nil {
-		return r(CodeRepMissingInPeriod, "its init segment is not stored")
-	}
-	if info.raw == nil {
-		return r(CodeRepMissingInPeriod, fmt.Sprintf("its init segment cannot be read: %v", info.readErr))
-	}
-	if info.encrypted() {
-		if pr := in.encryptionProblem(info, r); pr != nil {
-			return pr
-		}
-	}
-	if !info.parsed {
-		return r(CodeUnsupportedCodec, "its init segment cannot be read as an fMP4 init")
-	}
-	return nil
-}
-
 // encryptionProblem is why an encrypted init cannot be exported, or nil when
 // the channel decrypts it on the way out: DASH in key mode decrypt, a scheme
 // Export decrypts, and every KID the Representation can need has a key.
@@ -714,13 +685,14 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 				continue
 			}
 			perRep[i] = append(perRep[i], rp)
+			pr := rd.f.problem(rp, take[i])
+			if pr != nil && !reported[pr.Code] {
+				reported[pr.Code] = true
+				add(*pr)
+			}
 			if rd.f.name() == "ts" {
-				embedded := i == 0 && slices.Contains(take[0], "soun")
 				probe := in.probeTS(rd, rp)
-				if pr := in.tsProblem(rd, probe, embedded, rp); pr != nil && !reported[pr.Code] {
-					reported[pr.Code] = true
-					add(*pr)
-				} else if pr == nil && prevTS != nil && !reported[CodeCodecParamsDiffer] {
+				if pr == nil && prevTS != nil && !reported[CodeCodecParamsDiffer] {
 					// A codec that changes between Periods cannot share a track.
 					for _, role := range take[i] {
 						was, now := prevTS.track[role], probe.track[role]
@@ -733,24 +705,6 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 					}
 				}
 				prevTS = probe
-				continue
-			}
-			var info *initInfo
-			if rp.initPath != "" {
-				info = in.readInit(rp.initPath)
-			}
-			if rd.f.name() == "fmp4" && info == nil {
-				add(Reason{Code: CodeRepMissingInPeriod, RepID: rd.id, PeriodID: pid, Detail: "its init segment is not stored"})
-				continue
-			}
-			if pr := in.problem(rd, info, rp); pr != nil && !reported[pr.Code] {
-				reported[pr.Code] = true
-				add(*pr)
-			} else if pr == nil && !reported[CodeCodecParamsDiffer] {
-				if detail := missingTrack(info, take[i]); detail != "" {
-					reported[CodeCodecParamsDiffer] = true
-					add(Reason{Code: CodeCodecParamsDiffer, RepID: rd.id, PeriodID: pid, Detail: detail})
-				}
 			}
 		}
 	}
@@ -765,7 +719,6 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 	segsOf := make([][]fmp4Seg, len(chosen))
 	tsSegs := make([][]TSSeg, len(chosen))
 	firstInit := make([]*initInfo, len(chosen))
-	segInitReported := map[string]bool{}
 	for pi, pid := range expPeriods {
 		counts := make([]int, len(chosen))
 		for i := range chosen {
@@ -808,22 +761,8 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 					}
 				}
 				init := info
-				if s.initPath != "" && s.initPath != rp.initPath {
-					if x := in.readInit(s.initPath); x.raw != nil {
-						init = x
-						if detail := missingTrack(x, take[i]); detail != "" && !segInitReported[CodeCodecParamsDiffer+rd.id] {
-							segInitReported[CodeCodecParamsDiffer+rd.id] = true
-							add(Reason{Code: CodeCodecParamsDiffer, RepID: rd.id, PeriodID: pid, Detail: detail})
-						}
-						if x.encrypted() {
-							if pr := in.encryptionProblem(x, func(code, detail string) *Reason {
-								return &Reason{Code: code, Detail: detail, RepID: rd.id, PeriodID: pid}
-							}); pr != nil && !segInitReported[pr.Code+rd.id] {
-								segInitReported[pr.Code+rd.id] = true
-								add(*pr)
-							}
-						}
-					}
+				if s.initPath != "" {
+					init = in.readInit(s.initPath)
 				}
 				segsOf[i] = append(segsOf[i], fmp4Seg{stretch: stretch + seam, init: init, path: s.path})
 				p.EstimatedBytes += s.size
