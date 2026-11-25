@@ -1,7 +1,7 @@
 package channel
 
-// The channel side of Export: locks, conflict guards and the executor that
-// runs an internal/export job under the channel's media lock.
+// The channel side of Export: locks, conflict guards and the hold that
+// keeps a channel still while an internal/export job runs.
 
 import (
 	"context"
@@ -97,11 +97,7 @@ func (m *Manager) StartExport(id string, sel export.Selection) (export.Job, erro
 	if !m.HasChannel(id) {
 		return export.Job{}, ErrChannelNotFound
 	}
-	p := export.Inspect(m.exportView(m.Get(id)), sel)
-	if !p.Eligible {
-		return export.Job{}, &ExportRejected{Preflight: p}
-	}
-	return m.exports.Enqueue(id, p.Selection, p.EstimatedBytes)
+	return m.exports.Start(id, m.exportView(m.Get(id)), sel)
 }
 
 // ListExports lists the Exports of channelID, or of every channel when empty.
@@ -146,23 +142,25 @@ func (m *Manager) errIfExportActive(id string) error {
 	return nil
 }
 
-// runExport runs one Export job. It mirrors TransitionToVOD: it is counted
+// holdForExport is the export.Hold of the Manager: it runs one Export job
+// with the channel's media held. It mirrors TransitionToVOD: it is counted
 // in rt.wg and its context is a child of the runtime's lifecycle context,
 // so Stop cancels it and then joins it. That matters because the job can
 // wait for the media lock behind a conversion, and Stop waits for both.
+// A channel that is not running has nothing to hold; run's Inspect refuses
+// it.
 //
 // It never takes the operation lock: StartExport and the guards hold that
 // lock for short checks, while this runs for hours.
-func (m *Manager) runExport(ctx context.Context, w *export.Work) error {
-	id := w.Job.ChannelID
+func (m *Manager) holdForExport(ctx context.Context, job export.Job, run func(context.Context, export.View) error) error {
 	m.mu.RLock()
-	rt := m.runtimes[id]
+	rt := m.runtimes[job.ChannelID]
 	if rt != nil {
 		rt.wg.Add(1)
 	}
 	m.mu.RUnlock()
 	if rt == nil {
-		return &export.FailError{Failure: export.Failure{Code: export.CodeChannelNotRunning, Detail: "the channel is not running"}}
+		return run(ctx, m.exportView(nil))
 	}
 	defer rt.wg.Done()
 
@@ -174,15 +172,7 @@ func (m *Manager) runExport(ctx context.Context, w *export.Work) error {
 		return err
 	}
 	defer rt.mediaMu.Unlock()
-
-	// With the media held still: the mode may have changed while the job
-	// waited, and the stored media may have changed under a conversion.
-	p := export.Inspect(m.exportView(rt), w.Job.Selection)
-	if !p.Eligible {
-		first := p.Reasons[0]
-		return &export.FailError{Failure: export.Failure{Code: first.Code, Detail: first.Detail, Reasons: p.Reasons}}
-	}
-	return w.Write(jobCtx, p)
+	return run(jobCtx, m.exportView(rt))
 }
 
 // lockMedia takes mu, giving up when ctx ends. sync.Mutex has no cancellable

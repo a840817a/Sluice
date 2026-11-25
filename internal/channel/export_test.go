@@ -147,7 +147,7 @@ func TestExportRefusesWhatIsNotVOD(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := m.StartExport("live", fullSel)
-	var rej *ExportRejected
+	var rej *export.RejectedError
 	if !errors.As(err, &rej) || rej.Preflight.Reasons[0].Code != export.CodeNotVOD {
 		t.Fatalf("err = %v", err)
 	}
@@ -467,19 +467,6 @@ func (e *enospcWriter) Write(p []byte) (int, error) {
 		return 0, &os.PathError{Op: "write", Path: "export", Err: syscall.ENOSPC}
 	}
 	return e.w.Write(p)
-}
-
-func TestExportDiskCheckBeforeStarting(t *testing.T) {
-	m, _, _ := bigVOD(t, 1)
-	m.exports.FreeFunc = func() (uint64, error) { return 4 << 10, nil }
-	_, err := m.StartExport("c", fullSel)
-	var rej *ExportRejected
-	if !errors.As(err, &rej) || !rej.DiskOnly() || rej.Preflight.Reasons[0].Code != export.CodeDiskInsufficient {
-		t.Fatalf("err = %v", err)
-	}
-	if m.exports.Busy("c") {
-		t.Fatal("a refused export must not be queued")
-	}
 }
 
 func TestExportRecoverAfterCrash(t *testing.T) {

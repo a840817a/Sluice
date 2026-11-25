@@ -3,6 +3,7 @@ package export
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -72,7 +73,7 @@ func listDir(t *testing.T, dir string) []string {
 func TestWriteCompletesWithTheFileAndItsMetadata(t *testing.T) {
 	dir, view := bigChannel(t, 3)
 	r := directRunner(t, dir, view)
-	job, err := r.Enqueue("c", sel("v", "a"), 1)
+	job, err := r.enqueue("c", sel("v", "a"), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +109,7 @@ func TestRunnerRunsOneAtATimeInOrder(t *testing.T) {
 	var mu sync.Mutex
 	var order []string
 	release := make(chan struct{})
-	r := NewRunner(t.TempDir(), func(ctx context.Context, w *Work) error {
+	r := NewRunner(t.TempDir(), func(ctx context.Context, job Job, _ func(context.Context, View) error) error {
 		n := running.Add(1)
 		defer running.Add(-1)
 		for {
@@ -118,7 +119,7 @@ func TestRunnerRunsOneAtATimeInOrder(t *testing.T) {
 			}
 		}
 		mu.Lock()
-		order = append(order, w.Job.ID)
+		order = append(order, job.ID)
 		mu.Unlock()
 		select {
 		case <-release:
@@ -129,7 +130,7 @@ func TestRunnerRunsOneAtATimeInOrder(t *testing.T) {
 	t.Cleanup(r.Close)
 	var ids []string
 	for i := 0; i < 4; i++ {
-		j, err := r.Enqueue("c", sel("v"), 0)
+		j, err := r.enqueue("c", sel("v"), 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -169,7 +170,7 @@ func TestCancelRunningRemovesTheTempFile(t *testing.T) {
 	g := newGate()
 	t.Cleanup(g.open) // runs before the runner closes, so a failing test cannot hang
 	r.WrapWriter = g.wrap
-	job, _ := r.Enqueue("c", sel("v", "a"), 1)
+	job, _ := r.enqueue("c", sel("v", "a"), 1)
 	<-g.started
 	tmp := filepath.Join(exportsDir(dir), job.ID+".mp4.tmp")
 	if _, err := os.Stat(tmp); err != nil {
@@ -200,8 +201,8 @@ func TestCancelQueuedNeverRuns(t *testing.T) {
 	g := newGate()
 	t.Cleanup(g.open) // runs before the runner closes, so a failing test cannot hang
 	r.WrapWriter = g.wrap
-	first, _ := r.Enqueue("c", sel("v", "a"), 1)
-	second, _ := r.Enqueue("c", sel("v", "a"), 1)
+	first, _ := r.enqueue("c", sel("v", "a"), 1)
+	second, _ := r.enqueue("c", sel("v", "a"), 1)
 	<-g.started
 	if err := r.Cancel(second.ID); err != nil {
 		t.Fatal(err)
@@ -239,7 +240,7 @@ func TestDiskFullMidWriteRemovesTheTempFile(t *testing.T) {
 	r.WrapWriter = func(w io.Writer) io.Writer {
 		return &failAfter{w: w, n: 1, err: &os.PathError{Op: "write", Err: syscall.ENOSPC}}
 	}
-	job, _ := r.Enqueue("c", sel("v", "a"), 1)
+	job, _ := r.enqueue("c", sel("v", "a"), 1)
 	j := waitDone(t, r, job.ID)
 	if j.State != StateFailed || j.Error == nil || j.Error.Code != CodeDiskFull {
 		t.Fatalf("job = %+v %+v", j, j.Error)
@@ -255,7 +256,7 @@ func TestExactSizeIsCheckedAgainstTheDiskBeforeWriting(t *testing.T) {
 	// The estimate passes (the view knows nothing about the disk), but the
 	// exact size does not fit what the runner finds free.
 	r.FreeFunc = func() (uint64, error) { return 1 << 20, nil }
-	job, _ := r.Enqueue("c", sel("v", "a"), 1)
+	job, _ := r.enqueue("c", sel("v", "a"), 1)
 	j := waitDone(t, r, job.ID)
 	if j.State != StateFailed || j.Error.Code != CodeDiskInsufficient {
 		t.Fatalf("job = %+v %+v", j, j.Error)
@@ -277,7 +278,7 @@ func TestMuxErrorsFailTheJobWithTheirCode(t *testing.T) {
 	v := vodView(t, dir, "c")
 	r := directRunner(t, dir, func() View { return v })
 	os.WriteFile(loc(dir, "c", "q", videoRep).SegmentPath(2, ".m4s"), []byte("not an mp4 segment"), 0o644)
-	job, _ := r.Enqueue("c", sel("v", "a"), 1)
+	job, _ := r.enqueue("c", sel("v", "a"), 1)
 	j := waitDone(t, r, job.ID)
 	if j.State != StateFailed || j.Error == nil || j.Error.Code != CodeMalformedMedia {
 		t.Fatalf("job = %+v %+v", j, j.Error)
@@ -291,7 +292,7 @@ func TestMuxErrorsFailTheJobWithTheirCode(t *testing.T) {
 
 func TestRecoverSweepsWhatACrashLeft(t *testing.T) {
 	dir := t.TempDir()
-	r := NewRunner(dir, func(context.Context, *Work) error { return nil })
+	r := NewRunner(dir, func(context.Context, Job, func(context.Context, View) error) error { return nil })
 	t.Cleanup(r.Close)
 	write := func(channel string, j Job, withFile bool) {
 		t.Helper()
@@ -391,7 +392,7 @@ func TestLatestIsStickyAndDeleteRefusesActive(t *testing.T) {
 	g := newGate()
 	t.Cleanup(g.open) // runs before the runner closes, so a failing test cannot hang
 	r.WrapWriter = g.wrap
-	job, _ := r.Enqueue("c", sel("v", "a"), 1)
+	job, _ := r.enqueue("c", sel("v", "a"), 1)
 	<-g.started
 	if err := r.Delete(job.ID); err != ErrActive {
 		t.Fatalf("delete while running = %v", err)
@@ -431,15 +432,15 @@ func TestIDsAreValidated(t *testing.T) {
 	}
 }
 
-// Deleting a channel cancels its running Export, joins the executor and then
-// detaches. The executor's join fires before the runner stores the canceled
+// Deleting a channel cancels its running Export, joins the hold and then
+// detaches. The hold's join fires before the runner stores the canceled
 // state, so Detach lands in that window: the orphan mark must survive the
 // state change, in memory and in the metadata a restart reads.
 func TestDetachDuringFinishKeepsTheOrphanMark(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		dir := t.TempDir()
 		returned := make(chan struct{}, 1)
-		r := NewRunner(dir, func(ctx context.Context, w *Work) error {
+		r := NewRunner(dir, func(ctx context.Context, _ Job, _ func(context.Context, View) error) error {
 			<-ctx.Done()
 			returned <- struct{}{} // like rt.wg.Done before run() finishes
 			return ctx.Err()
@@ -447,7 +448,7 @@ func TestDetachDuringFinishKeepsTheOrphanMark(t *testing.T) {
 		if err := r.Recover(); err != nil {
 			t.Fatal(err)
 		}
-		j, err := r.Enqueue("c", Selection{VideoRep: "v"}, 0)
+		j, err := r.enqueue("c", Selection{VideoRep: "v"}, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -521,5 +522,43 @@ func TestMalformedSegmentFailsAsMalformedMedia(t *testing.T) {
 	j, _ := runExport(t, dir, vodView(t, dir, "c"), sel("v", "a"))
 	if j.State != StateFailed || j.Error == nil || j.Error.Code != CodeMalformedMedia {
 		t.Fatalf("job = %+v %+v", j, j.Error)
+	}
+}
+
+// Start inspects the view the caller had; the job inspects again the view
+// the hold gives it, and fails with that view's reasons.
+func TestJobFailsWithTheReasonsOfTheHeldView(t *testing.T) {
+	dir := t.TempDir()
+	seed(t, dir, "c", "p", "clear", videoRep, audioRep)
+	v := vodView(t, dir, "c")
+	held := v
+	held.VOD = false
+	r := NewRunner(dir, func(ctx context.Context, _ Job, run func(context.Context, View) error) error {
+		return run(ctx, held)
+	})
+	t.Cleanup(r.Close)
+	job, err := r.Start("c", v, sel("v", "a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := waitDone(t, r, job.ID)
+	if j.State != StateFailed || j.Error == nil || j.Error.Code != CodeNotVOD || len(j.Error.Reasons) == 0 || j.Error.Reasons[0].Code != CodeNotVOD {
+		t.Fatalf("job = %+v %+v", j, j.Error)
+	}
+}
+
+func TestStartRefusesWhenOnlyTheDiskIsShort(t *testing.T) {
+	dir := t.TempDir()
+	seed(t, dir, "c", "p", "clear", videoRep, audioRep)
+	v := vodView(t, dir, "c")
+	v.Free = func() (uint64, error) { return 1024, nil }
+	r := directRunner(t, dir, func() View { return v })
+	_, err := r.Start("c", v, sel("v", "a"))
+	var rej *RejectedError
+	if !errors.As(err, &rej) || !rej.DiskOnly() || rej.Preflight.Reasons[0].Code != CodeDiskInsufficient {
+		t.Fatalf("err = %v", err)
+	}
+	if r.Busy("c") {
+		t.Fatal("a refused export must not be queued")
 	}
 }
