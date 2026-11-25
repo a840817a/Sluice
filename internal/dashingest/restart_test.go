@@ -8,6 +8,7 @@ import (
 
 	"github.com/a840817a/sluice/internal/config"
 	"github.com/a840817a/sluice/internal/index"
+	"github.com/a840817a/sluice/internal/index/indextest"
 	imdp "github.com/a840817a/sluice/internal/mpd"
 	"github.com/a840817a/sluice/internal/queue"
 )
@@ -131,7 +132,7 @@ func TestNoRestartWithoutOne(t *testing.T) {
 func TestRestartPeriodSurvivesAGatewayRestart(t *testing.T) {
 	ci := index.NewChannelIndex(index.PublishAVBarrier)
 	for _, id := range []string{"p0", "p0.r1"} {
-		ci.Period(id).AS("0").Rep("v0", 0).RestorePublished(index.SegmentState{SegNo: 3, EndPTS: 1, Timescale: 1})
+		indextest.Publish(t, ci, indextest.Segs(index.RepRef{PeriodID: id, ASID: "0", RepID: "v0", MediaType: index.MediaVideo}, index.SegmentState{SegNo: 3, EndPTS: 1, Timescale: 1})...)
 	}
 	w, broker := newRestartWatcher(ci)
 	w.processMPD(context.Background(), liveMPD(t, ast0, 1, 6)) // 1..6
