@@ -1,9 +1,11 @@
 package store
 
 import (
+	"encoding/json"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 
 	"github.com/a840817a/sluice/internal/validate"
@@ -142,4 +144,90 @@ func (l RepLocation) CompactRecords() error {
 	return CompactSegmentMeta(l.SidecarPath(), func(segNo uint64) bool {
 		return SegmentOnDisk(dir, segNo)
 	})
+}
+
+// StoredFile is one media segment file in a representation's directory.
+type StoredFile struct {
+	SegNo uint64
+	Path  string
+	Ext   string
+	Size  int64
+}
+
+// RepFiles lists the media segment files in the representation directory
+// dir, keyed by segment number, with one directory read. A directory that
+// does not exist holds none. When a segment number has files in more than
+// one format, fMP4 wins over MPEG-TS over WebVTT, as SegmentOnDisk looks
+// them up.
+func RepFiles(dir string) (map[uint64]StoredFile, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	out := make(map[uint64]StoredFile)
+	for _, e := range entries {
+		segNo, ext, ok := ParseSegmentFile(e.Name())
+		if !ok || e.IsDir() {
+			continue
+		}
+		if prev, dup := out[segNo]; dup && slices.Index(segmentExts, prev.Ext) < slices.Index(segmentExts, ext) {
+			continue
+		}
+		var size int64
+		if info, err := e.Info(); err == nil {
+			size = info.Size()
+		}
+		out[segNo] = StoredFile{SegNo: segNo, Path: filepath.Join(dir, e.Name()), Ext: ext, Size: size}
+	}
+	return out, nil
+}
+
+// RepairRecords rewrites the representation's sidecar so it holds a record for
+// every segment file on disk that known or the old sidecar has one for. A
+// record in known wins over the sidecar's; a record for a segment no longer on
+// disk is dropped. It returns the numbers, sorted, of the MPEG-TS and WebVTT
+// segments that still have no record: they carry no timing of their own, so a
+// rebuild leaves them out. An fMP4 segment without a record is not reported,
+// because the rebuild times it from its tfdt box.
+//
+// A representation with no segment files is left alone.
+func (l RepLocation) RepairRecords(known []SegmentMeta) (unplaced []uint64, err error) {
+	files, err := RepFiles(l.Dir())
+	if err != nil {
+		return nil, err
+	}
+	if len(files) == 0 {
+		return nil, nil
+	}
+	records, err := l.Records()
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range known {
+		records[m.SegNo] = m
+	}
+	numbers := make([]uint64, 0, len(files))
+	for n := range files {
+		numbers = append(numbers, n)
+	}
+	slices.Sort(numbers)
+	var data []byte
+	for _, n := range numbers {
+		m, ok := records[n]
+		if !ok {
+			if ext := files[n].Ext; ext == ExtTS || ext == ExtVTT {
+				unplaced = append(unplaced, n)
+			}
+			continue
+		}
+		line, err := json.Marshal(m)
+		if err != nil {
+			return unplaced, err
+		}
+		data = append(append(data, line...), '\n')
+	}
+	return unplaced, WriteDurable(l.SidecarPath(), data, 0o644)
 }
