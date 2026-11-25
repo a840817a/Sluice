@@ -2,10 +2,8 @@ package pipeline
 
 import (
 	"context"
-	"encoding/hex"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/a840817a/sluice/internal/config"
@@ -171,9 +169,9 @@ func (in *Intake) Store(ctx context.Context, task *queue.SegmentTask, data []byt
 	case queue.FormatWebVTT:
 		segExt = store.ExtVTT
 	}
-	segPath := in.location(task).SegmentPath(task.SegNo, segExt)
 	writeStart := time.Now()
-	if err := store.Write(segPath, data); err != nil {
+	segPath, err := in.location(task).WriteSegment(task.SegNo, segExt, data)
+	if err != nil {
 		slog.Warn("segment write failed, requeueing", "path", segPath, "err", err)
 		return Outcome{Stage: StageWrite, Err: err, Retry: true}
 	}
@@ -254,25 +252,13 @@ func removeFiles(paths []string) {
 // persistSegmentMeta appends this segment's metadata to its representation's
 // sidecar, and occasionally compacts the file.
 func (in *Intake) persistSegmentMeta(task *queue.SegmentTask, seg index.SegmentState) {
-	path := in.location(task).SidecarPath()
+	loc := in.location(task)
 
-	m := store.SegmentMeta{
-		SegNo:         seg.SegNo,
-		StartPTS:      seg.StartPTS,
-		EndPTS:        seg.EndPTS,
-		Timescale:     seg.Timescale,
-		Discontinuity: seg.Discontinuity,
-		KeyURI:        seg.KeyURI,
-	}
-	if len(seg.IV) > 0 {
-		m.IV = hex.EncodeToString(seg.IV)
-	}
-
-	if err := store.AppendSegmentMeta(path, m); err != nil {
+	if err := loc.AppendRecord(index.RecordOf(seg)); err != nil {
 		// Not fatal: the segment is already on disk and serving. Only restart
 		// recovery degrades.
 		slog.Warn("segment metadata append failed",
-			"path", path, "seg", seg.SegNo, "err", err)
+			"path", loc.SidecarPath(), "seg", seg.SegNo, "err", err)
 		return
 	}
 
@@ -286,13 +272,10 @@ func (in *Intake) persistSegmentMeta(task *queue.SegmentTask, seg index.SegmentS
 	}
 	in.sidecarAppends[key] = 0
 
-	dir := filepath.Dir(path)
 	// Keep a record only while its segment is still on disk, in whatever
 	// format this representation stores.
-	if err := store.CompactSegmentMeta(path, func(segNo uint64) bool {
-		return store.SegmentOnDisk(dir, segNo)
-	}); err != nil {
-		slog.Warn("segment metadata compaction failed", "path", path, "err", err)
+	if err := loc.CompactRecords(); err != nil {
+		slog.Warn("segment metadata compaction failed", "path", loc.SidecarPath(), "err", err)
 	}
 }
 

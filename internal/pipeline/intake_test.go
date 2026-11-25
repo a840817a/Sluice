@@ -6,7 +6,6 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -175,8 +174,8 @@ func TestStoreTS(t *testing.T) {
 	if seg.StartPTS != 900 || seg.InitPath != "" || !seg.Discontinuity {
 		t.Errorf("segment = %+v, want StartPTS 900, no init, discontinuity", seg)
 	}
-	records, err := store.ReadSegmentMeta(loc.SidecarPath())
-	if err != nil || len(records) != 1 || records[0].SegNo != 3 || records[0].StartPTS != 900 || !records[0].Discontinuity {
+	records, err := loc.Records()
+	if err != nil || len(records) != 1 || records[3].SegNo != 3 || records[3].StartPTS != 900 || !records[3].Discontinuity {
 		t.Errorf("sidecar = %+v, %v; want one record for segment 3 at 900 with its discontinuity", records, err)
 	}
 }
@@ -200,8 +199,8 @@ func TestStorePassthroughCiphertext(t *testing.T) {
 	if seg := onlySegment(t, ci, task); seg.KeyURI != task.KeyURI || !bytes.Equal(seg.IV, iv) {
 		t.Errorf("segment key = %q %x, want %q %x", seg.KeyURI, seg.IV, task.KeyURI, iv)
 	}
-	records, _ := store.ReadSegmentMeta(location(dir, task).SidecarPath())
-	if len(records) != 1 || records[0].IV != hex.EncodeToString(iv) {
+	records, _ := location(dir, task).Records()
+	if len(records) != 1 || !bytes.Equal(records[1].IV, iv) {
 		t.Errorf("sidecar = %+v, want the IV recorded", records)
 	}
 

@@ -29,9 +29,10 @@ type SegmentMeta struct {
 	Timescale     uint32 `json:"t"`
 	Discontinuity bool   `json:"dc,omitempty"`
 	// KeyURI and IV are set only for segments stored as ciphertext, so the
-	// outbound playlist can re-advertise EXT-X-KEY after a restart. IV is hex.
+	// outbound playlist can re-advertise EXT-X-KEY after a restart. IV is
+	// written as base64.
 	KeyURI string `json:"k,omitempty"`
-	IV     string `json:"iv,omitempty"`
+	IV     []byte `json:"iv,omitempty"`
 }
 
 // AppendSegmentMeta appends one record.

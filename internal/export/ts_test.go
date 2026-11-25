@@ -74,9 +74,9 @@ func seedTS(t testing.TB, dataDir, channel, period string, r fixRep, f tsFix, o 
 			}
 		}
 		if o.keyURI != "" {
-			m.KeyURI, m.IV = o.keyURI, hex.EncodeToString(o.iv)
+			m.KeyURI, m.IV = o.keyURI, o.iv
 		}
-		if err := store.AppendSegmentMeta(l.SidecarPath(), m); err != nil {
+		if err := l.AppendRecord(m); err != nil {
 			t.Fatal(err)
 		}
 		no++
@@ -596,8 +596,8 @@ func TestMPEGTSAES128MissingKey(t *testing.T) {
 	seedTS(t, dir, "c", "p", tsMuxedRep, tsFix{"aes128", "seg-%d.ts", 4}, tsOpts{keyURI: aesURI, iv: aesIV()})
 	// A second key that only a later segment uses.
 	l := loc(dir, "c", "p", tsMuxedRep)
-	if err := store.AppendSegmentMeta(l.SidecarPath(), store.SegmentMeta{SegNo: 4, StartPTS: 4 * 45000, EndPTS: 5 * 45000, Timescale: 90000,
-		KeyURI: "http://origin.test/key2", IV: hex.EncodeToString(aesIV())}); err != nil {
+	if err := l.AppendRecord(store.SegmentMeta{SegNo: 4, StartPTS: 4 * 45000, EndPTS: 5 * 45000, Timescale: 90000,
+		KeyURI: "http://origin.test/key2", IV: aesIV()}); err != nil {
 		t.Fatal(err)
 	}
 	for name, hls := range map[string]func(string) ([]byte, error){
@@ -677,11 +677,11 @@ func TestMPEGTSSegmentsWithoutSidecarAreHoles(t *testing.T) {
 	}
 	copyFile(t, filepath.Join(tsFixtures, "h264_aac", "seg-2.ts"), l.SegmentPath(3, store.ExtTS))
 	// The sidecar record of 3 goes: the rebuild skips the file.
-	side, _ := store.ReadSegmentMeta(l.SidecarPath())
+	side, _ := l.Records()
 	os.Remove(l.SidecarPath())
 	for _, m := range side {
 		if m.SegNo != 3 {
-			_ = store.AppendSegmentMeta(l.SidecarPath(), m)
+			_ = l.AppendRecord(m)
 		}
 	}
 	p := Inspect(tsView(t, dir), Selection{})

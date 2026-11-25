@@ -19,6 +19,27 @@ func minimalInit(timescale uint32) []byte {
 	return box("moov", box("trak", box("mdia", box("mdhd", mdhd))))
 }
 
+// minimalFMP4 returns the smallest file ReadStartPTS can read: a moof holding a
+// traf holding a version-1 tfdt with the given BaseMediaDecodeTime.
+func minimalFMP4(baseMediaDecodeTime uint64) []byte {
+	tfdt := make([]byte, 0, 20)
+	tfdt = binary.BigEndian.AppendUint32(tfdt, 20)
+	tfdt = append(tfdt, 't', 'f', 'd', 't')
+	tfdt = append(tfdt, 1, 0, 0, 0) // version 1, no flags
+	tfdt = binary.BigEndian.AppendUint64(tfdt, baseMediaDecodeTime)
+
+	traf := make([]byte, 0, 8+len(tfdt))
+	traf = binary.BigEndian.AppendUint32(traf, uint32(8+len(tfdt)))
+	traf = append(traf, 't', 'r', 'a', 'f')
+	traf = append(traf, tfdt...)
+
+	moof := make([]byte, 0, 8+len(traf))
+	moof = binary.BigEndian.AppendUint32(moof, uint32(8+len(traf)))
+	moof = append(moof, 'm', 'o', 'o', 'f')
+	moof = append(moof, traf...)
+	return moof
+}
+
 // Invalid init must not become playable merely because the gateway restarted
 // or entered VOD. An excluded audio track must not block usable video either.
 func TestRebuildExcludesUnreadyInit(t *testing.T) {
