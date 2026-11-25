@@ -549,7 +549,7 @@ func (w *Watcher) newVariantState(v variant) *variantState {
 	found := false
 
 	if rep := w.ci.FindRep(fmt.Sprintf("%d", st.period), v.asID, v.RepID); rep != nil {
-		for _, s := range append(rep.Published(), rep.Committed()...) {
+		for _, s := range rep.Held() {
 			if !found || s.SegNo > maxSeg {
 				maxSeg, endPTS, found = s.SegNo, s.EndPTS, true
 			}
@@ -779,7 +779,7 @@ func (w *Watcher) knownSpans(v variant, periodID string) map[uint64]span {
 	if rep == nil {
 		return out
 	}
-	for _, s := range append(rep.Published(), rep.Committed()...) {
+	for _, s := range rep.Held() {
 		out[s.SegNo] = span{start: s.StartPTS, end: s.EndPTS}
 	}
 	return out

@@ -10,7 +10,7 @@ import (
 
 func TestTimelineRetainsPublishedHistory(t *testing.T) {
 	ci := NewChannelIndex(PublishAVBarrier)
-	rep := ci.Period("10").AS("0").Rep("v", 2)
+	rep := ci.Period("10").AS("0").rep("v", 2)
 	ref := RepRef{PeriodID: "10", ASID: "0", RepID: "v", MediaType: MediaVideo}
 	for _, n := range []uint64{100, 101, 103, 102} {
 		// The ring holds two, so the first segments are evicted: the history
@@ -37,7 +37,7 @@ func TestTimelineRetainsPublishedHistory(t *testing.T) {
 
 func TestRepresentationReadsAreDetached(t *testing.T) {
 	ci := NewChannelIndex(PublishImmediately)
-	ci.Period("0").AS("0").Rep("v", 2)
+	ci.Period("0").AS("0").rep("v", 2)
 	ref := RepRef{PeriodID: "0", ASID: "0", RepID: "v", MediaType: MediaVideo}
 	iv := []byte{1, 2}
 	publishAll(t, ci, ref, SegmentState{SegNo: 1, IV: iv, Discontinuity: true, InitPath: "old"})
@@ -64,7 +64,7 @@ func TestRepresentationReadsAreDetached(t *testing.T) {
 
 func TestRepresentationReadIsCoherentDuringPublication(t *testing.T) {
 	ci := NewChannelIndex(PublishImmediately)
-	ci.Period("0").AS("0").Rep("v", 1)
+	ci.Period("0").AS("0").rep("v", 1)
 	ref := RepRef{PeriodID: "0", ASID: "0", RepID: "v", MediaType: MediaVideo}
 	publish := func(n uint64) {
 		// The ring holds one segment, so each publication evicts the last.
@@ -112,7 +112,7 @@ func TestRepresentationReadIsCoherentDuringPublication(t *testing.T) {
 
 func TestPublishedSegmentPathHonorsPeriodAndPublication(t *testing.T) {
 	ci := NewChannelIndex(PublishAVBarrier)
-	rep := ci.Period("old").AS("0").Rep("v", 2)
+	rep := ci.Period("old").AS("0").rep("v", 2)
 	old := RepRef{PeriodID: "old", ASID: "0", RepID: "v", MediaType: MediaVideo}
 	ci.Commit(old, 0, SegmentState{SegNo: 1, Path: "evicted"})
 	publishAll(t, ci, old, SegmentState{SegNo: 5, Path: "old.ts", EndPTS: 10, Timescale: 1})
@@ -139,7 +139,7 @@ func TestInitPathPrefersPublishedAndFallsBackToCommitted(t *testing.T) {
 			// Immediately, because the A/V barrier would publish the
 			// committed segment 2 together with the next published one.
 			ci := NewChannelIndex(PublishImmediately)
-			rep := ci.Period("0").AS("0").Rep("v", 0)
+			rep := ci.Period("0").AS("0").rep("v", 0)
 			first := RepRef{PeriodID: "0", ASID: "0", RepID: "v", MediaType: MediaVideo}
 			publishAll(t, ci, first, SegmentState{SegNo: 1}) // self-contained published content
 			rep.commit(SegmentState{SegNo: 2, InitPath: "pending"})
@@ -152,7 +152,7 @@ func TestInitPathPrefersPublishedAndFallsBackToCommitted(t *testing.T) {
 			published, publishedRef := rep, first
 			if acrossAS {
 				publishedRef.ASID = "1"
-				published = ci.Period("0").AS("1").Rep("v", 0)
+				published = ci.Period("0").AS("1").rep("v", 0)
 			}
 			publishAll(t, ci, publishedRef, SegmentState{SegNo: 3, InitPath: "published", EndPTS: 10, Timescale: 1})
 			publishAll(t, ci, RepRef{PeriodID: "1", ASID: "0", RepID: "v", MediaType: MediaVideo}, SegmentState{SegNo: 3, InitPath: "other-period"})
@@ -174,7 +174,7 @@ func TestInitPathPrefersPublishedAndFallsBackToCommitted(t *testing.T) {
 
 func TestReadMissingRepresentationCreatesNothing(t *testing.T) {
 	ci := NewChannelIndex(PublishImmediately)
-	ci.Period("0").AS("0").Rep("known", 0)
+	ci.Period("0").AS("0").rep("known", 0)
 	before := ci.Snapshot()
 	if len(ci.Timeline("missing", nil)) != 0 || ci.InitPath("missing", "v") != "" || ci.InitPath("0", "missing") != "" || ci.PublishedSegmentPath("missing", "v", 1) != "" || ci.PublishedSegmentPath("0", "missing", 1) != "" {
 		t.Fatal("missing read returned content")

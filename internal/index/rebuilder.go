@@ -145,7 +145,7 @@ func rebuildFromDisk(ci *ChannelIndex, dataDir, channelID string, capacity int) 
 				}
 				as := ps.AS(ad.ID)
 				as.SetMediaType(ad.MediaType)
-				rep := as.Rep(repID, capacity)
+				rep := as.rep(repID, capacity)
 
 				// Commit in segment order. Directory listings are lexical
 				// ("10.ts" before "2.ts"), and a bounded ring buffer keeps the

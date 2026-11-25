@@ -650,12 +650,16 @@ func snapshotTrackedSegments(channelID string, ci *index.ChannelIndex) (map[stri
 	segNosByRep := make(map[string]map[uint64]struct{})
 
 	ci.ForEachRep(func(ref index.RepRef, rep *index.RepresentationState) {
-		segNos, max := rep.TrackedSegNos()
-		if max == 0 {
+		held := rep.Held()
+		if len(held) == 0 || held[len(held)-1].SegNo == 0 {
 			return
 		}
+		segNos := make(map[uint64]struct{}, len(held))
+		for _, s := range held {
+			segNos[s.SegNo] = struct{}{}
+		}
 		rk := repKey(channelID, ref.PeriodID, ref.ASID, ref.RepID)
-		maxByRep[rk] = max
+		maxByRep[rk] = held[len(held)-1].SegNo
 		segNosByRep[rk] = segNos
 	})
 	return maxByRep, segNosByRep

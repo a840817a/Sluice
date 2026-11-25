@@ -12,7 +12,7 @@ func makePeriod(t *testing.T, asMediaTypes map[string]string, segsByAS map[strin
 	for asID, mediaType := range asMediaTypes {
 		as := ps.AS(asID)
 		as.SetMediaType(mediaType)
-		rep := as.Rep("r0", 64)
+		rep := as.rep("r0", 64)
 		segs, ok := segsByAS[asID]
 		if !ok {
 			continue

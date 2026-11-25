@@ -79,7 +79,7 @@ func TestTimeline(t *testing.T) {
 		{
 			name: "a period with nothing ever published is left out",
 			build: func(ci *ChannelIndex) {
-				ci.Period("0").AS("0").Rep("v", 2).commit(SegmentState{SegNo: 1, InitPath: "pending"})
+				ci.Period("0").AS("0").rep("v", 2).commit(SegmentState{SegNo: 1, InitPath: "pending"})
 				published(ci, "1", 5)
 			},
 			want: "1[5..5 [5] [] ]",
