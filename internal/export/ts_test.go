@@ -706,6 +706,25 @@ func TestExportMPEGTSCodecChangeFailsTheJob(t *testing.T) {
 	}
 }
 
+// A codec that changes from one Period to the next is seen by the preflight,
+// which probes the start of every Period.
+func TestMPEGTSCodecChangeBetweenPeriodsIsRefusedInPreflight(t *testing.T) {
+	dir := t.TempDir()
+	seedTS(t, dir, "c", "p", tsMuxedRep, tsFix{"h264_aac", "seg-%d.ts", 4}, tsOpts{})
+	seedTS(t, dir, "c", "q", tsMuxedRep, tsFix{"hevc_aac", "seg-%d.ts", 4}, tsOpts{})
+	v := tsView(t, dir)
+	v.DocOrder = []string{"p", "q"}
+	p := Inspect(v, sel("t"))
+	if p.Eligible || !hasCode(p.Reasons, CodeCodecParamsDiffer) {
+		t.Fatalf("reasons = %v", p.Reasons)
+	}
+	for _, r := range p.Reasons {
+		if r.Code == CodeCodecParamsDiffer && (r.PeriodID != "q" || !strings.Contains(r.Detail, "video")) {
+			t.Errorf("reason = %+v; the video changes in q, the audio does not", r)
+		}
+	}
+}
+
 func TestMPEGTSSegmentsWithoutSidecarAreHoles(t *testing.T) {
 	dir := t.TempDir()
 	seedTS(t, dir, "c", "p", tsMuxedRep, tsFix{"h264_aac", "seg-%d.ts", 4}, tsOpts{})

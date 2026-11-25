@@ -773,6 +773,7 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 	perRep := make([][]*repPeriod, len(chosen))
 	for i, rd := range chosen {
 		reported := map[string]bool{}
+		var prevTS *tsProbe // the probe of rd's previous Period in scope
 		for _, pid := range expPeriods {
 			var rp *repPeriod
 			for _, c := range rd.periods {
@@ -787,10 +788,23 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 			perRep[i] = append(perRep[i], rp)
 			if rd.format == "ts" {
 				embedded := i == 0 && slices.Contains(take[0], "soun")
-				if pr := in.tsProblem(rd, in.probeTS(rd, rp), embedded, rp); pr != nil && !reported[pr.Code] {
+				probe := in.probeTS(rd, rp)
+				if pr := in.tsProblem(rd, probe, embedded, rp); pr != nil && !reported[pr.Code] {
 					reported[pr.Code] = true
 					add(*pr)
+				} else if pr == nil && prevTS != nil && !reported[CodeCodecParamsDiffer] {
+					// A codec that changes between Periods cannot share a track.
+					for _, role := range take[i] {
+						was, now := prevTS.track[role], probe.track[role]
+						if was != nil && now != nil && !bytes.Equal(was.Spec.Stsd, now.Spec.Stsd) {
+							reported[CodeCodecParamsDiffer] = true
+							add(Reason{Code: CodeCodecParamsDiffer, RepID: rd.id, PeriodID: pid,
+								Detail: fmt.Sprintf("the %s codec parameters differ from the previous Period's", map[string]string{"vide": "video", "soun": "audio"}[role])})
+							break
+						}
+					}
 				}
+				prevTS = probe
 				continue
 			}
 			var info *initInfo
