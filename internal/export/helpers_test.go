@@ -116,16 +116,12 @@ func hasCode(rs []Reason, code string) bool {
 	return false
 }
 
-// directRunner makes a Runner whose executor inspects and writes without the
+// directRunner makes a Runner whose hold hands the job view() without the
 // channel's locks: what the channel adapter does minus the locking.
 func directRunner(t *testing.T, dataDir string, view func() View) *Runner {
 	t.Helper()
-	r := NewRunner(dataDir, func(ctx context.Context, w *Work) error {
-		p := Inspect(view(), w.Job.Selection)
-		if !p.Eligible {
-			return &FailError{Failure{Code: p.Reasons[0].Code, Detail: p.Reasons[0].Detail, Reasons: p.Reasons}}
-		}
-		return w.Write(ctx, p)
+	r := NewRunner(dataDir, func(ctx context.Context, _ Job, run func(context.Context, View) error) error {
+		return run(ctx, view())
 	})
 	t.Cleanup(r.Close)
 	return r

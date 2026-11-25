@@ -15,7 +15,7 @@ import (
 
 func TestWriteErrorMapsEveryKind(t *testing.T) {
 	rejected := func(reasons ...export.Reason) error {
-		return fmt.Errorf("start: %w", &ch.ExportRejected{Preflight: export.Preflight{
+		return fmt.Errorf("start: %w", &export.RejectedError{Preflight: export.Preflight{
 			Reasons: reasons,
 			Holes:   []export.Hole{{RepID: "v", PeriodID: "p0", Count: 2}},
 		}})

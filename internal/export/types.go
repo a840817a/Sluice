@@ -45,6 +45,7 @@ const (
 	CodeIO                 = "io_error"
 	CodeTimelineRegression = "timeline_regression"
 	CodeInternal           = "internal"
+	CodeMalformedMedia     = "malformed_media"
 )
 
 // Job states.

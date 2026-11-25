@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/http"
 
-	ch "github.com/a840817a/sluice/internal/channel"
 	"github.com/a840817a/sluice/internal/errkind"
 	"github.com/a840817a/sluice/internal/export"
 )
@@ -23,7 +22,7 @@ type errorBody struct {
 // carries; an error that carries none is the server's fault (500). A refused
 // Export is a 409, or a 507 when only disk space is short, and lists why.
 func writeError(w http.ResponseWriter, err error) {
-	var rej *ch.ExportRejected
+	var rej *export.RejectedError
 	if errors.As(err, &rej) {
 		status := http.StatusConflict
 		if rej.DiskOnly() {

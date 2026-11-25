@@ -38,22 +38,39 @@ var (
 	ErrClosed = errkind.New(errkind.Unavailable, "export_runner_closed", "export runner is closed")
 )
 
-// FailError is an executor's way to fail a job with a stable code.
+// FailError fails a job with a stable code.
 type FailError struct{ Failure }
 
 func (e *FailError) Error() string { return e.Code + ": " + e.Detail }
 
-// Executor runs one job. The channel adapter implements it: it finds the
-// channel, takes its locks, inspects again and calls w.Write. It must return
-// once ctx ends.
-type Executor func(ctx context.Context, w *Work) error
+// RejectedError is returned by Start when the selection cannot be exported.
+// Preflight holds the reasons.
+type RejectedError struct{ Preflight Preflight }
 
-// Work is the job handed to an Executor.
-type Work struct {
-	Job Job
-	r   *Runner
-	e   *entry
+func (e *RejectedError) Error() string {
+	return "export refused: " + FormatReasons(e.Preflight.Reasons)
 }
+
+// DiskOnly reports whether the only reason is the lack of disk space.
+func (e *RejectedError) DiskOnly() bool {
+	rs := e.Preflight.Reasons
+	if len(rs) == 0 {
+		return false
+	}
+	for _, r := range rs {
+		if r.Code != CodeDiskInsufficient {
+			return false
+		}
+	}
+	return true
+}
+
+// Hold is the channel's side of running a job: it finds job's channel,
+// holds it still (its media unchanged, the channel kept from stopping
+// underneath) and calls run with a View of it, returning what run returns.
+// The context run gets ends when ctx ends or the channel stops. Hold must
+// return once ctx ends.
+type Hold func(ctx context.Context, job Job, run func(ctx context.Context, v View) error) error
 
 type entry struct {
 	job      Job // guarded by Runner.mu
@@ -61,13 +78,13 @@ type entry struct {
 	total    atomic.Int64
 	cancel   context.CancelFunc
 	canceled bool
-	finished bool // Work.Write stored the completed state
+	finished bool // write stored the completed state
 }
 
 // Runner queues Exports and runs them one at a time, in order.
 type Runner struct {
 	dataDir string
-	exec    Executor
+	hold    Hold
 
 	// FreeFunc returns the free bytes of the data directory. Tests replace it.
 	FreeFunc func() (uint64, error)
@@ -95,11 +112,11 @@ type Runner struct {
 }
 
 // NewRunner creates a Runner over the data directory. Call Recover before
-// the first Enqueue.
-func NewRunner(dataDir string, exec Executor) *Runner {
+// the first Start.
+func NewRunner(dataDir string, hold Hold) *Runner {
 	ctx, stop := context.WithCancel(context.Background())
 	r := &Runner{
-		dataDir: dataDir, exec: exec,
+		dataDir: dataDir, hold: hold,
 		jobs: map[string]*entry{}, latest: map[string]*entry{},
 		rootCtx: ctx, stop: stop, wake: make(chan struct{}, 1),
 	}
@@ -152,8 +169,19 @@ func ValidID(id string) bool {
 	return err == nil && u.String() == id
 }
 
-// Enqueue adds a job for channelID and wakes the worker.
-func (r *Runner) Enqueue(channelID string, sel Selection, estimated int64) (Job, error) {
+// Start queues an Export of sel from channelID, which v describes, or
+// returns a *RejectedError when Inspect refuses it. The job inspects again
+// once it holds the channel.
+func (r *Runner) Start(channelID string, v View, sel Selection) (Job, error) {
+	p := Inspect(v, sel)
+	if !p.Eligible {
+		return Job{}, &RejectedError{Preflight: p}
+	}
+	return r.enqueue(channelID, p.Selection, p.EstimatedBytes)
+}
+
+// enqueue adds a job for channelID and wakes the worker.
+func (r *Runner) enqueue(channelID string, sel Selection, estimated int64) (Job, error) {
 	id := uuid.New().String()
 	j := Job{
 		ID: id, ChannelID: channelID, State: StateQueued, Selection: sel,
@@ -238,7 +266,16 @@ func (r *Runner) run(e *entry) {
 		return
 	}
 
-	err := r.exec(ctx, &Work{Job: j, r: r, e: e})
+	// With the channel held still: its mode may have changed while the job
+	// waited, and its stored media may have changed under a conversion.
+	err := r.hold(ctx, j, func(ctx context.Context, v View) error {
+		p := Inspect(v, j.Selection)
+		if !p.Eligible {
+			first := p.Reasons[0]
+			return &FailError{Failure{Code: first.Code, Detail: first.Detail, Reasons: p.Reasons}}
+		}
+		return r.write(ctx, e, p)
+	})
 
 	r.mu.Lock()
 	canceled, finished := e.canceled, e.finished
@@ -273,6 +310,8 @@ func classify(err error) *Failure {
 		return &Failure{Code: CodeDiskFull, Detail: "the disk filled up while writing the file"}
 	case errors.As(err, &me):
 		return &Failure{Code: me.Code, Detail: me.Detail}
+	case errors.Is(err, mp4mux.ErrMalformed):
+		return &Failure{Code: CodeMalformedMedia, Detail: err.Error()}
 	case errors.Is(err, context.Canceled):
 		return &Failure{Code: CodeChannelStopped, Detail: "the channel stopped while this export ran"}
 	}
@@ -310,13 +349,18 @@ func (r *Runner) persistEntry(e *entry) error { return r.commit(e, nil) }
 // live Job too (only if the write succeeded). The change is merged into the
 // current Job rather than replacing it, so an orphan mark made meanwhile
 // survives, and the snapshot is taken under persistMu, so a concurrent
-// writer's later write carries this change as well.
+// writer's later write carries this change as well. An Export deleted
+// before commit got persistMu is not written back.
 func (r *Runner) commit(e *entry, change func(*Job)) error {
 	r.persistMu.Lock()
 	defer r.persistMu.Unlock()
 	r.mu.Lock()
 	j := e.job
+	deleted := r.jobs[j.ID] != e
 	r.mu.Unlock()
+	if deleted {
+		return nil
+	}
 	if change != nil {
 		change(&j)
 	}
@@ -339,12 +383,14 @@ func (r *Runner) snapshot(e *entry) Job {
 	return j
 }
 
-// Write plans p, writes the file and completes the job. Order matters for a
+// write plans p, writes e's file and completes the job. Order matters for a
 // crash: the file is fsynced, renamed, the directory synced, and only then
 // is the completed metadata written, so a completed job always has its
 // file. On any error the temp file is removed.
-func (w *Work) Write(ctx context.Context, p Preflight) error {
-	r, e, j := w.r, w.e, w.Job
+func (r *Runner) write(ctx context.Context, e *entry, p Preflight) error {
+	r.mu.Lock()
+	j := e.job
+	r.mu.Unlock()
 	tracks, err := p.Tracks()
 	if err != nil {
 		return err
@@ -425,7 +471,7 @@ func (r *Runner) Busy(channelID string) bool {
 }
 
 // Cancel cancels a queued or running Export. A running one ends when its
-// executor notices, and Cancel does not wait for that.
+// write notices, and Cancel does not wait for that.
 func (r *Runner) Cancel(id string) error {
 	r.mu.Lock()
 	e := r.jobs[id]
@@ -512,21 +558,6 @@ func (r *Runner) Detach(channelID string) error {
 	return r.persistAll(changed)
 }
 
-// DetachExcept disowns the Exports of every channel for which exists is
-// false: those of a channel deleted by a gateway that died before it stored
-// the mark.
-func (r *Runner) DetachExcept(exists func(channelID string) bool) error {
-	r.mu.Lock()
-	var changed []*entry
-	for _, e := range r.jobs {
-		if !e.job.Orphaned && !exists(e.job.ChannelID) {
-			changed = append(changed, r.detachLocked(e.job.ChannelID)...)
-		}
-	}
-	r.mu.Unlock()
-	return r.persistAll(changed)
-}
-
 // detachLocked marks channelID's Exports and returns the ones that changed.
 func (r *Runner) detachLocked(channelID string) []*entry {
 	var changed []*entry
@@ -570,8 +601,11 @@ func (r *Runner) List(channelID string) []Job {
 	return out
 }
 
-// Delete removes an ended Export and its file.
+// Delete removes an ended Export and its file. It holds persistMu
+// throughout, so no metadata write of the Export lands after its removal.
 func (r *Runner) Delete(id string) error {
+	r.persistMu.Lock()
+	defer r.persistMu.Unlock()
 	r.mu.Lock()
 	e := r.jobs[id]
 	if e == nil {
@@ -649,8 +683,11 @@ func (r *Runner) Shutdown() {
 // every queued or running Export into a failed one (removing a file it may
 // have left) and a completed Export whose file is gone into file_missing. It
 // also loads every Export of every channel directory, including those of
-// deleted channels, so they can be listed and downloaded by ID.
-func (r *Runner) Recover() error {
+// deleted channels, so they can be listed and downloaded by ID. An Export
+// of a channel for which exists is false (one deleted by a gateway that
+// died before it stored the mark) is detached as Detach would; nil exists
+// means every channel exists.
+func (r *Runner) Recover(exists func(channelID string) bool) error {
 	entries, err := os.ReadDir(r.dataDir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -708,6 +745,10 @@ func (r *Runner) Recover() error {
 					j.Error = &Failure{Code: CodeFileMissing, Detail: "the export's file is gone"}
 					changed = true
 				}
+			}
+			if !j.Orphaned && exists != nil && !exists(j.ChannelID) {
+				j.Orphaned = true
+				changed = true
 			}
 			if changed {
 				if err := r.persist(j); err != nil {

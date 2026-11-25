@@ -55,7 +55,7 @@ func decryptView(v View, ks cenc.KeySet) View {
 func runExport(t *testing.T, dir string, v View, s Selection) (Job, []byte) {
 	t.Helper()
 	r := directRunner(t, dir, func() View { return v })
-	job, err := r.Enqueue("c", s, 1)
+	job, err := r.enqueue("c", s, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

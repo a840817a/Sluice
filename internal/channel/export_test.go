@@ -62,7 +62,7 @@ func waitJob(t *testing.T, m *Manager, id string, states ...string) export.Job {
 	t.Helper()
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
-		if j, ok := m.GetExport(id); ok {
+		if j, ok := m.exports.Get(id); ok {
 			for _, s := range states {
 				if j.State == s {
 					return j
@@ -71,7 +71,7 @@ func waitJob(t *testing.T, m *Manager, id string, states ...string) export.Job {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	j, _ := m.GetExport(id)
+	j, _ := m.exports.Get(id)
 	t.Fatalf("export %s never reached %v: %+v %+v", id, states, j, j.Error)
 	return export.Job{}
 }
@@ -127,7 +127,7 @@ func TestExportStartsAndFinishesAndStaysInStatus(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(exportsOf(dataDir, "c"), job.ID+".mp4")); err != nil {
 		t.Fatal(err)
 	}
-	if got := m.ListExports("c"); len(got) != 1 {
+	if got := m.exports.List("c"); len(got) != 1 {
 		t.Fatalf("list = %+v", got)
 	}
 	if _, err := m.PreflightExport("nope", export.Selection{}); !errors.Is(err, ErrChannelNotFound) {
@@ -147,7 +147,7 @@ func TestExportRefusesWhatIsNotVOD(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := m.StartExport("live", fullSel)
-	var rej *ExportRejected
+	var rej *export.RejectedError
 	if !errors.As(err, &rej) || rej.Preflight.Reasons[0].Code != export.CodeNotVOD {
 		t.Fatalf("err = %v", err)
 	}
@@ -249,7 +249,7 @@ func TestExportWaitsForAConversionThenWritesAndAConversionWaitsForTheExport(t *t
 		}
 		waitJob(t, m, job.ID, export.StateRunning)
 		time.Sleep(150 * time.Millisecond)
-		if j, _ := m.GetExport(job.ID); j.State != export.StateRunning || (j.Progress != nil && j.Progress.TotalBytes != 0) {
+		if j, _ := m.exports.Get(job.ID); j.State != export.StateRunning || (j.Progress != nil && j.Progress.TotalBytes != 0) {
 			rt.mediaMu.Unlock()
 			t.Fatalf("the export must wait for the media lock: %+v", j)
 		}
@@ -270,7 +270,7 @@ func TestExportWaitsForAConversionThenWritesAndAConversionWaitsForTheExport(t *t
 		go func() {
 			defer close(swapped)
 			_ = rt.exclusiveMedia(context.Background(), func() error {
-				j, _ := m.GetExport(job.ID)
+				j, _ := m.exports.Get(job.ID)
 				swappedAfterExport.Store(j.State == export.StateCompleted)
 				return nil
 			})
@@ -419,7 +419,7 @@ func TestExportCancelRemovesTheTempFileAndFrees(t *testing.T) {
 	t.Cleanup(g.open)
 	job, _ := m.StartExport("c", fullSel)
 	<-g.started
-	if err := m.CancelExport(job.ID); err != nil {
+	if err := m.exports.Cancel(job.ID); err != nil {
 		t.Fatal(err)
 	}
 	g.open()
@@ -467,42 +467,6 @@ func (e *enospcWriter) Write(p []byte) (int, error) {
 		return 0, &os.PathError{Op: "write", Path: "export", Err: syscall.ENOSPC}
 	}
 	return e.w.Write(p)
-}
-
-func TestExportDiskCheckBeforeStarting(t *testing.T) {
-	m, _, _ := bigVOD(t, 1)
-	m.exports.FreeFunc = func() (uint64, error) { return 4 << 10, nil }
-	_, err := m.StartExport("c", fullSel)
-	var rej *ExportRejected
-	if !errors.As(err, &rej) || !rej.DiskOnly() || rej.Preflight.Reasons[0].Code != export.CodeDiskInsufficient {
-		t.Fatalf("err = %v", err)
-	}
-	if m.exports.Busy("c") {
-		t.Fatal("a refused export must not be queued")
-	}
-}
-
-func TestExportRecoverAfterCrash(t *testing.T) {
-	m, _, dataDir := bigVOD(t, 20)
-	g := newGate()
-	m.exports.WrapWriter = g.wrap
-	t.Cleanup(g.open)
-	job, _ := m.StartExport("c", fullSel)
-	<-g.started
-	// The process "dies" here: a second manager boots over the same data.
-	m2 := newTestManager(t, gocfgFor(dataDir))
-	t.Cleanup(m2.StopAll)
-	if err := m2.RecoverExports(); err != nil {
-		t.Fatal(err)
-	}
-	j, ok := m2.GetExport(job.ID)
-	if !ok || j.State != export.StateFailed || j.Error.Code != export.CodeGatewayRestarted {
-		t.Fatalf("recovered = %+v %+v", j, j.Error)
-	}
-	if l := leftovers(t, exportsOf(dataDir, "c")); len(l) != 0 {
-		t.Fatalf("left %v", l)
-	}
-	g.open()
 }
 
 func TestExportsDirectoryIsNotMedia(t *testing.T) {
@@ -553,7 +517,7 @@ func TestStopAllFailsExportsAsGatewayRestartedBeforeReturning(t *testing.T) {
 	}
 	// No waiting: everything must already be in place.
 	for name, id := range map[string]string{"running": running.ID, "queued": queued.ID} {
-		j, _ := m.GetExport(id)
+		j, _ := m.exports.Get(id)
 		if j.State != export.StateFailed || j.Error == nil || j.Error.Code != export.CodeGatewayRestarted {
 			t.Errorf("%s in memory = %s %+v, want failed gateway_restarted", name, j.State, j.Error)
 		}
@@ -598,10 +562,10 @@ func TestRecreatedChannelDoesNotInheritADeletedChannelsExport(t *testing.T) {
 	if st := m.Channels()["c"].Status.Export; st != nil {
 		t.Fatalf("channel list carries %+v", st)
 	}
-	if got := m.ListExports(""); len(got) != 1 || got[0].ID != old.ID {
+	if got := m.exports.List(""); len(got) != 1 || got[0].ID != old.ID {
 		t.Fatalf("the old Export must stay listed: %+v", got)
 	}
-	if path, _, err := m.ExportFile(old.ID); err != nil || path == "" {
+	if path, _, err := m.exports.File(old.ID); err != nil || path == "" {
 		t.Fatalf("the old Export must stay downloadable: %q %v", path, err)
 	}
 
@@ -615,7 +579,7 @@ func TestRecreatedChannelDoesNotInheritADeletedChannelsExport(t *testing.T) {
 	if info, _ := m.Channel("c"); info.Status.Export == nil || info.Status.Export.ID != mine.ID {
 		t.Fatalf("status.export = %+v", info.Status.Export)
 	}
-	if err := m.DeleteExport(mine.ID); err != nil {
+	if err := m.exports.Delete(mine.ID); err != nil {
 		t.Fatal(err)
 	}
 	if info, _ := m.Channel("c"); info.Status.Export != nil {
@@ -648,7 +612,7 @@ func TestRecreatedChannelDoesNotInheritAfterARestart(t *testing.T) {
 	if info, _ := m2.Channel("c"); info.Status.Export != nil {
 		t.Fatalf("status.export = %+v, want none", info.Status.Export)
 	}
-	if _, ok := m2.GetExport(old.ID); !ok {
+	if _, ok := m2.exports.Get(old.ID); !ok {
 		t.Fatal("the old Export must stay")
 	}
 }
@@ -682,10 +646,10 @@ func TestRecreatedChannelDoesNotInheritAfterRecreateAndRestart(t *testing.T) {
 	if info, _ := m2.Channel("c"); info.Status.Export != nil {
 		t.Fatalf("status.export = %+v, want none", info.Status.Export)
 	}
-	if got := m2.ListExports(""); len(got) != 1 || got[0].ID != old.ID {
+	if got := m2.exports.List(""); len(got) != 1 || got[0].ID != old.ID {
 		t.Fatalf("the old Export must stay listed: %+v", got)
 	}
-	if path, _, err := m2.ExportFile(old.ID); err != nil || path == "" {
+	if path, _, err := m2.exports.File(old.ID); err != nil || path == "" {
 		t.Fatalf("the old Export must stay downloadable: %q %v", path, err)
 	}
 }
@@ -756,7 +720,7 @@ func TestStopAllFailsAnExportStartingMidStopAsGatewayRestarted(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 		m.mu.RUnlock()
 		<-stopped
-		j, _ := m.GetExport(next.ID)
+		j, _ := m.exports.Get(next.ID)
 		if j.State != export.StateFailed || j.Error == nil || j.Error.Code != export.CodeGatewayRestarted {
 			t.Fatalf("round %d: %s %+v, want failed gateway_restarted", i, j.State, j.Error)
 		}

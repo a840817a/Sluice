@@ -260,7 +260,7 @@ func NewManager(gwCfg gocfg.Config, store *Store) *Manager {
 		suppressVOD:    make(map[string]bool),
 		operationLocks: make(map[string]*channelOperationLock),
 	}
-	m.exports = export.NewRunner(gwCfg.Store.DataDir, m.runExport)
+	m.exports = export.NewRunner(gwCfg.Store.DataDir, m.holdForExport)
 	return m
 }
 
