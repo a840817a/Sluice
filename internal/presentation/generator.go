@@ -82,8 +82,11 @@ func (g *Generator) DASH(ch Channel, snap index.Snapshot) ([]byte, error) {
 	}
 
 	p := ch.ParsedMPD
+	origType := imdp.PresentationDynamic // an HLS source has no origin MPD to ask
 	if ch.IsHLSSource {
-		p = g.synthesizeHLSMPD(ch, snap, w.Depth)
+		p = g.describeHLSTracks(ch, snap)
+	} else if p != nil {
+		origType = p.Type
 	}
 	if p == nil {
 		return nil, notReady("manifest not yet available")
@@ -98,33 +101,29 @@ func (g *Generator) DASH(ch Channel, snap index.Snapshot) ([]byte, error) {
 		DisableWidevine:             !ch.Widevine,
 		Window:                      w,
 		FallbackMinimumUpdatePeriod: g.pollInterval,
-		VODMode:                     ch.VOD,
+		Mode:                        manifest.OutputMode(origType, ch.VOD, ch.StaticIngesting),
 		FinalDuration:               ch.FinalDuration,
-		StaticIngesting:             ch.StaticIngesting,
 		StaticIngestStart:           ch.StaticIngestStart,
 		URLVersion:                  ch.URLVersion,
 	}
 	return manifest.Generate(p, snap, cfg)
 }
 
-// synthesizeHLSMPD builds the stand-in DASH MPD for an fMP4 HLS channel, or nil
+// describeHLSTracks lays out the tracks of an fMP4 HLS channel, or nil
 // when nothing is published yet. HLS carries no MPD, so the structure comes
 // from the discovered variants and the timeline from the segment index.
 //
 // Demuxed audio renditions become a separate audio AdaptationSet, so the DASH
 // output carries audio too (not just the video track).
-func (g *Generator) synthesizeHLSMPD(ch Channel, snap index.Snapshot, windowDepth time.Duration) *imdp.ParsedMPD {
-	return manifest.SynthesizeHLSMPD(ch.Tracks.Variants, snap, manifest.HLSSynthOptions{
+func (g *Generator) describeHLSTracks(ch Channel, snap index.Snapshot) *imdp.ParsedMPD {
+	return manifest.DescribeHLSTracks(ch.Tracks.Variants, snap, manifest.HLSTrackOptions{
 		ASID:      hlsingest.VideoASID,
 		MediaType: imdp.MediaVideo,
 		MimeType:  "video/mp4",
 		Audio:     ch.Tracks.Renditions,
 		AudioASID: hlsingest.AudioASID,
-		VOD:       ch.VOD,
 		// A stable anchor for the live edge; unused for VOD.
 		AvailabilityStartTime: ch.StaticIngestStart,
-		MinimumUpdatePeriod:   g.pollInterval,
-		TimeShiftBufferDepth:  windowDepth,
 	})
 }
 

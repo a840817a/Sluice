@@ -89,6 +89,7 @@ func TestGeneratedManifestNeverPointsAtTheLicenceServer(t *testing.T) {
 
 	const gateway = "https://gw.example.com/v1/channels/ch1/license"
 	out, err := Generate(p, index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}).Snapshot(), GeneratorConfig{
+		Mode:           OutputMode(p.Type, false, false),
 		GatewayBaseURL: "https://gw.example.com",
 		ChannelID:      "ch1",
 		LicenseURL:     gateway,
@@ -140,6 +141,7 @@ func TestGeneratedManifestRewritesTheNamespacePrefixedSpelling(t *testing.T) {
 
 	const gateway = "https://gw.example.com/v1/channels/ch1/license"
 	out, err := Generate(p, index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}).Snapshot(), GeneratorConfig{
+		Mode:           OutputMode(p.Type, false, false),
 		GatewayBaseURL: "https://gw.example.com",
 		ChannelID:      "ch1",
 		LicenseURL:     gateway,

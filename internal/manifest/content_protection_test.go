@@ -92,7 +92,7 @@ func generateBoth(t *testing.T, src string, cfg GeneratorConfig) (served, local 
 	return served, local
 }
 
-var cpTestConfig = GeneratorConfig{GatewayBaseURL: "https://gw.example.com", ChannelID: "ch"}
+var cpTestConfig = GeneratorConfig{Mode: ModeStatic, GatewayBaseURL: "https://gw.example.com", ChannelID: "ch"}
 
 // Both manifests carry the source's ContentProtection elements with their
 // literal prefixes — DRM tools match cenc: and mspr: as text — and every

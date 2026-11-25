@@ -3,6 +3,7 @@ package manifest
 import (
 	"bytes"
 	"encoding/xml"
+	"errors"
 	"strings"
 	"time"
 
@@ -13,6 +14,39 @@ import (
 	"github.com/a840817a/sluice/internal/index"
 	imdp "github.com/a840817a/sluice/internal/mpd"
 )
+
+// Mode is the kind of MPD Generate writes.
+type Mode uint8
+
+const (
+	// ModeLive is a dynamic MPD over a sliding window of published segments.
+	ModeLive Mode = iota + 1
+	// ModeStaticIngesting is a static source still being downloaded: served
+	// as type="dynamic" with every published segment, so players keep
+	// re-fetching as more segments become available.
+	ModeStaticIngesting
+	// ModeStatic is a static MPD that follows its origin.
+	ModeStatic
+	// ModeVOD is a static MPD of every published segment, after a live to VOD
+	// transition.
+	ModeVOD
+)
+
+// OutputMode decides the Mode of a channel from the type of its origin
+// presentation and the channel's facts. VOD wins over a download still in
+// progress, which wins over the origin's own type.
+func OutputMode(origType imdp.PresentationType, vod, staticIngesting bool) Mode {
+	switch {
+	case vod:
+		return ModeVOD
+	case staticIngesting:
+		return ModeStaticIngesting
+	case origType == imdp.PresentationDynamic:
+		return ModeLive
+	default:
+		return ModeStatic
+	}
+}
 
 // GeneratorConfig controls how the gateway MPD is produced.
 type GeneratorConfig struct {
@@ -35,21 +69,17 @@ type GeneratorConfig struct {
 	// FallbackMinimumUpdatePeriod is used for dynamic MPDs when the origin
 	// omits minimumUpdatePeriod or sets it to zero.
 	FallbackMinimumUpdatePeriod time.Duration
-	// VODMode forces static MPD output with all published segments (no sliding
-	// window). Used after a live→VOD transition.
-	VODMode bool
+	// Mode is what the manifest is: see OutputMode. The zero value is
+	// rejected, so a caller cannot get a mode by forgetting to set one.
+	Mode Mode
 	// FinalDuration is the mediaPresentationDuration announced by the origin
 	// static MPD at the moment of transition. When non-zero it takes precedence
 	// over the duration computed by scanning the index, giving a more accurate
 	// value when the final segments were not fully downloaded.
 	FinalDuration time.Duration
-	// StaticIngesting indicates the channel is a static source currently being
-	// downloaded. The manifest is served as type="dynamic" with only published
-	// segments so players keep re-fetching as more segments become available.
-	// Automatically cleared once the download completes and the channel enters VOD mode.
-	StaticIngesting bool
 	// StaticIngestStart is the wall-clock time when static ingestion began.
-	// Used as AvailabilityStartTime so clients have a stable time anchor.
+	// ModeStaticIngesting uses it as AvailabilityStartTime so clients have a
+	// stable time anchor.
 	StaticIngestStart time.Time
 	// URLVersion is the version (gwurl.Versioned) of the segment and init
 	// URLs of a period's representation. Nil versions none.
@@ -70,6 +100,9 @@ func Generate(
 	snap index.Snapshot,
 	cfg GeneratorConfig,
 ) ([]byte, error) {
+	if cfg.Mode == 0 {
+		return nil, errors.New("manifest: no output mode")
+	}
 	base := strings.TrimRight(cfg.GatewayBaseURL, "/")
 	generatedAt := cfg.Now
 	if generatedAt.IsZero() {
@@ -86,7 +119,8 @@ func Generate(
 	}
 
 	mpdType := "static"
-	if orig.Type == imdp.PresentationDynamic && !cfg.VODMode {
+	switch cfg.Mode {
+	case ModeLive:
 		mpdType = "dynamic"
 		now := xsd.DateTime(generatedAt)
 		m.PublishTime = &now
@@ -101,7 +135,7 @@ func Generate(
 		if orig.Raw != nil && orig.Raw.SuggestedPresentationDelay != nil {
 			m.SuggestedPresentationDelay = orig.Raw.SuggestedPresentationDelay
 		}
-	} else if cfg.StaticIngesting {
+	case ModeStaticIngesting:
 		// Static source currently downloading: serve as dynamic so players
 		// keep re-fetching the manifest and discover newly published segments.
 		mpdType = "dynamic"
@@ -112,14 +146,14 @@ func Generate(
 		m.TimeShiftBufferDepth = xsdDurationPtr(24 * time.Hour)
 		ast := xsd.DateTime(cfg.StaticIngestStart.UTC())
 		m.AvailabilityStartTime = &ast
-	} else {
+	default:
 		// Static or post-transition VOD: set mediaPresentationDuration.
 		// For VOD mode, always prefer the index-scanned span (maxEndPTS-minStartPTS)
 		// because the origin's static MPD may only reflect the last live window (~30s).
 		// FinalDuration is used only as a fallback when the index is empty.
 		var dur time.Duration
-		switch {
-		case cfg.VODMode:
+		switch cfg.Mode {
+		case ModeVOD:
 			dur = vodDuration(orig, snap)
 			if dur <= 0 && cfg.FinalDuration > 0 {
 				dur = cfg.FinalDuration
@@ -144,7 +178,7 @@ func Generate(
 	// keeps every period at the start its origin gave it.
 	var layout map[string]time.Duration
 	var layoutEnd time.Duration
-	if cfg.VODMode {
+	if cfg.Mode == ModeVOD {
 		layout, layoutEnd = vodPeriodLayout(orig, snap)
 	}
 
@@ -163,7 +197,7 @@ func Generate(
 		}
 		// In VOD mode the origin's static MPD may only reflect the last live
 		// window (~30s), so skip its period duration; the segment timeline is authoritative.
-		if orig.Type == imdp.PresentationStatic && origPeriod.Duration > 0 && !cfg.VODMode {
+		if (cfg.Mode == ModeStatic || cfg.Mode == ModeStaticIngesting) && origPeriod.Duration > 0 {
 			period.Duration = xsdDurationPtr(origPeriod.Duration)
 		}
 
@@ -294,7 +328,10 @@ func buildRepresentation(
 	// (relative URLs, resolved against the manifest's own URL), and skipping
 	// the timeline there emitted a representation carrying no segment info,
 	// which players reject outright.
-	published := projectPublishedSegments(orig.Type, snap.Published(origPeriod.ID, origAS.ID, origRep.ID), cfg)
+	published := snap.Published(origPeriod.ID, origAS.ID, origRep.ID)
+	if cfg.Mode == ModeLive {
+		published = projectPublishedSegments(published, cfg)
+	}
 	if len(published) > 0 && published[0].Timescale > 0 {
 		return rep, timelineTemplate(cfg, origPeriod.ID, origAS.ID, origRep.ID, published), nil
 	}
@@ -408,12 +445,9 @@ func dynamicMinimumUpdatePeriod(orig, fallback time.Duration) time.Duration {
 	return 2 * time.Second
 }
 
-func projectPublishedSegments(origType imdp.PresentationType, segs []index.SegmentState, cfg GeneratorConfig) []index.SegmentState {
+func projectPublishedSegments(segs []index.SegmentState, cfg GeneratorConfig) []index.SegmentState {
 	if len(segs) == 0 {
 		return nil
-	}
-	if origType != imdp.PresentationDynamic || cfg.VODMode || cfg.StaticIngesting {
-		return segs
 	}
 
 	liveEdge := segs[len(segs)-1].EndSec()

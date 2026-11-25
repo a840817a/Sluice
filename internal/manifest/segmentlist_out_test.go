@@ -63,6 +63,7 @@ func generateOrFail(t *testing.T, raw string, snap index.Snapshot) string {
 		t.Fatalf("parse: %v", err)
 	}
 	out, err := Generate(p, snap, GeneratorConfig{
+		Mode:           OutputMode(p.Type, false, false),
 		GatewayBaseURL: "https://gw.example.com",
 		ChannelID:      "ch1",
 	})

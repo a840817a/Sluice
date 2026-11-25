@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/a840817a/sluice/internal/index"
-	imdp "github.com/a840817a/sluice/internal/mpd"
 )
 
 func TestBuildTimelineDoesNotCollapseGaps(t *testing.T) {
@@ -43,7 +42,7 @@ func TestProjectPublishedSegmentsAppliesWindowAndSafeEdge(t *testing.T) {
 		{SegNo: 5, StartPTS: 8, EndPTS: 10, Timescale: 1},
 	}
 
-	got := projectPublishedSegments(imdp.PresentationDynamic, segs, cfg)
+	got := projectPublishedSegments(segs, cfg)
 	var gotNos []uint64
 	for _, seg := range got {
 		gotNos = append(gotNos, seg.SegNo)

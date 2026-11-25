@@ -141,6 +141,52 @@ func TestDASHSynthesizesAnHLSSourcesMPD(t *testing.T) {
 	}
 }
 
+// What an fMP4 HLS source's manifest is comes from the channel's facts alone:
+// a VOD is static with no live anchor or update fields, and a source still
+// being downloaded is dynamic with a day of time shift anchored at the moment
+// ingestion started.
+func TestDASHModeOfAnHLSSourceFollowsTheChannel(t *testing.T) {
+	g := testGenerator()
+	start := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+
+	t.Run("vod", func(t *testing.T) {
+		ch := fmp4HLSChannel(hlsIndex(t, "v0", 5))
+		ch.VOD = true
+		ch.StaticIngestStart = start
+		out, err := g.DASHNow(ch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := attr(t, out, "type"); got != "static" {
+			t.Errorf("type = %q, want static", got)
+		}
+		for _, name := range []string{"availabilityStartTime", "minimumUpdatePeriod", "timeShiftBufferDepth"} {
+			if got := attr(t, out, name); got != "" {
+				t.Errorf("%s = %q, want none on a static MPD", name, got)
+			}
+		}
+	})
+
+	t.Run("static ingesting", func(t *testing.T) {
+		ch := fmp4HLSChannel(hlsIndex(t, "v0", 5))
+		ch.StaticIngesting = true
+		ch.StaticIngestStart = start
+		out, err := g.DASHNow(ch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := attr(t, out, "type"); got != "dynamic" {
+			t.Errorf("type = %q, want dynamic", got)
+		}
+		if got := attr(t, out, "timeShiftBufferDepth"); got != "PT86400S" {
+			t.Errorf("timeShiftBufferDepth = %q, want PT86400S", got)
+		}
+		if got := attr(t, out, "availabilityStartTime"); !strings.HasPrefix(got, "2026-03-04T05:06:07") {
+			t.Errorf("availabilityStartTime = %q, want the ingest start 2026-03-04T05:06:07", got)
+		}
+	})
+}
+
 // A channel that keeps every segment offers a day of time shift instead of the
 // configured window.
 func TestDASHWindowFollowsKeepAll(t *testing.T) {
