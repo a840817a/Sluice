@@ -75,7 +75,7 @@ func TestDeleteWithPurgeKeepsOnlyExports(t *testing.T) {
 	if names := dirNames(t, store.ChannelDir(dataDir, "c")); !slices.Equal(names, []string{export.DirName}) {
 		t.Fatalf("channel dir after purge = %v, want only %s", names, export.DirName)
 	}
-	if path, _, err := m.ExportFile(old.ID); err != nil {
+	if path, _, err := m.exports.File(old.ID); err != nil {
 		t.Fatalf("the Export must stay downloadable: %v", err)
 	} else if _, err := os.Stat(path); err != nil {
 		t.Fatalf("the Export's file is gone: %v", err)

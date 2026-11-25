@@ -71,14 +71,14 @@ func (a *AdminServer) handleStartExport(w http.ResponseWriter, r *http.Request) 
 //
 // GET /admin/api/exports
 func (a *AdminServer) handleListExports(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, a.manager.ListExports(r.URL.Query().Get("channel")))
+	writeJSON(w, http.StatusOK, a.manager.Exports().List(r.URL.Query().Get("channel")))
 }
 
 // handleGetExport returns one Export.
 //
 // GET /admin/api/exports/{exportID}
 func (a *AdminServer) handleGetExport(w http.ResponseWriter, r *http.Request) {
-	job, ok := a.manager.GetExport(chi.URLParam(r, "exportID"))
+	job, ok := a.manager.Exports().Get(chi.URLParam(r, "exportID"))
 	if !ok {
 		writeError(w, export.ErrNotFound)
 		return
@@ -92,11 +92,11 @@ func (a *AdminServer) handleGetExport(w http.ResponseWriter, r *http.Request) {
 // POST /admin/api/exports/{exportID}/cancel
 func (a *AdminServer) handleCancelExport(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "exportID")
-	if err := a.manager.CancelExport(id); err != nil {
+	if err := a.manager.Exports().Cancel(id); err != nil {
 		writeError(w, err)
 		return
 	}
-	job, _ := a.manager.GetExport(id)
+	job, _ := a.manager.Exports().Get(id)
 	writeJSON(w, http.StatusAccepted, job)
 }
 
@@ -104,7 +104,7 @@ func (a *AdminServer) handleCancelExport(w http.ResponseWriter, r *http.Request)
 //
 // DELETE /admin/api/exports/{exportID}
 func (a *AdminServer) handleDeleteExport(w http.ResponseWriter, r *http.Request) {
-	if err := a.manager.DeleteExport(chi.URLParam(r, "exportID")); err != nil {
+	if err := a.manager.Exports().Delete(chi.URLParam(r, "exportID")); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -115,7 +115,7 @@ func (a *AdminServer) handleDeleteExport(w http.ResponseWriter, r *http.Request)
 //
 // GET /admin/api/exports/{exportID}/file
 func (a *AdminServer) handleExportFile(w http.ResponseWriter, r *http.Request) {
-	path, job, err := a.manager.ExportFile(chi.URLParam(r, "exportID"))
+	path, job, err := a.manager.Exports().File(chi.URLParam(r, "exportID"))
 	if err != nil {
 		if job.State != "" { // only ErrNoFile comes with the job
 			err = fmt.Errorf("%w (state %s)", err, job.State)

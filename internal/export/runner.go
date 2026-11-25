@@ -558,21 +558,6 @@ func (r *Runner) Detach(channelID string) error {
 	return r.persistAll(changed)
 }
 
-// DetachExcept disowns the Exports of every channel for which exists is
-// false: those of a channel deleted by a gateway that died before it stored
-// the mark.
-func (r *Runner) DetachExcept(exists func(channelID string) bool) error {
-	r.mu.Lock()
-	var changed []*entry
-	for _, e := range r.jobs {
-		if !e.job.Orphaned && !exists(e.job.ChannelID) {
-			changed = append(changed, r.detachLocked(e.job.ChannelID)...)
-		}
-	}
-	r.mu.Unlock()
-	return r.persistAll(changed)
-}
-
 // detachLocked marks channelID's Exports and returns the ones that changed.
 func (r *Runner) detachLocked(channelID string) []*entry {
 	var changed []*entry
@@ -698,8 +683,11 @@ func (r *Runner) Shutdown() {
 // every queued or running Export into a failed one (removing a file it may
 // have left) and a completed Export whose file is gone into file_missing. It
 // also loads every Export of every channel directory, including those of
-// deleted channels, so they can be listed and downloaded by ID.
-func (r *Runner) Recover() error {
+// deleted channels, so they can be listed and downloaded by ID. An Export
+// of a channel for which exists is false (one deleted by a gateway that
+// died before it stored the mark) is detached as Detach would; nil exists
+// means every channel exists.
+func (r *Runner) Recover(exists func(channelID string) bool) error {
 	entries, err := os.ReadDir(r.dataDir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -757,6 +745,10 @@ func (r *Runner) Recover() error {
 					j.Error = &Failure{Code: CodeFileMissing, Detail: "the export's file is gone"}
 					changed = true
 				}
+			}
+			if !j.Orphaned && exists != nil && !exists(j.ChannelID) {
+				j.Orphaned = true
+				changed = true
 			}
 			if changed {
 				if err := r.persist(j); err != nil {

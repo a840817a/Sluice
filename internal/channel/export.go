@@ -5,35 +5,11 @@ package channel
 
 import (
 	"context"
-	"errors"
 	"sync"
 	"time"
 
 	"github.com/a840817a/sluice/internal/export"
 )
-
-// ExportRejected is returned by StartExport when the selection cannot be
-// exported. Preflight holds the reasons.
-type ExportRejected struct{ Preflight export.Preflight }
-
-func (e *ExportRejected) Error() string {
-	return "export refused: " + export.FormatReasons(e.Preflight.Reasons)
-}
-
-// DiskOnly reports whether the only reason is the lack of disk space.
-func (e *ExportRejected) DiskOnly() bool {
-	rs := e.Preflight.Reasons
-	return len(rs) > 0 && !hasOtherThan(rs, export.CodeDiskInsufficient)
-}
-
-func hasOtherThan(rs []export.Reason, code string) bool {
-	for _, r := range rs {
-		if r.Code != code {
-			return true
-		}
-	}
-	return false
-}
 
 // exportView describes rt (nil: a channel that is not running) to Inspect.
 func (m *Manager) exportView(rt *Runtime) export.View {
@@ -100,30 +76,16 @@ func (m *Manager) StartExport(id string, sel export.Selection) (export.Job, erro
 	return m.exports.Start(id, m.exportView(m.Get(id)), sel)
 }
 
-// ListExports lists the Exports of channelID, or of every channel when empty.
-// Exports outlive their channel, so a deleted channel's are listed too.
-func (m *Manager) ListExports(channelID string) []export.Job { return m.exports.List(channelID) }
-
-// GetExport returns one Export by its global ID.
-func (m *Manager) GetExport(id string) (export.Job, bool) { return m.exports.Get(id) }
-
-// CancelExport cancels a queued or running Export.
-func (m *Manager) CancelExport(id string) error { return m.exports.Cancel(id) }
-
-// DeleteExport deletes an ended Export and its file.
-func (m *Manager) DeleteExport(id string) error { return m.exports.Delete(id) }
-
-// ExportFile returns the path of a completed Export's file.
-func (m *Manager) ExportFile(id string) (string, export.Job, error) { return m.exports.File(id) }
+// Exports is the runner of every channel's Exports. Exports outlive their
+// channel, so a deleted channel's are listed and downloadable through it.
+// Starting one goes through StartExport, which holds the channel's lock.
+func (m *Manager) Exports() *export.Runner { return m.exports }
 
 // RecoverExports cleans up the Exports a crash or a stop left behind. It runs
-// before any channel starts.
-func (m *Manager) RecoverExports() error {
-	err := m.exports.Recover()
-	// Recover files every Export under its channel ID; those of a channel
-	// deleted before this start must not become the latest of a new one.
-	return errors.Join(err, m.exports.DetachExcept(m.HasChannel))
-}
+// before any channel starts. Recover files every Export under its channel
+// ID; those of a channel deleted before this start must not become the
+// latest of a new one.
+func (m *Manager) RecoverExports() error { return m.exports.Recover(m.HasChannel) }
 
 // latestExport is the channel's newest Export in any state, read from memory.
 func (m *Manager) latestExport(id string) *export.Job {
