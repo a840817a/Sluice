@@ -231,7 +231,7 @@ func (in *Intake) Store(ctx context.Context, task *queue.SegmentTask, data []byt
 	// ASID as the AS key so multiple ASes of the same MediaType are distinct.
 	committed := in.ci.Commit(index.RepRef{
 		PeriodID: task.PeriodID, ASID: task.ASID, RepID: task.RepID, MediaType: task.MediaType,
-	}, segmentCapacity(in.cfg), seg)
+	}, seg)
 
 	// Expire segments older than the sliding window.
 	in.expireOldSegments(in.ci.Period(task.PeriodID))

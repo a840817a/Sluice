@@ -112,7 +112,7 @@ func (t *vodTransition) publish(finalMPD *imdp.ParsedMPD) vodOutcome {
 	// timing comes from each segment's tfdt box, and MPEG-TS and WebVTT timing
 	// from the per-representation sidecar, so every format reconstructs fully.
 	vodCI := index.NewChannelIndex(publishPolicy(rt.Config()), index.Retention{})
-	if err := index.RebuildFromDiskForVOD(vodCI, m.gwCfg.Store.DataDir, rt.ID); err != nil {
+	if err := index.RebuildFromDisk(vodCI, m.gwCfg.Store.DataDir, rt.ID); err != nil {
 		slog.Error("VOD rebuild failed", "channel", rt.ID, "err", err)
 		// Ingest is already stopped. Expose a retryable failure rather than
 		// claiming live ingest or leaving a completed attempt "transitioning".

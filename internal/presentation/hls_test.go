@@ -30,7 +30,7 @@ func TestUnpublishedSegmentAtAPeriodEdgeKeepsBothPeriods(t *testing.T) {
 			if n == publishedTo+1 {
 				ci.Period(period).AS("1").SetMediaType(index.MediaAudio)
 			}
-			ci.Commit(index.RepRef{PeriodID: period, ASID: "0", RepID: "v0", MediaType: index.MediaVideo}, 100,
+			ci.Commit(index.RepRef{PeriodID: period, ASID: "0", RepID: "v0", MediaType: index.MediaVideo},
 				index.SegmentState{SegNo: n, StartPTS: int64(n) * 90000, EndPTS: int64(n+1) * 90000, Timescale: 90000, Path: "/x/" + period})
 		}
 	}
@@ -61,7 +61,7 @@ func TestHLSMediaFollowsTheDocumentOrderAndInitURLs(t *testing.T) {
 		// An audio AdaptationSet with no segment holds the barrier, so the
 		// next video segment stays committed: the pending init.
 		ci.Period(id).AS("1").SetMediaType(index.MediaAudio)
-		ci.Commit(ref, 0, index.SegmentState{SegNo: 2, InitPath: "pending"})
+		ci.Commit(ref, index.SegmentState{SegNo: 2, InitPath: "pending"})
 	}
 	ch := Channel{
 		ID: "c", Index: ci, VOD: true,

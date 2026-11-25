@@ -32,7 +32,7 @@ func TestMediaHandlersHonorIndexPublicationRules(t *testing.T) {
 	}
 	ci := rt.ActiveIndex()
 	ci.Period("0").AS("1").SetMediaType(index.MediaAudio) // keeps video committed
-	ci.Commit(index.RepRef{PeriodID: "0", ASID: "0", RepID: "v", MediaType: index.MediaVideo}, 0, index.SegmentState{SegNo: 1, Path: write("1.ts", "pending-media"), InitPath: write("init.mp4", "pending-init")})
+	ci.Commit(index.RepRef{PeriodID: "0", ASID: "0", RepID: "v", MediaType: index.MediaVideo}, index.SegmentState{SegNo: 1, Path: write("1.ts", "pending-media"), InitPath: write("init.mp4", "pending-init")})
 	h := periodRouter(t, cfg, mgr)
 	if code, body := get(t, h, "/v1/channels/c/init/0/v.mp4"); code != http.StatusOK || string(body) != "pending-init" {
 		t.Fatalf("committed init: %d %q", code, body)

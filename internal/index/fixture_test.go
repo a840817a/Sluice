@@ -11,7 +11,7 @@ import (
 func publishAll(t *testing.T, ci *ChannelIndex, ref RepRef, segs ...SegmentState) {
 	t.Helper()
 	for _, s := range segs {
-		ci.Commit(ref, 0, s)
+		ci.Commit(ref, s)
 	}
 	published := ci.Snapshot().Published(ref.PeriodID, ref.ASID, ref.RepID)
 	var missing []uint64

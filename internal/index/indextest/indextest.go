@@ -32,7 +32,7 @@ func Segs(ref index.RepRef, states ...index.SegmentState) []Seg {
 func Publish(t testing.TB, ci *index.ChannelIndex, segs ...Seg) {
 	t.Helper()
 	for _, s := range segs {
-		ci.Commit(s.Ref, 0, s.State)
+		ci.Commit(s.Ref, s.State)
 	}
 	snap := ci.Snapshot()
 	missing := make(map[index.RepRef][]uint64)

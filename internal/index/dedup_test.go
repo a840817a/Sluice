@@ -86,7 +86,7 @@ func TestRingBufferPushReplacesSameSegNo(t *testing.T) {
 // there and not only in the buffer primitive.
 func TestCommitIsIdempotentPerSegNo(t *testing.T) {
 	ci := NewChannelIndex(PublishAVBarrier, Retention{})
-	rep := ci.Period("p0").AS("0").rep("v0", 16)
+	rep := ci.Period("p0").AS("0").rep("v0")
 
 	for _, n := range []uint64{5, 6, 7} {
 		rep.commit(SegmentState{SegNo: n, StartPTS: int64(n) * 90000, EndPTS: int64(n+1) * 90000, Timescale: 90000})
@@ -166,7 +166,7 @@ func TestPushReportsWhetherSegmentWasNew(t *testing.T) {
 // processor actually calls.
 func TestCommitReportsWhetherSegmentWasNew(t *testing.T) {
 	ci := NewChannelIndex(PublishAVBarrier, Retention{})
-	rep := ci.Period("p0").AS("0").rep("v0", 16)
+	rep := ci.Period("p0").AS("0").rep("v0")
 
 	seg := func(n uint64) SegmentState {
 		return SegmentState{SegNo: n, StartPTS: int64(n) * 90000, EndPTS: int64(n+1) * 90000, Timescale: 90000}

@@ -14,23 +14,23 @@ func TestCommitPublishesUnderTheIndexPolicy(t *testing.T) {
 	t.Run("A/V barrier", func(t *testing.T) {
 		ci := NewChannelIndex(PublishAVBarrier, Retention{})
 		ci.Period("p").AS("1").SetMediaType(MediaAudio)
-		if got := ci.Commit(video, 8, seg); !got.New || got.Published != 0 {
+		if got := ci.Commit(video, seg); !got.New || got.Published != 0 {
 			t.Errorf("video before its audio = %+v, want new and nothing published", got)
 		}
-		if got := ci.Commit(video, 8, seg); got.New {
+		if got := ci.Commit(video, seg); got.New {
 			t.Errorf("recommitting segment 1 = %+v, want it reported as not new", got)
 		}
-		if got := ci.Commit(audio, 8, seg); !got.New || got.Published != 2 {
+		if got := ci.Commit(audio, seg); !got.New || got.Published != 2 {
 			t.Errorf("the matching audio = %+v, want new and both segments published", got)
 		}
 	})
 	t.Run("immediately", func(t *testing.T) {
 		ci := NewChannelIndex(PublishImmediately, Retention{})
 		ci.Period("p").AS("1").SetMediaType(MediaAudio)
-		if got := ci.Commit(video, 8, seg); !got.New || got.Published != 1 {
+		if got := ci.Commit(video, seg); !got.New || got.Published != 1 {
 			t.Errorf("video before its audio = %+v, want new and published", got)
 		}
-		if got := ci.Commit(video, 8, seg); got.New {
+		if got := ci.Commit(video, seg); got.New {
 			t.Errorf("recommitting segment 1 = %+v, want it reported as not new", got)
 		}
 	})

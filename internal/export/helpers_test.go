@@ -86,7 +86,7 @@ func patchFile(t *testing.T, path string, old, new string) {
 func vodView(t *testing.T, dataDir, channel string) View {
 	t.Helper()
 	ci := index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})
-	if err := index.RebuildFromDiskForVOD(ci, dataDir, channel); err != nil {
+	if err := index.RebuildFromDisk(ci, dataDir, channel); err != nil {
 		t.Fatal(err)
 	}
 	return View{Running: true, VOD: true, Index: ci}

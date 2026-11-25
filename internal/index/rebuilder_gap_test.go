@@ -66,8 +66,8 @@ func TestRebuildDoesNotStretchAcrossSegmentGap(t *testing.T) {
 	write(straggler, (straggler-1)*segDur)
 
 	ci := NewChannelIndex(PublishAVBarrier, Retention{})
-	if err := RebuildFromDiskForVOD(ci, dataDir, "ch"); err != nil {
-		t.Fatalf("RebuildFromDiskForVOD: %v", err)
+	if err := RebuildFromDisk(ci, dataDir, "ch"); err != nil {
+		t.Fatalf("RebuildFromDisk: %v", err)
 	}
 
 	rep := ci.FindRep("1", "1", "5")

@@ -58,7 +58,7 @@ func TestExpireOldSegments_NoPublished_NoChange(t *testing.T) {
 	// barrier, so the video segment stays committed and unpublished.
 	ps.AS("a0").SetMediaType(index.MediaAudio)
 
-	ci.Commit(index.RepRef{PeriodID: "p0", ASID: "v0", RepID: "r0"}, 8, index.SegmentState{SegNo: 1, StartPTS: 0, EndPTS: 100, Timescale: 10})
+	ci.Commit(index.RepRef{PeriodID: "p0", ASID: "v0", RepID: "r0"}, index.SegmentState{SegNo: 1, StartPTS: 0, EndPTS: 100, Timescale: 10})
 
 	p := NewIntake(config.Config{
 		Window: config.WindowConfig{

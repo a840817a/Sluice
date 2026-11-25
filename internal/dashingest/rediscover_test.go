@@ -102,7 +102,7 @@ func TestRediscoverDynamicCoversTheWindow(t *testing.T) {
 	}
 	// 10 and 13 dropped unstored, as are 16 and 17 above the highest stored.
 	for _, n := range []uint64{11, 12, 14, 15} {
-		ci.Commit(index.RepRef{PeriodID: "p0", ASID: "0", RepID: "v0", MediaType: "video"}, 100,
+		ci.Commit(index.RepRef{PeriodID: "p0", ASID: "0", RepID: "v0", MediaType: "video"},
 			index.SegmentState{SegNo: n, StartPTS: int64(n) * 2, EndPTS: int64(n)*2 + 2, Timescale: 1})
 	}
 	w.processMPD(context.Background(), mpd())

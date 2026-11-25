@@ -39,7 +39,7 @@ func statusIndex(t *testing.T) *index.ChannelIndex {
 	// barrier, so a commit stays committed and unpublished. It is declared
 	// after the publications above, which it would otherwise hold back.
 	ci.Period("p0").AS("2").SetMediaType("audio")
-	ci.Commit(index.RepRef{PeriodID: "p0", ASID: "0", RepID: "v0"}, 8, seg(3))
+	ci.Commit(index.RepRef{PeriodID: "p0", ASID: "0", RepID: "v0"}, seg(3))
 
 	// EndSec of segment 2 is 3.0, so a cutoff of 4.0 expires it. Segment 1 ends
 	// at 2.0 and would expire too, so expire against a cutoff that catches only
@@ -48,7 +48,7 @@ func statusIndex(t *testing.T) *index.ChannelIndex {
 
 	ci.Period("p1").AS("0").SetMediaType("video")
 	ci.Period("p1").AS("1").SetMediaType("audio")
-	ci.Commit(index.RepRef{PeriodID: "p1", ASID: "0", RepID: "v0"}, 8, seg(1))
+	ci.Commit(index.RepRef{PeriodID: "p1", ASID: "0", RepID: "v0"}, seg(1))
 
 	return ci
 }

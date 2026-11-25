@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	gocfg "github.com/a840817a/sluice/internal/config"
 	"github.com/a840817a/sluice/internal/errkind"
 	"github.com/a840817a/sluice/internal/pipeline"
 )
@@ -115,14 +116,15 @@ func TestKeepAllSegmentsDefaultsToKeeping(t *testing.T) {
 	if !(Config{}).KeepsAllSegments() {
 		t.Error("a config with no keep_all_segments does not keep all segments")
 	}
-	if got := pipeline.SegmentCapacity((Config{}).KeepsAllSegments()); got != 0 {
-		t.Errorf("SegmentCapacity for the default config = %d, want 0 (unbounded)", got)
+	if pipeline.Retention(channelGatewayConfig(gocfg.Config{}, Config{})).Bounded {
+		t.Error("the default config's live index is bounded, want it to keep everything")
 	}
-	if (Config{KeepAllSegments: BoolPtr(false)}).KeepsAllSegments() {
+	window := Config{KeepAllSegments: BoolPtr(false)}
+	if window.KeepsAllSegments() {
 		t.Error("an explicit keep_all_segments:false was not honoured")
 	}
-	if got := pipeline.SegmentCapacity(false); got == 0 {
-		t.Error("SegmentCapacity for window mode is unbounded; the window would never expire")
+	if !pipeline.Retention(channelGatewayConfig(gocfg.Config{}, window)).Bounded {
+		t.Error("window mode's live index is unbounded; the window would never expire")
 	}
 }
 

@@ -83,7 +83,8 @@ type ChannelIndex struct {
 	// retention is what the index keeps; see Retention.
 	retention Retention
 	// ringCap is each representation's ring capacity: 0 (unbounded) unless
-	// retention is bounded. Tests in this package may set it directly.
+	// retention is bounded. A period takes it when it is created, so tests in
+	// this package that set it directly do so before the first Period call.
 	ringCap int
 }
 
@@ -112,16 +113,15 @@ type CommitResult struct {
 }
 
 // Commit records a newly written segment in ref's representation, creating
-// the period, AdaptationSet and representation (with ring capacity capacity)
-// as needed and recording ref.MediaType, then publishes whatever the index's
-// policy now allows.
-func (ci *ChannelIndex) Commit(ref RepRef, capacity int, seg SegmentState) CommitResult {
+// the period, AdaptationSet and representation as needed and recording
+// ref.MediaType, then publishes whatever the index's policy now allows.
+func (ci *ChannelIndex) Commit(ref RepRef, seg SegmentState) CommitResult {
 	ps := ci.Period(ref.PeriodID)
 	as := ps.AS(ref.ASID)
 	if ref.MediaType != "" {
 		as.SetMediaType(ref.MediaType)
 	}
-	rep := as.rep(ref.RepID, capacity)
+	rep := as.rep(ref.RepID)
 	res := CommitResult{New: rep.commit(seg)}
 	res.Published = ci.publish(ps, map[*RepresentationState]map[uint64]struct{}{rep: {seg.SegNo: {}}})
 	return res
@@ -183,7 +183,7 @@ func (ci *ChannelIndex) Period(id string) *PeriodState {
 	if p, ok = ci.periods[id]; ok {
 		return p
 	}
-	p = newPeriodState(id)
+	p = newPeriodState(id, ci.ringCap)
 	ci.periods[id] = p
 	return p
 }
@@ -313,10 +313,13 @@ type PeriodState struct {
 	adaptationSets map[string]*AdaptationState
 	// barrier publishes the period's segments under PublishAVBarrier.
 	barrier *barrier
+	// ringCap is the ring capacity of every representation created in the
+	// period, taken from the index; 0 is unbounded.
+	ringCap int
 }
 
-func newPeriodState(id string) *PeriodState {
-	ps := &PeriodState{ID: id, adaptationSets: make(map[string]*AdaptationState)}
+func newPeriodState(id string, ringCap int) *PeriodState {
+	ps := &PeriodState{ID: id, adaptationSets: make(map[string]*AdaptationState), ringCap: ringCap}
 	ps.barrier = newBarrier(ps, 0.5)
 	return ps
 }
@@ -333,7 +336,7 @@ func (ps *PeriodState) AS(id string) *AdaptationState {
 	if as, ok = ps.adaptationSets[id]; ok {
 		return as
 	}
-	as = &AdaptationState{ID: id, reps: make(map[string]*RepresentationState)}
+	as = &AdaptationState{ID: id, reps: make(map[string]*RepresentationState), ringCap: ps.ringCap}
 	ps.adaptationSets[id] = as
 	return as
 }
@@ -349,6 +352,8 @@ type AdaptationState struct {
 	// field directly.
 	mediaType string
 	reps      map[string]*RepresentationState
+	// ringCap is the ring capacity of every representation created here.
+	ringCap int
 }
 
 // MediaType returns the AdaptationSet's media type, or "" before the first
@@ -367,8 +372,9 @@ func (as *AdaptationState) SetMediaType(mediaType string) {
 }
 
 // rep returns the representation with this ID, creating it with a ring of
-// the given capacity on first use. Only Commit creates one outside tests.
-func (as *AdaptationState) rep(id string, capacity int) *RepresentationState {
+// the index's capacity on first use. Only Commit and the rebuild create one
+// outside tests.
+func (as *AdaptationState) rep(id string) *RepresentationState {
 	as.mu.RLock()
 	r, ok := as.reps[id]
 	as.mu.RUnlock()
@@ -380,7 +386,7 @@ func (as *AdaptationState) rep(id string, capacity int) *RepresentationState {
 	if r, ok = as.reps[id]; ok {
 		return r
 	}
-	r = &RepresentationState{ID: id, buf: NewRingBuffer(capacity)}
+	r = &RepresentationState{ID: id, buf: NewRingBuffer(as.ringCap)}
 	as.reps[id] = r
 	return r
 }

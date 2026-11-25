@@ -89,7 +89,7 @@ func restoreIndex(chGwCfg gocfg.Config, id string, cfg Config) *index.ChannelInd
 		// A channel already transitioned to VOD keeps its full history, so the
 		// rebuild uses unbounded rings.
 		ci := index.NewChannelIndex(publishPolicy(cfg), index.Retention{})
-		if err := index.RebuildFromDiskForVOD(ci, chGwCfg.Store.DataDir, id); err != nil {
+		if err := index.RebuildFromDisk(ci, chGwCfg.Store.DataDir, id); err != nil {
 			slog.Warn("VOD disk rebuild failed", "channel", id, "err", err)
 		}
 		return ci
@@ -97,10 +97,7 @@ func restoreIndex(chGwCfg gocfg.Config, id string, cfg Config) *index.ChannelInd
 	// The rebuilt index is the one the processor commits to, so it keeps what
 	// the channel's live retention says.
 	ci := index.NewChannelIndex(publishPolicy(cfg), pipeline.Retention(chGwCfg))
-	// The rebuilt index must use the same ring capacity the processor will, so
-	// the rule lives in one place.
-	capacity := pipeline.SegmentCapacity(cfg.KeepsAllSegments())
-	if err := index.RebuildFromDiskWithCapacity(ci, chGwCfg.Store.DataDir, id, capacity); err != nil {
+	if err := index.RebuildFromDisk(ci, chGwCfg.Store.DataDir, id); err != nil {
 		slog.Warn("disk rebuild failed", "channel", id, "err", err)
 	}
 	return ci

@@ -47,12 +47,13 @@ func TestLayoutReportsEveryLevelInOrder(t *testing.T) {
 // would be reported.
 func TestIndexReadsLockThemselves(t *testing.T) {
 	ci := NewChannelIndex(PublishAVBarrier, Retention{})
+	ci.ringCap = 4
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		for i := 0; i < 200; i++ {
-			ci.Commit(RepRef{PeriodID: string(rune('a'+i%26)) + "x", ASID: "0", RepID: "v0", MediaType: MediaVideo}, 4,
+			ci.Commit(RepRef{PeriodID: string(rune('a'+i%26)) + "x", ASID: "0", RepID: "v0", MediaType: MediaVideo},
 				SegmentState{SegNo: uint64(i), EndPTS: 1, Timescale: 1})
 		}
 	}()

@@ -30,7 +30,7 @@ func startInitPipeline(t *testing.T, dir string, tasks ...*queue.SegmentTask) in
 	t.Helper()
 	cfg := config.Config{Store: config.StoreConfig{DataDir: dir, KeepAllSegments: true}, Worker: config.WorkerConfig{FetchWorkers: 2, MaxRetriesStatic: 1}}
 	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
-	if err := index.RebuildFromDiskForVOD(ci, dir, "ch"); err != nil {
+	if err := index.RebuildFromDisk(ci, dir, "ch"); err != nil {
 		t.Fatal(err)
 	}
 	broker := queue.NewBroker(100)
