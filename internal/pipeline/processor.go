@@ -15,8 +15,6 @@ import (
 	"github.com/a840817a/sluice/internal/queue"
 )
 
-const ringCapacity = 120
-
 // keyFetchTimeout bounds a content-key request made while processing a segment.
 const keyFetchTimeout = 15 * time.Second
 
@@ -24,25 +22,6 @@ const keyFetchTimeout = 15 * time.Second
 // pass before it is rewritten. Large enough that compaction is rare, small
 // enough that the file cannot grow without bound between restarts.
 const sidecarCompactEvery = 2000
-
-// SegmentCapacity returns the ring buffer capacity per representation.
-// Unbounded (0) when the channel wants every segment kept; capped otherwise.
-//
-// It takes the flag rather than a config so the channel manager can call it
-// while restoring an index from disk, before it has assembled the per-channel
-// gateway config. Both callers must agree: a rebuilt index with a bounded ring
-// and a processor with an unbounded one would silently drop history a
-// KeepAllSegments channel is supposed to keep.
-func SegmentCapacity(keepAllSegments bool) int {
-	if keepAllSegments {
-		return 0
-	}
-	return ringCapacity
-}
-
-func segmentCapacity(cfg config.Config) int {
-	return SegmentCapacity(cfg.Store.KeepAllSegments)
-}
 
 // KeyFetcher supplies AES-128 content keys for segments that must be decrypted
 // during ingest. It is nil for channels that never need one.

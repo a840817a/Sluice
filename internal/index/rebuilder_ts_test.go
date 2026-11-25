@@ -63,9 +63,9 @@ func TestRebuildRestoresTSSegmentsFromSidecar(t *testing.T) {
 	dir := t.TempDir()
 	writeTSRep(t, dir, "ch1", 5, false)
 
-	ci := NewChannelIndex(PublishAVBarrier)
-	if err := RebuildFromDiskWithCapacity(ci, dir, "ch1", 120); err != nil {
-		t.Fatalf("RebuildFromDiskWithCapacity: %v", err)
+	ci := NewChannelIndex(PublishAVBarrier, Retention{Bounded: true})
+	if err := RebuildFromDisk(ci, dir, "ch1"); err != nil {
+		t.Fatalf("RebuildFromDisk: %v", err)
 	}
 
 	segs := publishedSegs(t, ci)
@@ -110,9 +110,9 @@ func TestRebuildRestoresKeyMaterial(t *testing.T) {
 	dir := t.TempDir()
 	writeTSRep(t, dir, "ch1", 3, true)
 
-	ci := NewChannelIndex(PublishAVBarrier)
-	if err := RebuildFromDiskWithCapacity(ci, dir, "ch1", 120); err != nil {
-		t.Fatalf("RebuildFromDiskWithCapacity: %v", err)
+	ci := NewChannelIndex(PublishAVBarrier, Retention{Bounded: true})
+	if err := RebuildFromDisk(ci, dir, "ch1"); err != nil {
+		t.Fatalf("RebuildFromDisk: %v", err)
 	}
 
 	for _, s := range publishedSegs(t, ci) {
@@ -135,8 +135,9 @@ func TestRebuildKeepsNewestTSSegmentsWhenRingIsBounded(t *testing.T) {
 	dir := t.TempDir()
 	writeTSRep(t, dir, "ch1", 20, false)
 
-	ci := NewChannelIndex(PublishAVBarrier)
-	if err := RebuildFromDiskWithCapacity(ci, dir, "ch1", 5); err != nil {
+	ci := NewChannelIndex(PublishAVBarrier, Retention{})
+	ci.ringCap = 5
+	if err := RebuildFromDisk(ci, dir, "ch1"); err != nil {
 		t.Fatalf("rebuild: %v", err)
 	}
 
@@ -161,8 +162,8 @@ func TestRebuildSkipsTSSegmentsWithNoMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ci := NewChannelIndex(PublishAVBarrier)
-	if err := RebuildFromDiskWithCapacity(ci, dir, "ch1", 120); err != nil {
+	ci := NewChannelIndex(PublishAVBarrier, Retention{Bounded: true})
+	if err := RebuildFromDisk(ci, dir, "ch1"); err != nil {
 		t.Fatalf("rebuild: %v", err)
 	}
 	for _, s := range publishedSegs(t, ci) {
@@ -187,8 +188,8 @@ func TestRebuildIgnoresSidecarFileAsSegment(t *testing.T) {
 		t.Fatal("test setup: sidecar is not beside the segments")
 	}
 
-	ci := NewChannelIndex(PublishAVBarrier)
-	if err := RebuildFromDiskWithCapacity(ci, dir, "ch1", 120); err != nil {
+	ci := NewChannelIndex(PublishAVBarrier, Retention{Bounded: true})
+	if err := RebuildFromDisk(ci, dir, "ch1"); err != nil {
 		t.Fatalf("rebuild: %v", err)
 	}
 	if n := len(publishedSegs(t, ci)); n != 2 {
@@ -213,8 +214,8 @@ func TestRebuildRestoresWebVTTSegmentsFromSidecar(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	ci := NewChannelIndex(PublishImmediately)
-	if err := RebuildFromDiskWithCapacity(ci, dir, "ch1", 120); err != nil {
+	ci := NewChannelIndex(PublishImmediately, Retention{Bounded: true})
+	if err := RebuildFromDisk(ci, dir, "ch1"); err != nil {
 		t.Fatal(err)
 	}
 	segs := publishedSegs(t, ci)

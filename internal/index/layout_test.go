@@ -10,7 +10,7 @@ import (
 // with no AdaptationSet and an AdaptationSet with no representation, which
 // ForEachRep never yields.
 func TestLayoutReportsEveryLevelInOrder(t *testing.T) {
-	ci := NewChannelIndex(PublishAVBarrier)
+	ci := NewChannelIndex(PublishAVBarrier, Retention{})
 	ci.Period("empty")
 	v := ci.Period("p").AS("0")
 	v1 := RepRef{PeriodID: "p", ASID: "0", RepID: "v1", MediaType: MediaVideo}
@@ -25,7 +25,7 @@ func TestLayoutReportsEveryLevelInOrder(t *testing.T) {
 	ci.Period("p").AS("1").SetMediaType(MediaAudio) // no representation yet
 	v0 := v.reps["v0"]
 	v0.commit(SegmentState{SegNo: 3, StartPTS: 2, EndPTS: 3, Timescale: 1})
-	v0.ExpireOlderThan(1.5)
+	v0.expireBefore(1.5, false)
 
 	want := []PeriodLayout{
 		{ID: "empty", AdaptationSets: []AdaptationSetLayout{}},
@@ -46,13 +46,14 @@ func TestLayoutReportsEveryLevelInOrder(t *testing.T) {
 // or Layout that read the period map unlocked while a commit added a period
 // would be reported.
 func TestIndexReadsLockThemselves(t *testing.T) {
-	ci := NewChannelIndex(PublishAVBarrier)
+	ci := NewChannelIndex(PublishAVBarrier, Retention{})
+	ci.ringCap = 4
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		for i := 0; i < 200; i++ {
-			ci.Commit(RepRef{PeriodID: string(rune('a'+i%26)) + "x", ASID: "0", RepID: "v0", MediaType: MediaVideo}, 4,
+			ci.Commit(RepRef{PeriodID: string(rune('a'+i%26)) + "x", ASID: "0", RepID: "v0", MediaType: MediaVideo},
 				SegmentState{SegNo: uint64(i), EndPTS: 1, Timescale: 1})
 		}
 	}()

@@ -32,7 +32,7 @@ func testGenerator() *Generator {
 // HLS source, in the AdaptationSet the HLS ingest writes video to.
 func hlsIndex(t testing.TB, repID string, n int) *index.ChannelIndex {
 	t.Helper()
-	ci := index.NewChannelIndex(index.PublishAVBarrier)
+	ci := index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})
 	ref := index.RepRef{PeriodID: "0", ASID: hlsingest.VideoASID, RepID: repID, MediaType: index.MediaVideo}
 	for i := 0; i < n; i++ {
 		indextest.Publish(t, ci, indextest.Segs(ref, index.SegmentState{
@@ -95,8 +95,8 @@ func TestDASHRefusesWhatTheChannelCannotServe(t *testing.T) {
 		want error
 	}{
 		{"MPEG-TS HLS source", Channel{ID: "c1", Index: hlsIndex(t, "v0", 3), IsHLSSource: true, Tracks: Tracks{ServesHLS: true}}, ErrNotServed},
-		{"DASH source before its first MPD", Channel{ID: "c1", Index: index.NewChannelIndex(index.PublishAVBarrier), Tracks: Tracks{ServesHLS: true, ServesDASH: true}}, ErrNotReady},
-		{"fMP4 HLS source with nothing published", fmp4HLSChannel(index.NewChannelIndex(index.PublishAVBarrier)), ErrNotReady},
+		{"DASH source before its first MPD", Channel{ID: "c1", Index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), Tracks: Tracks{ServesHLS: true, ServesDASH: true}}, ErrNotReady},
+		{"fMP4 HLS source with nothing published", fmp4HLSChannel(index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})), ErrNotReady},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, err := g.DASHNow(tc.ch)
@@ -178,7 +178,7 @@ func TestDASHSignalsOnlyEnabledDRM(t *testing.T) {
 		t.Fatalf("parse fixture: %v", err)
 	}
 	ch := Channel{
-		ID: "c1", Index: index.NewChannelIndex(index.PublishAVBarrier), ParsedMPD: p,
+		ID: "c1", Index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), ParsedMPD: p,
 		Tracks: TracksFromMPD(p), PlayReady: true, VOD: true,
 	}
 

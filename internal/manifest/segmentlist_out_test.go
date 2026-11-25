@@ -41,7 +41,7 @@ const segmentListOrigin = `<?xml version="1.0" encoding="utf-8"?>
 // manifest that reuses or omits ids.
 func publishedIndex(t *testing.T, timescale uint32, durTicks int64, segNos ...uint64) index.Snapshot {
 	t.Helper()
-	ci := index.NewChannelIndex(index.PublishAVBarrier)
+	ci := index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})
 	ref := index.RepRef{PeriodID: "p0", ASID: "0", RepID: "v0", MediaType: index.MediaVideo}
 
 	published := map[uint64]struct{}{}
@@ -115,7 +115,7 @@ func TestSegmentListStartNumberFollowsWhatIsPublished(t *testing.T) {
 // representation with nothing published yet is dropped rather than advertised
 // as something a player can request.
 func TestSegmentListRepresentationIsDroppedUntilSomethingIsPublished(t *testing.T) {
-	xml := generateOrFail(t, segmentListOrigin, index.NewChannelIndex(index.PublishAVBarrier).Snapshot())
+	xml := generateOrFail(t, segmentListOrigin, index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}).Snapshot())
 
 	if strings.Contains(xml, `id="v0"`) {
 		t.Errorf("a representation with nothing published was advertised:\n%s", xml)

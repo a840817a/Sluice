@@ -12,25 +12,25 @@ func TestCommitPublishesUnderTheIndexPolicy(t *testing.T) {
 	seg := SegmentState{SegNo: 1, StartPTS: 0, EndPTS: 90000, Timescale: 90000}
 
 	t.Run("A/V barrier", func(t *testing.T) {
-		ci := NewChannelIndex(PublishAVBarrier)
+		ci := NewChannelIndex(PublishAVBarrier, Retention{})
 		ci.Period("p").AS("1").SetMediaType(MediaAudio)
-		if got := ci.Commit(video, 8, seg); !got.New || got.Published != 0 {
+		if got := ci.Commit(video, seg); !got.New || got.Published != 0 {
 			t.Errorf("video before its audio = %+v, want new and nothing published", got)
 		}
-		if got := ci.Commit(video, 8, seg); got.New {
+		if got := ci.Commit(video, seg); got.New {
 			t.Errorf("recommitting segment 1 = %+v, want it reported as not new", got)
 		}
-		if got := ci.Commit(audio, 8, seg); !got.New || got.Published != 2 {
+		if got := ci.Commit(audio, seg); !got.New || got.Published != 2 {
 			t.Errorf("the matching audio = %+v, want new and both segments published", got)
 		}
 	})
 	t.Run("immediately", func(t *testing.T) {
-		ci := NewChannelIndex(PublishImmediately)
+		ci := NewChannelIndex(PublishImmediately, Retention{})
 		ci.Period("p").AS("1").SetMediaType(MediaAudio)
-		if got := ci.Commit(video, 8, seg); !got.New || got.Published != 1 {
+		if got := ci.Commit(video, seg); !got.New || got.Published != 1 {
 			t.Errorf("video before its audio = %+v, want new and published", got)
 		}
-		if got := ci.Commit(video, 8, seg); got.New {
+		if got := ci.Commit(video, seg); got.New {
 			t.Errorf("recommitting segment 1 = %+v, want it reported as not new", got)
 		}
 	})
@@ -39,14 +39,14 @@ func TestCommitPublishesUnderTheIndexPolicy(t *testing.T) {
 // A segment still in the ring is held whatever its status, Expired included,
 // and the list comes back in SegNo order however the segments arrived.
 func TestHeldCountsEveryStatus(t *testing.T) {
-	ci := NewChannelIndex(PublishImmediately)
+	ci := NewChannelIndex(PublishImmediately, Retention{})
 	ref := RepRef{PeriodID: "p", ASID: "0", RepID: "v", MediaType: MediaVideo}
 	publishAll(t, ci, ref,
 		SegmentState{SegNo: 3, EndPTS: 3, Timescale: 1, IV: []byte{9}},
 		SegmentState{SegNo: 1, EndPTS: 1, Timescale: 1},
 	)
 	rep := ci.FindRep("p", "0", "v")
-	rep.ExpireOlderThan(2)
+	rep.expireBefore(2, false)
 	rep.commit(SegmentState{SegNo: 2, EndPTS: 2, Timescale: 1})
 
 	got := rep.Held()

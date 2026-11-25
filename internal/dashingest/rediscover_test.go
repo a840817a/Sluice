@@ -57,7 +57,7 @@ func TestRediscoverStatic(t *testing.T) {
 	dataDir := t.TempDir()
 	broker := queue.NewBroker(100)
 	w := NewWatcher(config.Config{Store: config.StoreConfig{DataDir: dataDir}}, "ch", nil,
-		index.NewChannelIndex(index.PublishImmediately), broker)
+		index.NewChannelIndex(index.PublishImmediately, index.Retention{}), broker)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	w.runCtx = ctx
@@ -93,7 +93,7 @@ func TestRediscoverStatic(t *testing.T) {
 // highest one the index tracks that is not stored, however far back it lies
 // in the MPD's window. Rediscover makes the next poll offer those above it.
 func TestRediscoverDynamicCoversTheWindow(t *testing.T) {
-	ci := index.NewChannelIndex(index.PublishImmediately)
+	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
 	w, broker := newRestartWatcher(ci)
 	mpd := func() *imdp.ParsedMPD { return liveMPD(t, ast0, 10, 8) }
 	w.processMPD(context.Background(), mpd())
@@ -102,7 +102,7 @@ func TestRediscoverDynamicCoversTheWindow(t *testing.T) {
 	}
 	// 10 and 13 dropped unstored, as are 16 and 17 above the highest stored.
 	for _, n := range []uint64{11, 12, 14, 15} {
-		ci.Commit(index.RepRef{PeriodID: "p0", ASID: "0", RepID: "v0", MediaType: "video"}, 100,
+		ci.Commit(index.RepRef{PeriodID: "p0", ASID: "0", RepID: "v0", MediaType: "video"},
 			index.SegmentState{SegNo: n, StartPTS: int64(n) * 2, EndPTS: int64(n)*2 + 2, Timescale: 1})
 	}
 	w.processMPD(context.Background(), mpd())

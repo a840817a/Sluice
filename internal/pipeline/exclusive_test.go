@@ -16,7 +16,7 @@ import (
 func TestProcessorExclusive(t *testing.T) {
 	broker := queue.NewBroker(4)
 	pool := fetch.NewPool(fetch.NewFetcher(nil, fetch.NewOrigin(nil, "", ""), 0, 0), broker, 1)
-	p := NewProcessor(config.Config{}, "c", index.NewChannelIndex(index.PublishAVBarrier), broker)
+	p := NewProcessor(config.Config{}, "c", index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), broker)
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() { defer close(stopped); p.Run(ctx, pool) }()

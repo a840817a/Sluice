@@ -50,14 +50,12 @@ func TestRebuildExcludesUnreadyInit(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				ci := NewChannelIndex(PublishAVBarrier)
-				var err error
+				retention := Retention{Bounded: true}
 				if mode == "vod" {
-					err = RebuildFromDiskForVOD(ci, dir, "ch")
-				} else {
-					err = RebuildFromDiskWithCapacity(ci, dir, "ch", 120)
+					retention = Retention{}
 				}
-				if err != nil {
+				ci := NewChannelIndex(PublishAVBarrier, retention)
+				if err := RebuildFromDisk(ci, dir, "ch"); err != nil {
 					t.Fatal(err)
 				}
 				if rep := ci.FindRep("p", "1", "a"); rep != nil && len(rep.Published())+len(rep.Committed()) != 0 {

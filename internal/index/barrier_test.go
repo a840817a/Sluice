@@ -8,11 +8,11 @@ import (
 // segs is a slice of (startPTS, endPTS) pairs in timescale units (timescale=1000).
 func makePeriod(t *testing.T, asMediaTypes map[string]string, segsByAS map[string][][2]int64) *PeriodState {
 	t.Helper()
-	ps := newPeriodState("p0")
+	ps := newPeriodState("p0", 64)
 	for asID, mediaType := range asMediaTypes {
 		as := ps.AS(asID)
 		as.SetMediaType(mediaType)
-		rep := as.rep("r0", 64)
+		rep := as.rep("r0")
 		segs, ok := segsByAS[asID]
 		if !ok {
 			continue

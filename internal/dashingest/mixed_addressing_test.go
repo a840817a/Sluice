@@ -67,7 +67,7 @@ func TestDiscoverTasksListEveryInitOfAMixedAdaptationSet(t *testing.T) {
 			}
 			p := parseMPD(t, mixedAddressingMPD(sbURL, idxStart, idxEnd))
 			w := NewWatcher(config.Config{Origin: config.OriginConfig{SourceURL: origin.URL + "/manifest.mpd"}},
-				"ch", nil, index.NewChannelIndex(index.PublishAVBarrier), queue.NewBroker(0))
+				"ch", nil, index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), queue.NewBroker(0))
 
 			tasks, _ := w.discoverTasks(context.Background(), p, time.Now(), nil, nil, nil)
 

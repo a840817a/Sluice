@@ -27,7 +27,7 @@ func TestLocalArtifactsWriteKeysPrivatelyBeforeMaster(t *testing.T) {
 				t.Fatal(err)
 			}
 			cache := hlskey.NewCache(nil, nil, keyStore)
-			ci := index.NewChannelIndex(index.PublishImmediately)
+			ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
 			segPath := filepath.Join(dir, "segment.ts")
 			if err := os.WriteFile(segPath, []byte("media"), 0o644); err != nil {
 				t.Fatal(err)

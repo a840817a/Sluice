@@ -11,19 +11,13 @@ import (
 	"github.com/a840817a/sluice/internal/validate"
 )
 
-// RebuildFromDiskForVOD is like RebuildFromDiskWithCapacity with an unbounded
-// ring buffer (capacity=0). This allows the full segment history of a live
-// stream to be loaded into memory after a live→VOD transition, regardless of
-// the stream length.
-func RebuildFromDiskForVOD(ci *ChannelIndex, dataDir, channelID string) error {
-	return rebuildFromDisk(ci, dataDir, channelID, 0)
-}
-
-// RebuildFromDiskWithCapacity scans the data directory and populates ci with
-// COMMITTED SegmentState entries for every .m4s file found, then runs the A/V
-// barrier so that only properly time-aligned segments are published. The
-// caller chooses the ring buffer capacity per representation; pass 0 for
-// unbounded (e.g. when the channel keeps all segments or is in VOD mode).
+// RebuildFromDisk scans the data directory and populates ci with COMMITTED
+// SegmentState entries for every .m4s file found, then runs the A/V barrier
+// so that only properly time-aligned segments are published. Each
+// representation's ring has ci's capacity: an index that keeps everything
+// (the VOD index, or a channel keeping all segments) loads the whole recorded
+// history, regardless of the stream length. The rebuild expires nothing and
+// deletes nothing.
 //
 // The directories come from store.ScanChannel, which reads back the layout
 // store.RepLocation writes, IDs and all (ADR-0006).
@@ -35,11 +29,7 @@ func RebuildFromDiskForVOD(ci *ChannelIndex, dataDir, channelID string) error {
 // Segments are committed and then published under the index's policy
 // per period: time-aligned segments under the A/V barrier, all of them
 // under PublishImmediately.
-func RebuildFromDiskWithCapacity(ci *ChannelIndex, dataDir, channelID string, capacity int) error {
-	return rebuildFromDisk(ci, dataDir, channelID, capacity)
-}
-
-func rebuildFromDisk(ci *ChannelIndex, dataDir, channelID string, capacity int) error {
+func RebuildFromDisk(ci *ChannelIndex, dataDir, channelID string) error {
 	periods, err := store.ScanChannel(dataDir, channelID)
 	if err != nil {
 		return err
@@ -145,7 +135,7 @@ func rebuildFromDisk(ci *ChannelIndex, dataDir, channelID string, capacity int) 
 				}
 				as := ps.AS(ad.ID)
 				as.SetMediaType(ad.MediaType)
-				rep := as.rep(repID, capacity)
+				rep := as.rep(repID)
 
 				// Commit in segment order. Directory listings are lexical
 				// ("10.ts" before "2.ts"), and a bounded ring buffer keeps the

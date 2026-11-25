@@ -24,13 +24,13 @@ import (
 // an audio AdaptationSet is known but has no segment, the barrier holds every
 // later video segment back.
 func TestUnpublishedSegmentAtAPeriodEdgeKeepsBothPeriods(t *testing.T) {
-	ci := index.NewChannelIndex(index.PublishAVBarrier)
+	ci := index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})
 	commit := func(period string, first, last, publishedTo uint64) {
 		for n := first; n <= last; n++ {
 			if n == publishedTo+1 {
 				ci.Period(period).AS("1").SetMediaType(index.MediaAudio)
 			}
-			ci.Commit(index.RepRef{PeriodID: period, ASID: "0", RepID: "v0", MediaType: index.MediaVideo}, 100,
+			ci.Commit(index.RepRef{PeriodID: period, ASID: "0", RepID: "v0", MediaType: index.MediaVideo},
 				index.SegmentState{SegNo: n, StartPTS: int64(n) * 90000, EndPTS: int64(n+1) * 90000, Timescale: 90000, Path: "/x/" + period})
 		}
 	}
@@ -54,14 +54,14 @@ func TestUnpublishedSegmentAtAPeriodEdgeKeepsBothPeriods(t *testing.T) {
 // A DASH source served as HLS lists its periods in the order its MPD does,
 // each opened by its own init: the published one, not one still pending.
 func TestHLSMediaFollowsTheDocumentOrderAndInitURLs(t *testing.T) {
-	ci := index.NewChannelIndex(index.PublishAVBarrier)
+	ci := index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})
 	for _, id := range []string{"2", "10"} {
 		ref := index.RepRef{PeriodID: id, ASID: "0", RepID: "v", MediaType: index.MediaVideo}
 		indextest.Publish(t, ci, indextest.Segs(ref, index.SegmentState{SegNo: 1, InitPath: "published", EndPTS: 1, Timescale: 1, Path: "/x.m4s"})...)
 		// An audio AdaptationSet with no segment holds the barrier, so the
 		// next video segment stays committed: the pending init.
 		ci.Period(id).AS("1").SetMediaType(index.MediaAudio)
-		ci.Commit(ref, 0, index.SegmentState{SegNo: 2, InitPath: "pending"})
+		ci.Commit(ref, index.SegmentState{SegNo: 2, InitPath: "pending"})
 	}
 	ch := Channel{
 		ID: "c", Index: ci, VOD: true,
@@ -158,7 +158,7 @@ func TestMediaWindow(t *testing.T) {
 // reloads, so once a long segment has been advertised the target stays.
 func TestMediaTargetDurationNeverShrinks(t *testing.T) {
 	g := testGenerator()
-	long := index.NewChannelIndex(index.PublishAVBarrier)
+	long := index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})
 	indextest.Publish(t, long, indextest.Segs(index.RepRef{PeriodID: "0", ASID: "0", RepID: "v0", MediaType: index.MediaVideo},
 		index.SegmentState{SegNo: 0, EndPTS: 10000, Timescale: 1000, Path: "/d/0.m4s", InitPath: "/d/init.mp4"})...)
 

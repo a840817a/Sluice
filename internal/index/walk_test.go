@@ -8,7 +8,7 @@ import (
 
 func seedIndex(t *testing.T) *ChannelIndex {
 	t.Helper()
-	ci := NewChannelIndex(PublishAVBarrier)
+	ci := NewChannelIndex(PublishAVBarrier, Retention{})
 	for _, p := range []struct {
 		period, as, mediaType string
 		reps                  []string
@@ -20,7 +20,7 @@ func seedIndex(t *testing.T) *ChannelIndex {
 		as := ci.Period(p.period).AS(p.as)
 		as.SetMediaType(p.mediaType)
 		for _, r := range p.reps {
-			as.rep(r, 8)
+			as.rep(r)
 		}
 	}
 	return ci
@@ -59,7 +59,7 @@ func TestForEachRepVisitsEveryRepresentation(t *testing.T) {
 // deadlocks the test times out rather than failing, which is the signal.
 func TestForEachRepAllowsRepMethodsInsideTheCallback(t *testing.T) {
 	ci := seedIndex(t)
-	ci.Period("p0").AS("0").rep("v0", 8).commit(SegmentState{SegNo: 1, Timescale: 90000})
+	ci.Period("p0").AS("0").rep("v0").commit(SegmentState{SegNo: 1, Timescale: 90000})
 
 	var total int
 	ci.ForEachRep(func(_ RepRef, rep *RepresentationState) {
@@ -74,7 +74,7 @@ func TestForEachRepAllowsRepMethodsInsideTheCallback(t *testing.T) {
 
 func TestForEachRepOnEmptyIndex(t *testing.T) {
 	calls := 0
-	NewChannelIndex(PublishAVBarrier).ForEachRep(func(RepRef, *RepresentationState) { calls++ })
+	NewChannelIndex(PublishAVBarrier, Retention{}).ForEachRep(func(RepRef, *RepresentationState) { calls++ })
 	if calls != 0 {
 		t.Errorf("fn called %d times on an empty index, want 0", calls)
 	}
@@ -113,7 +113,7 @@ func TestForEachRepUntilReleasesLocksOnEarlyExit(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		ci.Period("p2").AS("0").rep("v9", 8) // needs the write lock at every level
+		ci.Period("p2").AS("0").rep("v9") // needs the write lock at every level
 		ci.ForEachRep(func(RepRef, *RepresentationState) {})
 		close(done)
 	}()
@@ -144,7 +144,7 @@ func TestPeriodStateForEachRep(t *testing.T) {
 	}
 
 	// Representation methods must stay callable from inside the callback.
-	ci.Period("p0").AS("0").rep("v0", 8).commit(SegmentState{SegNo: 1, Timescale: 90000})
+	ci.Period("p0").AS("0").rep("v0").commit(SegmentState{SegNo: 1, Timescale: 90000})
 	committed := 0
 	ci.Period("p0").ForEachRep(func(_, _ string, rep *RepresentationState) {
 		_, c, _ := rep.StatusCounts()

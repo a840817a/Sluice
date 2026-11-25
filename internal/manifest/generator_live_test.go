@@ -33,8 +33,7 @@ func TestBuildTimelineDoesNotCollapseGaps(t *testing.T) {
 
 func TestProjectPublishedSegmentsAppliesWindowAndSafeEdge(t *testing.T) {
 	cfg := GeneratorConfig{
-		WindowDepth:    4 * time.Second,
-		SafeEdgeBuffer: 2 * time.Second,
+		Window: index.Window{Depth: 4 * time.Second, SafeEdge: 2 * time.Second},
 	}
 	segs := []index.SegmentState{
 		{SegNo: 1, StartPTS: 0, EndPTS: 2, Timescale: 1},

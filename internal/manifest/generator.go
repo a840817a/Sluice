@@ -28,10 +28,10 @@ type GeneratorConfig struct {
 	DisablePlayReady bool
 	// DisableWidevine omits Widevine ContentProtection.
 	DisableWidevine bool
-	// WindowDepth is the timeShiftBufferDepth for dynamic MPDs.
-	WindowDepth time.Duration
-	// SafeEdgeBuffer subtracts from live edge to produce the safe edge.
-	SafeEdgeBuffer time.Duration
+	// Window is the live window of dynamic MPDs: its depth is the
+	// timeShiftBufferDepth, and segments past its safe edge or before its
+	// start are left out.
+	Window index.Window
 	// FallbackMinimumUpdatePeriod is used for dynamic MPDs when the origin
 	// omits minimumUpdatePeriod or sets it to zero.
 	FallbackMinimumUpdatePeriod time.Duration
@@ -91,8 +91,8 @@ func Generate(
 		now := xsd.DateTime(generatedAt)
 		m.PublishTime = &now
 		m.MinimumUpdatePeriod = xsdDurationPtr(dynamicMinimumUpdatePeriod(orig.MinimumUpdatePeriod, cfg.FallbackMinimumUpdatePeriod))
-		if cfg.WindowDepth > 0 {
-			m.TimeShiftBufferDepth = xsdDurationPtr(cfg.WindowDepth)
+		if cfg.Window.Depth > 0 {
+			m.TimeShiftBufferDepth = xsdDurationPtr(cfg.Window.Depth)
 		}
 		if !orig.AvailabilityStartTime.IsZero() {
 			ast := xsd.DateTime(orig.AvailabilityStartTime)
@@ -423,17 +423,14 @@ func projectPublishedSegments(origType imdp.PresentationType, segs []index.Segme
 		}
 	}
 
-	safeEdge := liveEdge
-	if cfg.SafeEdgeBuffer > 0 {
-		safeEdge -= cfg.SafeEdgeBuffer.Seconds()
-	}
+	safeEdge := cfg.Window.SafeEdgeSec(liveEdge)
 	if safeEdge <= 0 {
 		return segs
 	}
 
 	windowStart := -1.0
-	if cfg.WindowDepth > 0 {
-		windowStart = safeEdge - cfg.WindowDepth.Seconds()
+	if cfg.Window.Depth > 0 {
+		windowStart = cfg.Window.StartSec(liveEdge)
 	}
 
 	out := make([]index.SegmentState, 0, len(segs))

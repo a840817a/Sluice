@@ -16,7 +16,7 @@ import (
 func TestCheckpointVODMediaRepairsHLSSidecarsPerRepresentation(t *testing.T) {
 	dir := t.TempDir()
 	m := newTestManager(t, gocfg.Config{Store: gocfg.StoreConfig{DataDir: dir}})
-	ci := index.NewChannelIndex(index.PublishImmediately)
+	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
 	rt := &Runtime{ID: "channel", Index: ci, Source: hlsSource{w: &hlsingest.Watcher{}}}
 
 	videoPath := store.RepLocation{DataDir: dir, ChannelID: rt.ID, PeriodID: "p0", MediaType: index.MediaVideo, ASID: "0", RepID: "v0"}.SegmentPath(7, store.ExtTS)
@@ -77,7 +77,7 @@ func TestCheckpointVODMediaReportsUnknownSidecarTimedSegment(t *testing.T) {
 		t.Run(tc.ext, func(t *testing.T) {
 			dir := t.TempDir()
 			m := newTestManager(t, gocfg.Config{Store: gocfg.StoreConfig{DataDir: dir}})
-			rt := &Runtime{ID: "channel", Index: index.NewChannelIndex(index.PublishAVBarrier), Source: hlsSource{w: &hlsingest.Watcher{}}}
+			rt := &Runtime{ID: "channel", Index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), Source: hlsSource{w: &hlsingest.Watcher{}}}
 			path := store.RepLocation{DataDir: dir, ChannelID: rt.ID, PeriodID: "p0", MediaType: tc.mediaType, ASID: "0", RepID: tc.rep}.SegmentPath(7, tc.ext)
 			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 				t.Fatal(err)
@@ -97,7 +97,7 @@ func TestCheckpointVODMediaReportsUnknownSidecarTimedSegment(t *testing.T) {
 func TestCheckpointVODMediaRetriesAfterBlockedSidecarPath(t *testing.T) {
 	dir := t.TempDir()
 	m := newTestManager(t, gocfg.Config{Store: gocfg.StoreConfig{DataDir: dir}})
-	ci := index.NewChannelIndex(index.PublishImmediately)
+	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
 	rt := &Runtime{ID: "channel", Index: ci, Source: hlsSource{w: &hlsingest.Watcher{}}}
 	path := store.RepLocation{DataDir: dir, ChannelID: rt.ID, PeriodID: "p0", MediaType: index.MediaVideo, ASID: "0", RepID: "v0"}.SegmentPath(7, store.ExtTS)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -135,7 +135,7 @@ func TestCheckpointVODMediaRetriesAfterBlockedSidecarPath(t *testing.T) {
 func TestCheckpointVODMediaAggregatesMissingMetadataPerDirectory(t *testing.T) {
 	dir := t.TempDir()
 	m := newTestManager(t, gocfg.Config{Store: gocfg.StoreConfig{DataDir: dir}})
-	rt := &Runtime{ID: "channel", Index: index.NewChannelIndex(index.PublishAVBarrier), Source: hlsSource{w: &hlsingest.Watcher{}}}
+	rt := &Runtime{ID: "channel", Index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), Source: hlsSource{w: &hlsingest.Watcher{}}}
 	for n := uint64(1); n <= 500; n++ {
 		path := store.RepLocation{DataDir: dir, ChannelID: rt.ID, PeriodID: "p0", MediaType: index.MediaVideo, ASID: "0", RepID: "v0"}.SegmentPath(n, store.ExtTS)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

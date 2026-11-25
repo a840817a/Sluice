@@ -71,7 +71,7 @@ func TestTimeline(t *testing.T) {
 				for _, n := range []uint64{100, 101, 102} {
 					publishAll(t, ci, RepRef{PeriodID: "0", ASID: "0", RepID: "v"}, SegmentState{SegNo: n, Discontinuity: n == 101, EndPTS: int64(n), Timescale: 1})
 				}
-				ci.FindRep("0", "0", "v").ExpireOlderThan(200)
+				ci.FindRep("0", "0", "v").expireBefore(200, false)
 				published(ci, "1", 0)
 			},
 			want: "0[100..102 [] [101] ] 1[0..0 [0] [] ]",
@@ -79,7 +79,7 @@ func TestTimeline(t *testing.T) {
 		{
 			name: "a period with nothing ever published is left out",
 			build: func(ci *ChannelIndex) {
-				ci.Period("0").AS("0").rep("v", 2).commit(SegmentState{SegNo: 1, InitPath: "pending"})
+				ci.Period("0").AS("0").rep("v").commit(SegmentState{SegNo: 1, InitPath: "pending"})
 				published(ci, "1", 5)
 			},
 			want: "1[5..5 [5] [] ]",
@@ -102,14 +102,14 @@ func TestTimeline(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ci := NewChannelIndex(PublishImmediately)
+			ci := NewChannelIndex(PublishImmediately, Retention{})
 			tc.build(ci)
 			if got := timelineString(ci.Timeline("v", tc.docOrder)); got != tc.want {
 				t.Errorf("Timeline =\n  %s\nwant\n  %s", got, tc.want)
 			}
 		})
 	}
-	if tl := NewChannelIndex(PublishImmediately).Timeline("v", nil); len(tl) != 0 {
+	if tl := NewChannelIndex(PublishImmediately, Retention{}).Timeline("v", nil); len(tl) != 0 {
 		t.Errorf("empty index Timeline = %v", tl)
 	}
 }

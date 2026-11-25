@@ -16,7 +16,7 @@ import (
 // A DASH source whose MPD has not been fetched yet is servable both ways but
 // not ready.
 func TestTracksBeforeFirstMPD(t *testing.T) {
-	rt := &Runtime{Index: index.NewChannelIndex(index.PublishAVBarrier)}
+	rt := &Runtime{Index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})}
 	if p := rt.Serving().Tracks; !p.ServesHLS || !p.ServesDASH || p.Ready {
 		t.Errorf("DASH before its first MPD = %+v, want servable both ways and not ready", p)
 	}
@@ -54,7 +54,7 @@ func TestResolveKeyRefusesWhatItMustNot(t *testing.T) {
 // Status decorates an HLS source's tracks from the same Presentation the
 // playlists are rendered from.
 func TestBuildTracksDecoratesHLSFromThePresentation(t *testing.T) {
-	ci := index.NewChannelIndex(index.PublishImmediately)
+	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
 	indextest.Publish(t, ci, indextest.Segs(index.RepRef{PeriodID: "0", ASID: "0", RepID: "v0", MediaType: index.MediaVideo}, seg(1))...)
 	sv := Serving{Channel: presentation.Channel{IsHLSSource: true, Tracks: presentation.Tracks{
 		Variants: []hlsdesc.Variant{{RepID: "v0", Codecs: "avc1.64001f", Width: 1280, Height: 720}},

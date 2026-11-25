@@ -85,19 +85,19 @@ func publishPolicy(cfg Config) index.PublishPolicy {
 // channel re-ingests, which is recoverable, whereas refusing to start leaves it
 // down until someone intervenes.
 func restoreIndex(chGwCfg gocfg.Config, id string, cfg Config) *index.ChannelIndex {
-	ci := index.NewChannelIndex(publishPolicy(cfg))
 	if cfg.IsVOD {
 		// A channel already transitioned to VOD keeps its full history, so the
 		// rebuild uses unbounded rings.
-		if err := index.RebuildFromDiskForVOD(ci, chGwCfg.Store.DataDir, id); err != nil {
+		ci := index.NewChannelIndex(publishPolicy(cfg), index.Retention{})
+		if err := index.RebuildFromDisk(ci, chGwCfg.Store.DataDir, id); err != nil {
 			slog.Warn("VOD disk rebuild failed", "channel", id, "err", err)
 		}
 		return ci
 	}
-	// The rebuilt index must use the same ring capacity the processor will, so
-	// the rule lives in one place.
-	capacity := pipeline.SegmentCapacity(cfg.KeepsAllSegments())
-	if err := index.RebuildFromDiskWithCapacity(ci, chGwCfg.Store.DataDir, id, capacity); err != nil {
+	// The rebuilt index is the one the processor commits to, so it keeps what
+	// the channel's live retention says.
+	ci := index.NewChannelIndex(publishPolicy(cfg), pipeline.Retention(chGwCfg))
+	if err := index.RebuildFromDisk(ci, chGwCfg.Store.DataDir, id); err != nil {
 		slog.Warn("disk rebuild failed", "channel", id, "err", err)
 	}
 	return ci

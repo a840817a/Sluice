@@ -64,7 +64,7 @@ func TestContiguousRunToleratesDuplicates(t *testing.T) {
 // period lists the representation in two AdaptationSets that both hold it:
 // the Timeline merges them, as its URLs omit the AdaptationSet.
 func TestMediaPlaylistHasNoDuplicateSegments(t *testing.T) {
-	ci := index.NewChannelIndex(index.PublishImmediately)
+	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
 	for as, nos := range map[string][]uint64{"0": {5, 6, 7}, "1": {6}} {
 		for _, n := range nos {
 			indextest.Publish(t, ci, indextest.Segs(index.RepRef{PeriodID: "p0", ASID: as, RepID: "v0"}, index.SegmentState{

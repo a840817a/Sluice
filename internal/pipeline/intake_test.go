@@ -85,7 +85,7 @@ func (f fakeKeys) Get(context.Context, string) ([]byte, error) { return f.key, f
 func newTestIntake(t *testing.T) (*Intake, *index.ChannelIndex, string) {
 	t.Helper()
 	dir := t.TempDir()
-	ci := index.NewChannelIndex(index.PublishImmediately)
+	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
 	return NewIntake(config.Config{Store: config.StoreConfig{DataDir: dir}}, "ch", ci), ci, dir
 }
 
@@ -270,7 +270,7 @@ func TestStoreRetriesAFailedWrite(t *testing.T) {
 	if err := os.WriteFile(notADir, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	ci := index.NewChannelIndex(index.PublishImmediately)
+	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
 	in := NewIntake(config.Config{Store: config.StoreConfig{DataDir: notADir}}, "ch", ci)
 
 	out := in.Store(context.Background(), videoTask(1, queue.FormatTS), tsSegment())
@@ -285,11 +285,12 @@ func TestStoreRetriesAFailedWrite(t *testing.T) {
 // Storing a segment expires what its arrival pushed out of the window.
 func TestStoreExpiresWhatLeftTheWindow(t *testing.T) {
 	dir := t.TempDir()
-	ci := index.NewChannelIndex(index.PublishImmediately)
-	in := NewIntake(config.Config{
+	cfg := config.Config{
 		Store:  config.StoreConfig{DataDir: dir},
 		Window: config.WindowConfig{Depth: 4 * time.Second},
-	}, "ch", ci)
+	}
+	ci := index.NewChannelIndex(index.PublishImmediately, Retention(cfg))
+	in := NewIntake(cfg, "ch", ci)
 	for n := uint64(0); n < 6; n++ {
 		task := videoTask(n, queue.FormatTS)
 		task.StartPTS, task.Duration, task.Timescale = int64(n)*2, 2, 1
@@ -301,6 +302,99 @@ func TestStoreExpiresWhatLeftTheWindow(t *testing.T) {
 	published, _, expired := ci.FindRep("0", "0", "v0").StatusCounts()
 	if expired == 0 || published+expired != 6 {
 		t.Errorf("published %d expired %d, want the oldest expired out of 6", published, expired)
+	}
+}
+
+// onExpireConfig is a bounded channel that deletes what leaves its window.
+func onExpireConfig(dir string, depth time.Duration) config.Config {
+	return config.Config{
+		Store:  config.StoreConfig{DataDir: dir, Cleanup: config.CleanupOnExpire},
+		Window: config.WindowConfig{Depth: depth},
+	}
+}
+
+// storeTS stores a two-second TS segment segNo of task's representation,
+// starting at media time 2*segNo.
+func storeTS(t *testing.T, in *Intake, task *queue.SegmentTask) {
+	t.Helper()
+	task.StartPTS, task.Duration, task.Timescale = int64(task.SegNo)*2, 2, 1
+	if out := in.Store(context.Background(), task, tsSegment()); !out.Stored {
+		t.Fatalf("period %s segment %d: %+v", task.PeriodID, task.SegNo, out)
+	}
+}
+
+func gone(t *testing.T, path string) bool {
+	t.Helper()
+	_, err := os.Stat(path)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return os.IsNotExist(err)
+}
+
+// A period the origin stopped sending segments to ages out once the channel
+// has moved a window past it, even though no segment commits there again.
+func TestStoreDeletesAPeriodThatStoppedReceivingSegments(t *testing.T) {
+	dir := t.TempDir()
+	cfg := onExpireConfig(dir, 4*time.Second)
+	ci := index.NewChannelIndex(index.PublishImmediately, Retention(cfg))
+	in := NewIntake(cfg, "ch", ci)
+
+	var aPaths []string
+	for n := uint64(0); n < 3; n++ {
+		task := videoTask(n, queue.FormatTS)
+		task.PeriodID = "A"
+		storeTS(t, in, task)
+		aPaths = append(aPaths, location(dir, task).SegmentPath(n, store.ExtTS))
+	}
+	// The origin restarts its numbering in period B and runs on well past a
+	// window (4s) beyond where A stopped.
+	for n := uint64(0); n < 8; n++ {
+		task := videoTask(n, queue.FormatTS)
+		task.PeriodID = "B"
+		storeTS(t, in, task)
+	}
+
+	for _, p := range aPaths {
+		if !gone(t, p) {
+			t.Errorf("%s is still on disk", filepath.Base(p))
+		}
+	}
+	if _, _, expired := ci.FindRep("A", "0", "v0").StatusCounts(); expired != 3 {
+		t.Errorf("period A expired = %d, want 3", expired)
+	}
+}
+
+// What the ring pushes out to make room is deleted like what leaves the
+// window, whether it had been published or was still waiting on the barrier.
+func TestStoreDeletesWhatTheRingEvicted(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		policy index.PublishPolicy
+	}{
+		{"published", index.PublishImmediately},
+		// An audio AdaptationSet that never receives a segment holds every
+		// video segment at the A/V barrier.
+		{"never published", index.PublishAVBarrier},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			// An hour's window holds all 121 segments: only the ring (120)
+			// can make 0 leave.
+			cfg := onExpireConfig(dir, time.Hour)
+			ci := index.NewChannelIndex(tc.policy, Retention(cfg))
+			if tc.policy == index.PublishAVBarrier {
+				ci.Period("0").AS("1").SetMediaType(index.MediaAudio)
+			}
+			in := NewIntake(cfg, "ch", ci)
+			for n := uint64(0); n < 121; n++ {
+				storeTS(t, in, videoTask(n, queue.FormatTS))
+			}
+			first := location(dir, videoTask(0, queue.FormatTS)).SegmentPath(0, store.ExtTS)
+			if !gone(t, first) {
+				t.Error("0.ts is still on disk after the ring evicted it")
+			}
+		})
 	}
 }
 
@@ -328,7 +422,7 @@ func TestProcessorActsOnTheOutcome(t *testing.T) {
 			}
 			broker := queue.NewBroker(4)
 			prog := progress.New()
-			p := NewProcessor(config.Config{Store: config.StoreConfig{DataDir: dir}}, "ch", index.NewChannelIndex(index.PublishImmediately), broker)
+			p := NewProcessor(config.Config{Store: config.StoreConfig{DataDir: dir}}, "ch", index.NewChannelIndex(index.PublishImmediately, index.Retention{}), broker)
 			p.SetProgress(prog)
 			task := videoTask(1, queue.FormatTS)
 

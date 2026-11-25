@@ -38,7 +38,7 @@ func TestDroppedAdaptationSetDoesNotLendItsContentProtection(t *testing.T) {
   </Period>
 </MPD>`
 
-	ci := index.NewChannelIndex(index.PublishAVBarrier)
+	ci := index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})
 	indextest.Publish(t, ci, indextest.Segs(index.RepRef{PeriodID: "p0", ASID: "1", RepID: "a0", MediaType: index.MediaAudio}, index.SegmentState{
 		SegNo: 1, StartPTS: 0, EndPTS: 360000, Timescale: 90000, Path: "/data/ch/a0/1.m4s",
 	})...)

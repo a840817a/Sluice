@@ -21,7 +21,7 @@ func newTestWatcher() *Watcher {
 	return NewWatcher(
 		config.Config{},
 		"ch1", "https://origin.example.com/live/master.m3u8", nil, "",
-		index.NewChannelIndex(index.PublishImmediately),
+		index.NewChannelIndex(index.PublishImmediately, index.Retention{}),
 		queue.NewBroker(4096),
 	)
 }
@@ -260,7 +260,7 @@ func TestDiscoverMasterPlaylist(t *testing.T) {
 	defer srv.Close()
 
 	w := NewWatcher(config.Config{}, "ch1", srv.URL+"/master.m3u8", nil, "",
-		index.NewChannelIndex(index.PublishAVBarrier), queue.NewBroker(16))
+		index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), queue.NewBroker(16))
 
 	if err := w.discover(context.Background()); err != nil {
 		t.Fatalf("discover: %v", err)
@@ -290,7 +290,7 @@ func TestDiscoverBareMediaPlaylist(t *testing.T) {
 	defer srv.Close()
 
 	w := NewWatcher(config.Config{}, "ch1", srv.URL+"/index.m3u8", nil, "",
-		index.NewChannelIndex(index.PublishAVBarrier), queue.NewBroker(16))
+		index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), queue.NewBroker(16))
 
 	if err := w.discover(context.Background()); err != nil {
 		t.Fatalf("discover: %v", err)
@@ -312,7 +312,7 @@ func TestDiscoverRejectsNonPlaylist(t *testing.T) {
 	defer srv.Close()
 
 	w := NewWatcher(config.Config{}, "ch1", srv.URL+"/index.m3u8", nil, "",
-		index.NewChannelIndex(index.PublishAVBarrier), queue.NewBroker(16))
+		index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), queue.NewBroker(16))
 
 	if err := w.discover(context.Background()); err == nil {
 		t.Error("discover accepted a non-playlist response")
@@ -326,7 +326,7 @@ func TestDiscoverPropagatesHTTPError(t *testing.T) {
 	defer srv.Close()
 
 	w := NewWatcher(config.Config{}, "ch1", srv.URL+"/index.m3u8", nil, "",
-		index.NewChannelIndex(index.PublishAVBarrier), queue.NewBroker(16))
+		index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), queue.NewBroker(16))
 
 	if err := w.discover(context.Background()); err == nil {
 		t.Error("discover ignored a 404 response")
@@ -525,7 +525,7 @@ func TestDiscoverDemuxedAudioRenditions(t *testing.T) {
 	defer srv.Close()
 
 	w := NewWatcher(config.Config{}, "ch1", srv.URL+"/master.m3u8", nil, "",
-		index.NewChannelIndex(index.PublishAVBarrier), queue.NewBroker(16))
+		index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), queue.NewBroker(16))
 	if err := w.discover(context.Background()); err != nil {
 		t.Fatalf("discover: %v", err)
 	}
@@ -560,7 +560,7 @@ func TestDiscoverMuxedAudioRenditionIgnored(t *testing.T) {
 	defer srv.Close()
 
 	w := NewWatcher(config.Config{}, "ch1", srv.URL+"/master.m3u8", nil, "",
-		index.NewChannelIndex(index.PublishAVBarrier), queue.NewBroker(16))
+		index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), queue.NewBroker(16))
 	if err := w.discover(context.Background()); err != nil {
 		t.Fatalf("discover: %v", err)
 	}
@@ -586,14 +586,14 @@ func TestSourceStateRoundTripsRenditions(t *testing.T) {
 
 	// First process: discover writes the state file.
 	w1 := NewWatcher(config.Config{}, "ch1", srv.URL+"/master.m3u8", nil, statePath,
-		index.NewChannelIndex(index.PublishAVBarrier), queue.NewBroker(16))
+		index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), queue.NewBroker(16))
 	if err := w1.discover(context.Background()); err != nil {
 		t.Fatalf("discover: %v", err)
 	}
 
 	// Second process (restart): loads state on construction, without discovery.
 	w2 := NewWatcher(config.Config{}, "ch1", srv.URL+"/master.m3u8", nil, statePath,
-		index.NewChannelIndex(index.PublishAVBarrier), queue.NewBroker(16))
+		index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), queue.NewBroker(16))
 
 	vs := w2.Describe().Variants
 	if len(vs) != 1 || vs[0].RepID != "v0" || vs[0].AudioGroup != "aud" {
@@ -628,7 +628,7 @@ func TestDiscoverDemuxedSubtitles(t *testing.T) {
 	defer srv.Close()
 
 	w := NewWatcher(config.Config{}, "ch1", srv.URL+"/master.m3u8", nil, "",
-		index.NewChannelIndex(index.PublishAVBarrier), queue.NewBroker(16))
+		index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), queue.NewBroker(16))
 	if err := w.discover(context.Background()); err != nil {
 		t.Fatalf("discover: %v", err)
 	}

@@ -46,7 +46,7 @@ func localPublished(t *testing.T, ci *index.ChannelIndex, dir, pid, asid, id str
 
 func TestLocalHLSExportsPeriodsTracksAndOfflineKeys(t *testing.T) {
 	dir := t.TempDir()
-	ci := index.NewChannelIndex(index.PublishImmediately)
+	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
 	const keyURI = "https://origin.invalid/private-key"
 	key := bytes.Repeat([]byte{0x42}, 16)
 	stored, _ := json.Marshal(map[string]string{keyURI: hex.EncodeToString(key)})
@@ -150,7 +150,7 @@ func TestLocalHLSExportsPeriodsTracksAndOfflineKeys(t *testing.T) {
 
 func TestLocalHLSOmitsUnavailableGroupsAndRejectsMissingKeys(t *testing.T) {
 	dir := t.TempDir()
-	ci := index.NewChannelIndex(index.PublishImmediately)
+	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
 	localPublished(t, ci, dir, "0", "0", "v0", 1, 0, 2, 1, false, "")
 	ch := Channel{Index: ci, IsHLSSource: true, Tracks: Tracks{Variants: []hlsdesc.Variant{{RepID: "v0", AudioGroup: "missing", SubtitleGroup: "missing"}}}}
 	files, err := testGenerator().Local(ch, ci.Snapshot(), dir, nil)
@@ -169,7 +169,7 @@ func TestLocalHLSOmitsUnavailableGroupsAndRejectsMissingKeys(t *testing.T) {
 
 func TestLocalDASHRebasesPeriodsWithoutLosingTrackOffsets(t *testing.T) {
 	dir := t.TempDir()
-	ci := index.NewChannelIndex(index.PublishImmediately)
+	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
 	// Different source clocks and PTOs: audio begins half a second after video.
 	// Document order is deliberately opposite lexical order.
 	raw := `<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static"><Period id="z"><AdaptationSet mimeType="video/mp4"><SegmentTemplate timescale="10" presentationTimeOffset="1000"/><Representation id="v"/></AdaptationSet><AdaptationSet mimeType="audio/mp4" lang="ja"><SegmentList timescale="2" presentationTimeOffset="400"/><Representation id="a"><SegmentList/></Representation></AdaptationSet><AdaptationSet mimeType="application/mp4" lang="zh"><SegmentBase timescale="1" presentationTimeOffset="300"/><Representation id="s" codecs="stpp"><SegmentBase/></Representation></AdaptationSet></Period><Period id="a"><AdaptationSet mimeType="video/mp4"><SegmentTemplate timescale="10"/><Representation id="v"/></AdaptationSet></Period></MPD>`

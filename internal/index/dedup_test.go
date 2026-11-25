@@ -85,8 +85,8 @@ func TestRingBufferPushReplacesSameSegNo(t *testing.T) {
 // Commit is the path every fetched segment takes, so the collapse must be fixed
 // there and not only in the buffer primitive.
 func TestCommitIsIdempotentPerSegNo(t *testing.T) {
-	ci := NewChannelIndex(PublishAVBarrier)
-	rep := ci.Period("p0").AS("0").rep("v0", 16)
+	ci := NewChannelIndex(PublishAVBarrier, Retention{})
+	rep := ci.Period("p0").AS("0").rep("v0")
 
 	for _, n := range []uint64{5, 6, 7} {
 		rep.commit(SegmentState{SegNo: n, StartPTS: int64(n) * 90000, EndPTS: int64(n+1) * 90000, Timescale: 90000})
@@ -115,20 +115,20 @@ func TestCommitIsIdempotentPerSegNo(t *testing.T) {
 func TestPushReportsWhetherSegmentWasNew(t *testing.T) {
 	t.Run("fixed capacity", func(t *testing.T) {
 		rb := NewRingBuffer(8)
-		if !rb.Push(SegmentState{SegNo: 7, Path: "first"}) {
+		if !pushNew(rb, SegmentState{SegNo: 7, Path: "first"}) {
 			t.Error("Push of a new SegNo returned false")
 		}
-		if rb.Push(SegmentState{SegNo: 7, Path: "second"}) {
+		if pushNew(rb, SegmentState{SegNo: 7, Path: "second"}) {
 			t.Error("Push of an already-tracked SegNo returned true")
 		}
 	})
 
 	t.Run("unbounded", func(t *testing.T) {
 		rb := NewRingBuffer(0)
-		if !rb.Push(SegmentState{SegNo: 3}) {
+		if !pushNew(rb, SegmentState{SegNo: 3}) {
 			t.Error("Push of a new SegNo returned false")
 		}
-		if rb.Push(SegmentState{SegNo: 3}) {
+		if pushNew(rb, SegmentState{SegNo: 3}) {
 			t.Error("Push of an already-tracked SegNo returned true")
 		}
 	})
@@ -140,13 +140,13 @@ func TestPushReportsWhetherSegmentWasNew(t *testing.T) {
 		for _, n := range []uint64{1, 2, 3} {
 			rb.Push(SegmentState{SegNo: n})
 		}
-		if !rb.Push(SegmentState{SegNo: 4}) { // evicts 1, but 4 is new
+		if !pushNew(rb, SegmentState{SegNo: 4}) { // evicts 1, but 4 is new
 			t.Error("Push of new SegNo 4 into a full buffer returned false")
 		}
 		if rb.Len() != 3 {
 			t.Fatalf("Len = %d, want 3", rb.Len())
 		}
-		if rb.Push(SegmentState{SegNo: 4, Path: "again"}) {
+		if pushNew(rb, SegmentState{SegNo: 4, Path: "again"}) {
 			t.Error("re-Push of SegNo 4 returned true")
 		}
 	})
@@ -156,7 +156,7 @@ func TestPushReportsWhetherSegmentWasNew(t *testing.T) {
 		for _, n := range []uint64{1, 2, 3, 4} { // 4 evicts 1
 			rb.Push(SegmentState{SegNo: n})
 		}
-		if !rb.Push(SegmentState{SegNo: 1, Path: "late arrival"}) {
+		if !pushNew(rb, SegmentState{SegNo: 1, Path: "late arrival"}) {
 			t.Error("Push of an evicted-then-refetched SegNo returned false")
 		}
 	})
@@ -165,19 +165,19 @@ func TestPushReportsWhetherSegmentWasNew(t *testing.T) {
 // TestCommitReportsWhetherSegmentWasNew is the same guarantee at the level the
 // processor actually calls.
 func TestCommitReportsWhetherSegmentWasNew(t *testing.T) {
-	ci := NewChannelIndex(PublishAVBarrier)
-	rep := ci.Period("p0").AS("0").rep("v0", 16)
+	ci := NewChannelIndex(PublishAVBarrier, Retention{})
+	rep := ci.Period("p0").AS("0").rep("v0")
 
 	seg := func(n uint64) SegmentState {
 		return SegmentState{SegNo: n, StartPTS: int64(n) * 90000, EndPTS: int64(n+1) * 90000, Timescale: 90000}
 	}
-	if !rep.commit(seg(5)) {
+	if !commitNew(rep, seg(5)) {
 		t.Error("Commit of a new segment returned false")
 	}
-	if rep.commit(seg(5)) {
+	if commitNew(rep, seg(5)) {
 		t.Error("Commit of an already-committed segment returned true")
 	}
-	if !rep.commit(seg(6)) {
+	if !commitNew(rep, seg(6)) {
 		t.Error("Commit of a new segment returned false after a duplicate")
 	}
 
@@ -193,4 +193,16 @@ func segNos(segs []SegmentState) []uint64 {
 		out[i] = s.SegNo
 	}
 	return out
+}
+
+// pushNew pushes s and reports only whether it was new.
+func pushNew(rb *RingBuffer, s SegmentState) bool {
+	isNew, _ := rb.Push(s)
+	return isNew
+}
+
+// commitNew commits s and reports only whether it was new.
+func commitNew(rep *RepresentationState, s SegmentState) bool {
+	isNew, _ := rep.commit(s)
+	return isNew
 }

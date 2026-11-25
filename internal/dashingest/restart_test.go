@@ -69,7 +69,7 @@ func TestOriginRestartStartsANewPeriod(t *testing.T) {
 		{"same numbers, new availabilityStartTime", liveMPD(t, ast0.Add(time.Minute), 10, 5), seq(10, 14)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w, broker := newRestartWatcher(index.NewChannelIndex(index.PublishAVBarrier))
+			w, broker := newRestartWatcher(index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}))
 			w.processMPD(context.Background(), liveMPD(t, ast0, 10, 5))
 			if got := drain(broker); len(got["p0"]) != 5 {
 				t.Fatalf("before the restart: queued %v, want 5 segments of p0", got)
@@ -93,7 +93,7 @@ func TestOriginRestartStartsANewPeriod(t *testing.T) {
 // A live window moving forward, and holes below a live edge that has not
 // moved back, are not restarts.
 func TestNoRestartWithoutOne(t *testing.T) {
-	w, broker := newRestartWatcher(index.NewChannelIndex(index.PublishAVBarrier))
+	w, broker := newRestartWatcher(index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}))
 	w.processMPD(context.Background(), liveMPD(t, ast0, 10, 5))
 	drain(broker)
 	w.processMPD(context.Background(), liveMPD(t, ast0, 10, 5)) // nothing new yet
@@ -115,7 +115,7 @@ func TestNoRestartWithoutOne(t *testing.T) {
 	}
 
 	// A static MPD is a whole asset, not a live edge.
-	sw, sbroker := newRestartWatcher(index.NewChannelIndex(index.PublishAVBarrier))
+	sw, sbroker := newRestartWatcher(index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}))
 	p := liveMPD(t, ast0, 10, 5)
 	sw.processMPD(context.Background(), p)
 	drain(sbroker)
@@ -130,7 +130,7 @@ func TestNoRestartWithoutOne(t *testing.T) {
 // After a gateway restart the watcher resumes the latest period it had
 // started, rather than writing the restarted stream back into the old one.
 func TestRestartPeriodSurvivesAGatewayRestart(t *testing.T) {
-	ci := index.NewChannelIndex(index.PublishAVBarrier)
+	ci := index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})
 	for _, id := range []string{"p0", "p0.r1"} {
 		indextest.Publish(t, ci, indextest.Segs(index.RepRef{PeriodID: id, ASID: "0", RepID: "v0", MediaType: index.MediaVideo}, index.SegmentState{SegNo: 3, EndPTS: 1, Timescale: 1})...)
 	}
