@@ -396,3 +396,23 @@ func TestOptionProblemAgreesWithReasons(t *testing.T) {
 	}
 	t.Fatal("no option v")
 }
+
+// An option is judged on the Periods the selection spans: a Period whose
+// ciphertext would refuse the whole channel does not refuse an export of the
+// clear one.
+func TestOptionProblemOnlyJudgesThePeriodsInScope(t *testing.T) {
+	dir := t.TempDir()
+	seed(t, dir, "c", "p", "clear", videoRep, audioRep)
+	seed(t, dir, "c", "q", "cenc", videoRep, audioRep)
+	v := vodView(t, dir, "c")
+	v.DocOrder = []string{"p", "q"}
+	p := Inspect(v, Selection{VideoRep: "v", AudioReps: []string{"a"}, PeriodID: "p"})
+	if !p.Eligible {
+		t.Fatalf("reasons = %+v", p.Reasons)
+	}
+	for _, o := range p.Options {
+		if !o.Selectable || o.Problem != nil {
+			t.Errorf("option %s = selectable %v, problem %+v; Period p alone is clear", o.RepID, o.Selectable, o.Problem)
+		}
+	}
+}

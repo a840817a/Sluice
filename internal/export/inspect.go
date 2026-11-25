@@ -176,7 +176,7 @@ func Inspect(v View, sel Selection) Preflight {
 		return finish(p)
 	}
 	in := newInspection(v)
-	in.options(&p)
+	in.options(&p, sel.PeriodID)
 	p.Default = in.defaultSelection(p.Options)
 	if sel.VideoRep == "" {
 		sel = Selection{VideoRep: p.Default.VideoRep, AudioReps: p.Default.AudioReps,
@@ -503,9 +503,23 @@ func (in *inspection) encryptionProblem(info *initInfo, r func(code, detail stri
 	return nil
 }
 
+// scope lists the channel's Periods an export of periodID spans, in order:
+// every one when periodID is empty.
+func (in *inspection) scope(periodID string) []string {
+	var out []string
+	for _, pid := range in.periods {
+		if periodID == "" || pid == periodID {
+			out = append(out, pid)
+		}
+	}
+	return out
+}
+
 // options fills p.Options and p.Periods. An option's Problem is the first
-// reason choosing it would give, from whichever of its Periods has one.
-func (in *inspection) options(p *Preflight) {
+// reason choosing it would give, from whichever of its Periods in the scope
+// of periodID has one.
+func (in *inspection) options(p *Preflight, periodID string) {
+	scope := in.scope(periodID)
 	for _, id := range in.order {
 		rd := in.reps[id]
 		d := rd.f.describe()
@@ -521,6 +535,9 @@ func (in *inspection) options(p *Preflight) {
 		if o.Problem == nil {
 			roles := optionRoles(d.kind)
 			for _, rp := range rd.periods {
+				if !slices.Contains(scope, rp.periodID) {
+					continue
+				}
 				if o.Problem = rd.f.problem(rp, roles); o.Problem != nil {
 					break
 				}
@@ -662,14 +679,9 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 	}
 
 	video := chosen[0]
-	var expPeriods []string
 	// Every Period of the channel is in scope, not only the video's: one the
 	// video lacks is reported below instead of silently left out of the file.
-	for _, pid := range in.periods {
-		if sel.PeriodID == "" || pid == sel.PeriodID {
-			expPeriods = append(expPeriods, pid)
-		}
-	}
+	expPeriods := in.scope(sel.PeriodID)
 	if len(expPeriods) == 0 {
 		add(Reason{Code: CodeRepMissingInPeriod, RepID: video.id, PeriodID: sel.PeriodID, Detail: "the video Representation has no segments in that Period"})
 		return
