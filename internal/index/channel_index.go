@@ -2,6 +2,7 @@
 package index
 
 import (
+	"cmp"
 	"slices"
 	"sync"
 	"time"
@@ -488,6 +489,21 @@ func (rs *RepresentationState) Committed() []SegmentState {
 		}
 	}
 	return out
+}
+
+// Held returns every segment still in the ring, whatever its status, ordered
+// by SegNo with each IV copied. A segment in the ring counts as held even once
+// it has expired: a watcher deciding what to fetch must not fetch one back
+// that the index has only just let go of.
+func (rs *RepresentationState) Held() []SegmentState {
+	rs.mu.Lock()
+	all := rs.buf.Snapshot()
+	rs.mu.Unlock()
+	slices.SortFunc(all, func(a, b SegmentState) int { return cmp.Compare(a.SegNo, b.SegNo) })
+	for i := range all {
+		all[i].IV = slices.Clone(all[i].IV)
+	}
+	return all
 }
 
 // markPublished transitions the given segment numbers from StatusCommitted to
