@@ -101,6 +101,14 @@ func TestEveryModeRendersPublishedSegments(t *testing.T) {
 			case tc.duration != "" && (dur == nil || dur[1] != tc.duration):
 				t.Errorf("mediaPresentationDuration = %v, want %q", dur, tc.duration)
 			}
+			if tc.mode == ModeStaticIngesting {
+				if got := regexp.MustCompile(`timeShiftBufferDepth="([^"]*)"`).FindStringSubmatch(xml); got == nil || got[1] != "PT86400S" {
+					t.Errorf("timeShiftBufferDepth = %v, want PT86400S", got)
+				}
+				if got := regexp.MustCompile(`availabilityStartTime="([^"]*)"`).FindStringSubmatch(xml); got == nil || !strings.HasPrefix(got[1], "2026-01-01T00:00:00") {
+					t.Errorf("availabilityStartTime = %v, want StaticIngestStart", got)
+				}
+			}
 			first := regexp.MustCompile(`<S [^>]*t="(\d+)"`).FindStringSubmatch(xml)
 			if first == nil || first[1] != tc.first {
 				t.Errorf("first timeline entry t = %v, want %q:\n%s", first, tc.first, xml)
