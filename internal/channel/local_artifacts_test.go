@@ -11,6 +11,7 @@ import (
 	"github.com/a840817a/sluice/internal/hlsdesc"
 	"github.com/a840817a/sluice/internal/hlskey"
 	"github.com/a840817a/sluice/internal/index"
+	"github.com/a840817a/sluice/internal/index/indextest"
 	"github.com/a840817a/sluice/internal/presentation"
 )
 
@@ -26,12 +27,12 @@ func TestLocalArtifactsWriteKeysPrivatelyBeforeMaster(t *testing.T) {
 				t.Fatal(err)
 			}
 			cache := hlskey.NewCache(nil, nil, keyStore)
-			ci := index.NewChannelIndex(index.PublishAVBarrier)
+			ci := index.NewChannelIndex(index.PublishImmediately)
 			segPath := filepath.Join(dir, "segment.ts")
 			if err := os.WriteFile(segPath, []byte("media"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			ci.Period("0").AS("0").Rep("v0", 0).RestorePublished(index.SegmentState{SegNo: 1, StartPTS: 0, EndPTS: 2, Timescale: 1, Path: segPath, KeyURI: uri, IV: make([]byte, 16)})
+			indextest.Publish(t, ci, indextest.Segs(index.RepRef{PeriodID: "0", ASID: "0", RepID: "v0", MediaType: index.MediaVideo}, index.SegmentState{SegNo: 1, StartPTS: 0, EndPTS: 2, Timescale: 1, Path: segPath, KeyURI: uri, IV: make([]byte, 16)})...)
 			if blocked {
 				if err := os.Mkdir(filepath.Join(dir, "local_0.m3u8"), 0o755); err != nil {
 					t.Fatal(err)
