@@ -480,3 +480,34 @@ func TestDetachDuringFinishKeepsTheOrphanMark(t *testing.T) {
 		}
 	}
 }
+
+// Deleting a channel detaches its Exports while an operator may delete one
+// of them: a detach that marked the Export before the delete must not write
+// its metadata back after it.
+func TestDeleteBetweenDetachMarkAndWriteStaysDeleted(t *testing.T) {
+	dir := t.TempDir()
+	r := NewRunner(dir, nil)
+	t.Cleanup(r.Close)
+	j := Job{ID: "00000000-0000-4000-8000-000000000001", ChannelID: "c", State: StateCompleted, Selection: sel("v"), CreatedAt: time.Now()}
+	if err := r.persist(j); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(r.filePath(j), []byte("mp4"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Recover(); err != nil {
+		t.Fatal(err)
+	}
+	r.mu.Lock()
+	changed := r.detachLocked("c")
+	r.mu.Unlock()
+	if err := r.Delete(j.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.persistAll(changed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(r.metaPath(j)); !os.IsNotExist(err) {
+		t.Fatalf("the deleted Export's metadata is back: %v", err)
+	}
+}

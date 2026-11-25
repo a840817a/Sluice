@@ -310,13 +310,18 @@ func (r *Runner) persistEntry(e *entry) error { return r.commit(e, nil) }
 // live Job too (only if the write succeeded). The change is merged into the
 // current Job rather than replacing it, so an orphan mark made meanwhile
 // survives, and the snapshot is taken under persistMu, so a concurrent
-// writer's later write carries this change as well.
+// writer's later write carries this change as well. An Export deleted
+// before commit got persistMu is not written back.
 func (r *Runner) commit(e *entry, change func(*Job)) error {
 	r.persistMu.Lock()
 	defer r.persistMu.Unlock()
 	r.mu.Lock()
 	j := e.job
+	deleted := r.jobs[j.ID] != e
 	r.mu.Unlock()
+	if deleted {
+		return nil
+	}
 	if change != nil {
 		change(&j)
 	}
@@ -570,8 +575,11 @@ func (r *Runner) List(channelID string) []Job {
 	return out
 }
 
-// Delete removes an ended Export and its file.
+// Delete removes an ended Export and its file. It holds persistMu
+// throughout, so no metadata write of the Export lands after its removal.
 func (r *Runner) Delete(id string) error {
+	r.persistMu.Lock()
+	defer r.persistMu.Unlock()
 	r.mu.Lock()
 	e := r.jobs[id]
 	if e == nil {
