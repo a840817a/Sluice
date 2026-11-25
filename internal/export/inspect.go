@@ -14,7 +14,6 @@ import (
 
 	"github.com/a840817a/sluice/internal/cenc"
 	"github.com/a840817a/sluice/internal/index"
-	"github.com/a840817a/sluice/internal/mp4box"
 	"github.com/a840817a/sluice/internal/mp4mux"
 	"github.com/a840817a/sluice/internal/store"
 )
@@ -107,8 +106,16 @@ type repData struct {
 
 // initInfo is what an init segment says about its track.
 type initInfo struct {
-	raw    []byte
-	tracks int
+	raw []byte
+	// readErr is why raw could not be read.
+	readErr error
+	// verdict is what cenc says about decrypting the init with the channel's
+	// keys; the zero verdict is a clear init.
+	verdict cenc.InitVerdict
+	// clear is the init the muxer reads: raw, or raw rewritten without its
+	// protection. clearErr is why the rewrite failed.
+	clear    []byte
+	clearErr error
 	// spec, kind and codec describe the primary track: the first video trak,
 	// else the first audio trak, else the first trak.
 	spec   mp4mux.TrackSpec
@@ -119,10 +126,13 @@ type initInfo struct {
 	// the embedded audio of a muxed Representation. Nil when there is none.
 	audio *embeddedAudio
 	// handlers lists the handler type of every trak, in trak order.
-	handlers  []string
-	encrypted bool
-	prot      []cenc.TrackProtection
-	protErr   error
+	handlers []string
+}
+
+// encrypted is whether the init carries protection, whether or not it can be
+// decrypted.
+func (x *initInfo) encrypted() bool {
+	return x.verdict.Err != nil || x.verdict.Protection != nil
 }
 
 // embeddedAudio is what an init says about the audio of a muxed track set.
@@ -415,25 +425,18 @@ func (in *inspection) readInit(path string) *initInfo {
 	in.inits[path] = x
 	raw, err := in.v.read(path)
 	if err != nil {
-		x.protErr = err
+		x.readErr = err
 		return x
 	}
 	x.raw = raw
-	x.tracks = countTraks(raw)
-	x.prot, x.protErr = cenc.ReadInitProtection(raw)
-	x.encrypted = len(x.prot) > 0 || bytes.Contains(raw, []byte("encv")) ||
-		bytes.Contains(raw, []byte("enca")) || bytes.Contains(raw, []byte("sinf"))
+	x.verdict = cenc.JudgeInit(raw, in.v.Keys)
 	// The muxer reads the clear form of the init: what the decrypted
 	// samples will be described by.
-	parse := raw
-	if x.protErr == nil && len(x.prot) > 0 {
-		if clear, err := cenc.ClearInit(raw); err != nil {
-			x.protErr = err
-		} else {
-			parse = clear
-		}
+	x.clear = raw
+	if x.verdict.Protection != nil {
+		x.clear, x.clearErr = cenc.ClearInit(raw)
 	}
-	if ins, err := mp4mux.ParseInits(parse); err == nil && len(ins) > 0 {
+	if ins, err := mp4mux.ParseInits(x.clear); err == nil && len(ins) > 0 {
 		x.parsed = true
 		primary := ins[0]
 		for _, c := range ins {
@@ -468,10 +471,8 @@ func (in *inspection) readInit(path string) *initInfo {
 // originalFormat is the sample entry type of a track as it will be exported:
 // the protected entry's original format when the track is encrypted.
 func (x *initInfo) originalFormat(trackID uint32, clear string) string {
-	for _, tp := range x.prot {
-		if tp.TrackID == trackID && tp.OriginalFormat != "" {
-			return tp.OriginalFormat
-		}
+	if tp := x.verdict.Protection; tp != nil && tp.TrackID == trackID && tp.OriginalFormat != "" {
+		return tp.OriginalFormat
 	}
 	return clear
 }
@@ -482,25 +483,6 @@ func sampleEntryType(stsd []byte) string {
 		return ""
 	}
 	return string(stsd[20:24])
-}
-
-// countTraks counts the trak boxes of an init segment's moov. A malformed
-// tail ends the count, not the init.
-func countTraks(b []byte) int {
-	top, _ := mp4box.Parse(b, 0, len(b))
-	n := 0
-	for _, t := range top {
-		if t.Type != "moov" {
-			continue
-		}
-		kids, _ := mp4box.Children(b, t, 0)
-		for _, k := range kids {
-			if k.Type == "trak" {
-				n++
-			}
-		}
-	}
-	return n
 }
 
 // problem is the first reason a Representation cannot be exported because of
@@ -519,14 +501,14 @@ func (in *inspection) problem(rd *repData, info *initInfo, rp *repPeriod) *Reaso
 		return r(CodeRepMissingInPeriod, "its init segment is not stored")
 	}
 	if info.raw == nil {
-		return r(CodeRepMissingInPeriod, fmt.Sprintf("its init segment cannot be read: %v", info.protErr))
+		return r(CodeRepMissingInPeriod, fmt.Sprintf("its init segment cannot be read: %v", info.readErr))
 	}
-	if info.encrypted {
+	if info.encrypted() {
 		if pr := in.encryptionProblem(info, r); pr != nil {
 			return pr
 		}
 	}
-	if info.tracks == 0 || !info.parsed {
+	if !info.parsed {
 		return r(CodeUnsupportedCodec, "its init segment cannot be read as an fMP4 init")
 	}
 	return nil
@@ -536,15 +518,12 @@ func (in *inspection) problem(rd *repData, info *initInfo, rp *repPeriod) *Reaso
 // the channel decrypts it on the way out: DASH in key mode decrypt, a scheme
 // Export decrypts, and every KID the Representation can need has a key.
 func (in *inspection) encryptionProblem(info *initInfo, r func(code, detail string) *Reason) *Reason {
-	if info.protErr != nil || len(info.prot) == 0 {
-		return r(CodeUnsupportedScheme, "its init segment carries protection this gateway does not understand")
-	}
-	v := cenc.JudgeInit(info.raw, in.v.Keys)
+	v := info.verdict
 	if v.Err != nil {
 		return r(CodeUnsupportedScheme, "its init segment: "+v.Err.Error())
 	}
-	if v.Protection == nil {
-		return r(CodeUnsupportedScheme, "its init segment carries protection this gateway does not understand")
+	if info.clearErr != nil {
+		return r(CodeUnsupportedScheme, "its init segment: "+info.clearErr.Error())
 	}
 	if in.v.IsHLS {
 		return r(CodeHLSCENC, "CENC-protected HLS is not exported")
@@ -606,7 +585,7 @@ func (in *inspection) options(p *Preflight) {
 			if info.kind == "" || info.kind == "unknown" {
 				o.Kind = kindFromMedia(rd.mediaType)
 			}
-			o.Codec, o.Encrypted = info.codec, info.encrypted
+			o.Codec, o.Encrypted = info.codec, info.encrypted()
 			o.Width, o.Height, o.Language = info.spec.Width, info.spec.Height, info.spec.Language
 			if info.kind == "video" && info.audio != nil {
 				o.Muxed, o.AudioCodec = true, info.audio.codec
@@ -834,10 +813,9 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 	var holes []Hole
 	stretch := 0
 	tracks := make([]planTrack, len(chosen))
-	segsOf := make([][]FMP4Seg, len(chosen))
+	segsOf := make([][]fmp4Seg, len(chosen))
 	tsSegs := make([][]TSSeg, len(chosen))
-	var firstInit = make([][]byte, len(chosen))
-	decrypts := make([]bool, len(chosen)) // some init of the Representation is encrypted
+	firstInit := make([]*initInfo, len(chosen))
 	segInitReported := map[string]bool{}
 	for pi, pid := range expPeriods {
 		counts := make([]int, len(chosen))
@@ -871,10 +849,7 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 			}
 			info := in.readInit(rp.initPath)
 			if firstInit[i] == nil {
-				firstInit[i] = info.raw
-			}
-			if info.encrypted {
-				decrypts[i] = true
+				firstInit[i] = info
 			}
 			for _, s := range rp.segs {
 				seam := 0
@@ -883,16 +858,15 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 						seam++
 					}
 				}
-				init := info.raw
+				init := info
 				if s.initPath != "" && s.initPath != rp.initPath {
 					if x := in.readInit(s.initPath); x.raw != nil {
-						init = x.raw
+						init = x
 						if detail := missingTrack(x, take[i]); detail != "" && !segInitReported[CodeCodecParamsDiffer+rd.id] {
 							segInitReported[CodeCodecParamsDiffer+rd.id] = true
 							add(Reason{Code: CodeCodecParamsDiffer, RepID: rd.id, PeriodID: pid, Detail: detail})
 						}
-						if x.encrypted {
-							decrypts[i] = true
+						if x.encrypted() {
 							if pr := in.encryptionProblem(x, func(code, detail string) *Reason {
 								return &Reason{Code: code, Detail: detail, RepID: rd.id, PeriodID: pid}
 							}); pr != nil && !segInitReported[pr.Code+rd.id] {
@@ -902,7 +876,7 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 						}
 					}
 				}
-				segsOf[i] = append(segsOf[i], FMP4Seg{Stretch: stretch + seam, Init: init, Path: s.path})
+				segsOf[i] = append(segsOf[i], fmp4Seg{stretch: stretch + seam, init: init, path: s.path})
 				p.EstimatedBytes += s.size
 			}
 		}
@@ -945,11 +919,9 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 	}
 	clock := &tsClock{} // one reference for the timestamps of every TS Representation
 	for i, rd := range chosen {
-		var src TrackSource = &fmp4Source{init: firstInit[i], segs: segsOf[i], roles: take[i]}
+		var src TrackSource = &fmp4Source{first: firstInit[i], segs: segsOf[i], roles: take[i], keys: in.v.Keys}
 		if rd.format == "ts" {
 			src = &tsSource{segs: tsSegs[i], roles: take[i], key: in.v.HLSKey, clock: clock}
-		} else if decrypts[i] {
-			src = &decryptSource{init: firstInit[i], segs: segsOf[i], roles: take[i], keys: in.v.Keys}
 		}
 		tracks[i] = planTrack{repID: rd.id, src: src}
 	}
@@ -1000,26 +972,24 @@ func (in *inspection) included(chosen []*repData, roles [][]string) []IncludedTr
 
 // probeParams plans the first segment of every distinct init of a Representation and
 // reports a sample entry change one stsd cannot describe.
-func (in *inspection) probeParams(segs []FMP4Seg, first []byte, roles []string) error {
-	var pick []FMP4Seg
+func (in *inspection) probeParams(segs []fmp4Seg, first *initInfo, roles []string) error {
+	var pick []fmp4Seg
 	var cur []byte
 	for _, s := range segs {
-		if cur == nil || !bytes.Equal(s.Init, cur) {
-			cur = s.Init
-			s.Init = clearOrSame(s.Init)
+		if cur == nil || !bytes.Equal(s.init.raw, cur) {
+			cur = s.init.raw
 			pick = append(pick, s)
 		}
 	}
-	first = clearOrSame(first)
 	if len(pick) < 2 {
 		return nil
 	}
 	var ms []mp4mux.FMP4Segment
 	for i, s := range pick {
-		path := s.Path
-		ms = append(ms, mp4mux.FMP4Segment{Stretch: i, Init: s.Init, Load: func(context.Context, bool) ([]byte, error) { return in.v.read(path) }})
+		path := s.path
+		ms = append(ms, mp4mux.FMP4Segment{Stretch: i, Init: s.init.clear, Load: func(context.Context, bool) ([]byte, error) { return in.v.read(path) }})
 	}
-	trs, err := mp4mux.NewFMP4Tracks(first, ms, roles)
+	trs, err := mp4mux.NewFMP4Tracks(first.clear, ms, roles)
 	if err != nil {
 		return nil
 	}
@@ -1059,13 +1029,4 @@ func FormatReasons(rs []Reason) string {
 	}
 	sort.Strings(parts)
 	return strings.Join(parts, ", ")
-}
-
-// clearOrSame returns the clear form of an init segment, or init itself when
-// it is clear or cannot be rewritten.
-func clearOrSame(init []byte) []byte {
-	if c, err := cenc.ClearInit(init); err == nil {
-		return c
-	}
-	return init
 }
