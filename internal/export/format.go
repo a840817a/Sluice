@@ -61,27 +61,6 @@ func (in *inspection) formatOf(rd *repData) repFormat {
 	return &fmp4Rep{in: in, rd: rd}
 }
 
-// ambiguousReason is why rd cannot be exported because its ID names more than
-// one AdaptationSet, or nil.
-func ambiguousReason(rd *repData) *Reason {
-	if len(rd.ambiguous) == 0 {
-		return nil
-	}
-	return &Reason{Code: CodeRepAmbiguous, RepID: rd.id, PeriodID: rd.ambiguous[0],
-		Detail: "the same Representation ID appears in more than one AdaptationSet"}
-}
-
-// seam is how many of rp's discontinuities come at or before segment no.
-func (rp *repPeriod) seam(no uint64) int {
-	n := 0
-	for _, d := range rp.disc {
-		if d <= no {
-			n++
-		}
-	}
-	return n
-}
-
 // fmp4Rep is a Representation stored as fMP4: an init per Period, and
 // possibly a new one from a segment on.
 type fmp4Rep struct {

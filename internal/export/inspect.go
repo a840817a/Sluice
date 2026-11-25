@@ -94,6 +94,17 @@ type repPeriod struct {
 	bytes          int64
 }
 
+// seam is how many of rp's discontinuities come at or before segment no.
+func (rp *repPeriod) seam(no uint64) int {
+	n := 0
+	for _, d := range rp.disc {
+		if d <= no {
+			n++
+		}
+	}
+	return n
+}
+
 type repData struct {
 	id        string
 	mediaType string
@@ -532,6 +543,16 @@ func optionRoles(kind string) []string {
 	return nil
 }
 
+// ambiguousReason is why rd cannot be exported because its ID names more than
+// one AdaptationSet, or nil.
+func ambiguousReason(rd *repData) *Reason {
+	if len(rd.ambiguous) == 0 {
+		return nil
+	}
+	return &Reason{Code: CodeRepAmbiguous, RepID: rd.id, PeriodID: rd.ambiguous[0],
+		Detail: "the same Representation ID appears in more than one AdaptationSet"}
+}
+
 func kindFromMedia(m string) string {
 	switch m {
 	case index.MediaVideo:
@@ -672,7 +693,6 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 	perRep := make([][]*repPeriod, len(chosen))
 	for i, rd := range chosen {
 		reported := map[string]bool{}
-		var prevTS *tsProbe // the probe of rd's previous Period in scope
 		for _, pid := range expPeriods {
 			var rp *repPeriod
 			for _, c := range rd.periods {
@@ -685,26 +705,9 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 				continue
 			}
 			perRep[i] = append(perRep[i], rp)
-			pr := rd.f.problem(rp, take[i])
-			if pr != nil && !reported[pr.Code] {
+			if pr := rd.f.problem(rp, take[i]); pr != nil && !reported[pr.Code] {
 				reported[pr.Code] = true
 				add(*pr)
-			}
-			if rd.f.name() == "ts" {
-				probe := in.probeTS(rd, rp)
-				if pr == nil && prevTS != nil && !reported[CodeCodecParamsDiffer] {
-					// A codec that changes between Periods cannot share a track.
-					for _, role := range take[i] {
-						was, now := prevTS.track[role], probe.track[role]
-						if was != nil && now != nil && !bytes.Equal(was.Spec.Stsd, now.Spec.Stsd) {
-							reported[CodeCodecParamsDiffer] = true
-							add(Reason{Code: CodeCodecParamsDiffer, RepID: rd.id, PeriodID: pid,
-								Detail: fmt.Sprintf("the %s codec parameters differ from the previous Period's", map[string]string{"vide": "video", "soun": "audio"}[role])})
-							break
-						}
-					}
-				}
-				prevTS = probe
 			}
 		}
 	}
@@ -715,10 +718,7 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 	// Holes, size and the discontinuity seams of each Period.
 	var holes []Hole
 	stretch := 0
-	tracks := make([]planTrack, len(chosen))
-	segsOf := make([][]fmp4Seg, len(chosen))
-	tsSegs := make([][]TSSeg, len(chosen))
-	firstInit := make([]*initInfo, len(chosen))
+	segs := make([][]stretchSeg, len(chosen))
 	for pi, pid := range expPeriods {
 		counts := make([]int, len(chosen))
 		for i := range chosen {
@@ -736,35 +736,8 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 			if rp.holeCount > 0 {
 				holes = append(holes, Hole{RepID: rd.id, PeriodID: pid, Count: rp.holeCount, Ranges: rp.holes})
 			}
-			if rd.f.name() == "ts" {
-				for _, s := range rp.segs {
-					seam := 0
-					for _, d := range rp.disc {
-						if d <= s.no {
-							seam++
-						}
-					}
-					tsSegs[i] = append(tsSegs[i], TSSeg{Stretch: stretch + seam, Path: s.path, KeyURI: s.keyURI, IV: s.iv, Hint: s.hint})
-					p.EstimatedBytes += s.size
-				}
-				continue
-			}
-			info := in.readInit(rp.initPath)
-			if firstInit[i] == nil {
-				firstInit[i] = info
-			}
 			for _, s := range rp.segs {
-				seam := 0
-				for _, d := range rp.disc {
-					if d <= s.no {
-						seam++
-					}
-				}
-				init := info
-				if s.initPath != "" {
-					init = in.readInit(s.initPath)
-				}
-				segsOf[i] = append(segsOf[i], fmp4Seg{stretch: stretch + seam, init: init, path: s.path})
+				segs[i] = append(segs[i], stretchSeg{segment: s, stretch: stretch + rp.seam(s.no), rp: rp})
 				p.EstimatedBytes += s.size
 			}
 		}
@@ -782,15 +755,15 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 		add(Reason{Code: CodeHoles, Detail: fmt.Sprintf("%d segments are missing between the first and last stored", n)})
 	}
 
-	// Codec parameters that change between Periods are found by planning the
-	// first segment of each distinct init, which is cheap.
+	// Building a source finds the codec parameters that change between
+	// Periods, which one track cannot carry.
+	tracks := make([]planTrack, len(chosen))
 	for i, rd := range chosen {
-		if rd.f.name() == "ts" {
-			continue
+		src, pr := rd.f.source(segs[i], take[i])
+		if pr != nil {
+			add(*pr)
 		}
-		if err := in.probeParams(segsOf[i], firstInit[i], take[i]); err != nil {
-			add(Reason{Code: CodeCodecParamsDiffer, RepID: rd.id, Detail: err.Error()})
-		}
+		tracks[i] = planTrack{repID: rd.id, src: src}
 	}
 
 	if in.v.Free != nil {
@@ -804,14 +777,6 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 
 	if len(p.Reasons) > 0 {
 		return
-	}
-	clock := &tsClock{} // one reference for the timestamps of every TS Representation
-	for i, rd := range chosen {
-		var src TrackSource = &fmp4Source{first: firstInit[i], segs: segsOf[i], roles: take[i], keys: in.v.Keys}
-		if rd.f.name() == "ts" {
-			src = &tsSource{segs: tsSegs[i], roles: take[i], key: in.v.HLSKey, clock: clock}
-		}
-		tracks[i] = planTrack{repID: rd.id, src: src}
 	}
 	p.plan = &buildPlan{tracks: tracks, readFile: in.v.read}
 }
