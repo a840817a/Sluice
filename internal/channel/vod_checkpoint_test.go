@@ -9,13 +9,14 @@ import (
 	gocfg "github.com/a840817a/sluice/internal/config"
 	"github.com/a840817a/sluice/internal/hlsingest"
 	"github.com/a840817a/sluice/internal/index"
+	"github.com/a840817a/sluice/internal/index/indextest"
 	"github.com/a840817a/sluice/internal/store"
 )
 
 func TestCheckpointVODMediaRepairsHLSSidecarsPerRepresentation(t *testing.T) {
 	dir := t.TempDir()
 	m := newTestManager(t, gocfg.Config{Store: gocfg.StoreConfig{DataDir: dir}})
-	ci := index.NewChannelIndex(index.PublishAVBarrier)
+	ci := index.NewChannelIndex(index.PublishImmediately)
 	rt := &Runtime{ID: "channel", Index: ci, Source: hlsSource{w: &hlsingest.Watcher{}}}
 
 	videoPath := store.RepLocation{DataDir: dir, ChannelID: rt.ID, PeriodID: "p0", MediaType: index.MediaVideo, ASID: "0", RepID: "v0"}.SegmentPath(7, store.ExtTS)
@@ -29,13 +30,15 @@ func TestCheckpointVODMediaRepairsHLSSidecarsPerRepresentation(t *testing.T) {
 		}
 	}
 
-	ci.Period("p0").AS("0").Rep("v0", 8).RestorePublished(index.SegmentState{
-		SegNo: 7, Path: videoPath, StartPTS: 100, EndPTS: 200, Timescale: 90_000,
-	})
-	ci.Period("p0").AS("1").Rep("a0", 8).RestorePublished(index.SegmentState{
-		SegNo: 9, Path: audioPath, StartPTS: 300, EndPTS: 400, Timescale: 48_000,
-		KeyURI: "https://keys.example.test/a", IV: []byte{1, 2, 3},
-	})
+	indextest.Publish(t, ci,
+		indextest.Seg{Ref: index.RepRef{PeriodID: "p0", ASID: "0", RepID: "v0", MediaType: index.MediaVideo}, State: index.SegmentState{
+			SegNo: 7, Path: videoPath, StartPTS: 100, EndPTS: 200, Timescale: 90_000,
+		}},
+		indextest.Seg{Ref: index.RepRef{PeriodID: "p0", ASID: "1", RepID: "a0", MediaType: index.MediaAudio}, State: index.SegmentState{
+			SegNo: 9, Path: audioPath, StartPTS: 300, EndPTS: 400, Timescale: 48_000,
+			KeyURI: "https://keys.example.test/a", IV: []byte{1, 2, 3},
+		}},
+	)
 
 	if w := m.vod.checkpointMedia(rt); len(w) != 0 {
 		t.Fatalf("checkpointMedia warnings: %q", w)
@@ -94,7 +97,7 @@ func TestCheckpointVODMediaReportsUnknownSidecarTimedSegment(t *testing.T) {
 func TestCheckpointVODMediaRetriesAfterBlockedSidecarPath(t *testing.T) {
 	dir := t.TempDir()
 	m := newTestManager(t, gocfg.Config{Store: gocfg.StoreConfig{DataDir: dir}})
-	ci := index.NewChannelIndex(index.PublishAVBarrier)
+	ci := index.NewChannelIndex(index.PublishImmediately)
 	rt := &Runtime{ID: "channel", Index: ci, Source: hlsSource{w: &hlsingest.Watcher{}}}
 	path := store.RepLocation{DataDir: dir, ChannelID: rt.ID, PeriodID: "p0", MediaType: index.MediaVideo, ASID: "0", RepID: "v0"}.SegmentPath(7, store.ExtTS)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -103,9 +106,9 @@ func TestCheckpointVODMediaRetriesAfterBlockedSidecarPath(t *testing.T) {
 	if err := os.WriteFile(path, []byte("segment"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	ci.Period("p0").AS("0").Rep("v0", 8).RestorePublished(index.SegmentState{
+	indextest.Publish(t, ci, indextest.Segs(index.RepRef{PeriodID: "p0", ASID: "0", RepID: "v0", MediaType: index.MediaVideo}, index.SegmentState{
 		SegNo: 7, Path: path, StartPTS: 100, EndPTS: 200, Timescale: 90_000,
-	})
+	})...)
 
 	sidecar := filepath.Join(filepath.Dir(path), store.SidecarFileName)
 	if err := os.Mkdir(sidecar, 0o755); err != nil {

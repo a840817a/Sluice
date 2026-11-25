@@ -9,6 +9,7 @@ import (
 
 	"github.com/a840817a/sluice/internal/config"
 	"github.com/a840817a/sluice/internal/index"
+	"github.com/a840817a/sluice/internal/index/indextest"
 )
 
 func TestExpireOldSegments_UsesLiveEdgeWindow(t *testing.T) {
@@ -16,12 +17,14 @@ func TestExpireOldSegments_UsesLiveEdgeWindow(t *testing.T) {
 	ps := ci.Period("p0")
 	as := ps.AS("v0")
 	as.SetMediaType("video")
-	rep := as.Rep("r0", 16)
 
 	// EndSec: 10, 20, 30 (timescale=10)
-	rep.RestorePublished(index.SegmentState{SegNo: 1, StartPTS: 0, EndPTS: 100, Timescale: 10})
-	rep.RestorePublished(index.SegmentState{SegNo: 2, StartPTS: 100, EndPTS: 200, Timescale: 10})
-	rep.RestorePublished(index.SegmentState{SegNo: 3, StartPTS: 200, EndPTS: 300, Timescale: 10})
+	indextest.Publish(t, ci, indextest.Segs(index.RepRef{PeriodID: "p0", ASID: "v0", RepID: "r0"},
+		index.SegmentState{SegNo: 1, StartPTS: 0, EndPTS: 100, Timescale: 10},
+		index.SegmentState{SegNo: 2, StartPTS: 100, EndPTS: 200, Timescale: 10},
+		index.SegmentState{SegNo: 3, StartPTS: 200, EndPTS: 300, Timescale: 10},
+	)...)
+	rep := ci.FindRep("p0", "v0", "r0")
 
 	p := NewIntake(config.Config{
 		Window: config.WindowConfig{
@@ -51,7 +54,6 @@ func TestExpireOldSegments_NoPublished_NoChange(t *testing.T) {
 	ps := ci.Period("p0")
 	as := ps.AS("v0")
 	as.SetMediaType("video")
-	rep := as.Rep("r0", 8)
 	// An audio AdaptationSet that has not received a segment yet holds the A/V
 	// barrier, so the video segment stays committed and unpublished.
 	ps.AS("a0").SetMediaType(index.MediaAudio)
@@ -67,7 +69,7 @@ func TestExpireOldSegments_NoPublished_NoChange(t *testing.T) {
 
 	p.expireOldSegments(ps)
 
-	published, committed, expired := rep.StatusCounts()
+	published, committed, expired := ci.FindRep("p0", "v0", "r0").StatusCounts()
 	if published != 0 || committed != 1 || expired != 0 {
 		t.Fatalf("counts changed unexpectedly: published=%d committed=%d expired=%d", published, committed, expired)
 	}
@@ -82,7 +84,6 @@ func expiryFixture(t *testing.T) (*index.ChannelIndex, *index.PeriodState, []str
 	ps := ci.Period("p0")
 	as := ps.AS("v0")
 	as.SetMediaType("video")
-	rep := as.Rep("r0", 16)
 
 	var paths []string
 	for i := 1; i <= 3; i++ {
@@ -91,10 +92,10 @@ func expiryFixture(t *testing.T) (*index.ChannelIndex, *index.PeriodState, []str
 			t.Fatalf("write fixture segment: %v", err)
 		}
 		paths = append(paths, path)
-		rep.RestorePublished(index.SegmentState{
+		indextest.Publish(t, ci, indextest.Segs(index.RepRef{PeriodID: "p0", ASID: "v0", RepID: "r0"}, index.SegmentState{
 			SegNo: uint64(i), StartPTS: int64(i-1) * 100, EndPTS: int64(i) * 100,
 			Timescale: 10, Path: path,
-		})
+		})...)
 	}
 	return ci, ps, paths
 }
@@ -147,7 +148,7 @@ func TestExpireOldSegments_DisabledNeverDeletes(t *testing.T) {
 				}
 			}
 			// It must still have left the window in the index.
-			_, _, expired := ps.AS("v0").Rep("r0", 16).StatusCounts()
+			_, _, expired := ci.FindRep("p0", "v0", "r0").StatusCounts()
 			if expired != 1 {
 				t.Errorf("expired=%d, want 1: the index should age out even when files are kept", expired)
 			}
@@ -175,7 +176,7 @@ func TestExpireOldSegments_KeepAllSegmentsOutranksCleanup(t *testing.T) {
 			t.Errorf("segment %d was deleted even though the channel keeps all segments", i+1)
 		}
 	}
-	published, _, expired := ps.AS("v0").Rep("r0", 16).StatusCounts()
+	published, _, expired := ci.FindRep("p0", "v0", "r0").StatusCounts()
 	if published != 3 || expired != 0 {
 		t.Errorf("published=%d expired=%d, want 3 and 0: nothing should age out", published, expired)
 	}
@@ -196,7 +197,7 @@ func TestExpireOldSegments_MissingFileIsNotFatal(t *testing.T) {
 
 	p.expireOldSegments(ps) // must not panic or block
 
-	_, _, expired := ps.AS("v0").Rep("r0", 16).StatusCounts()
+	_, _, expired := ci.FindRep("p0", "v0", "r0").StatusCounts()
 	if expired != 1 {
 		t.Errorf("expired=%d, want 1: the segment still has to leave the window", expired)
 	}

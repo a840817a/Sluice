@@ -17,11 +17,11 @@ func timelineString(tl []TimelinePeriod) string {
 
 func TestTimeline(t *testing.T) {
 	published := func(ci *ChannelIndex, period string, nos ...uint64) *RepresentationState {
-		rep := ci.Period(period).AS("0").Rep("v", 0)
+		ref := RepRef{PeriodID: period, ASID: "0", RepID: "v"}
 		for _, n := range nos {
-			rep.RestorePublished(SegmentState{SegNo: n, EndPTS: int64(n), Timescale: 1})
+			publishAll(t, ci, ref, SegmentState{SegNo: n, EndPTS: int64(n), Timescale: 1})
 		}
-		return rep
+		return ci.FindRep(period, "0", "v")
 	}
 	for _, tc := range []struct {
 		name     string
@@ -68,11 +68,10 @@ func TestTimeline(t *testing.T) {
 		{
 			name: "an emptied window keeps its lifetime range and discontinuities",
 			build: func(ci *ChannelIndex) {
-				rep := ci.Period("0").AS("0").Rep("v", 0)
 				for _, n := range []uint64{100, 101, 102} {
-					rep.RestorePublished(SegmentState{SegNo: n, Discontinuity: n == 101, EndPTS: int64(n), Timescale: 1})
+					publishAll(t, ci, RepRef{PeriodID: "0", ASID: "0", RepID: "v"}, SegmentState{SegNo: n, Discontinuity: n == 101, EndPTS: int64(n), Timescale: 1})
 				}
-				rep.ExpireOlderThan(200)
+				ci.FindRep("0", "0", "v").ExpireOlderThan(200)
 				published(ci, "1", 0)
 			},
 			want: "0[100..102 [] [101] ] 1[0..0 [0] [] ]",
@@ -80,7 +79,7 @@ func TestTimeline(t *testing.T) {
 		{
 			name: "a period with nothing ever published is left out",
 			build: func(ci *ChannelIndex) {
-				ci.Period("0").AS("0").Rep("v", 2).commit(SegmentState{SegNo: 1, InitPath: "pending"})
+				ci.Period("0").AS("0").rep("v", 2).commit(SegmentState{SegNo: 1, InitPath: "pending"})
 				published(ci, "1", 5)
 			},
 			want: "1[5..5 [5] [] ]",
@@ -88,7 +87,7 @@ func TestTimeline(t *testing.T) {
 		{
 			name: "other representations are not read",
 			build: func(ci *ChannelIndex) {
-				ci.Period("0").AS("0").Rep("a", 0).RestorePublished(SegmentState{SegNo: 1})
+				publishAll(t, ci, RepRef{PeriodID: "0", ASID: "0", RepID: "a"}, SegmentState{SegNo: 1})
 				published(ci, "1", 2)
 			},
 			want: "1[2..2 [2] [] ]",
@@ -96,8 +95,8 @@ func TestTimeline(t *testing.T) {
 		{
 			name: "one ID in two AdaptationSets is one track",
 			build: func(ci *ChannelIndex) {
-				ci.Period("0").AS("0").Rep("v", 0).RestorePublished(SegmentState{SegNo: 5, InitPath: "init-a"})
-				ci.Period("0").AS("1").Rep("v", 0).RestorePublished(SegmentState{SegNo: 3})
+				publishAll(t, ci, RepRef{PeriodID: "0", ASID: "0", RepID: "v"}, SegmentState{SegNo: 5, InitPath: "init-a"})
+				publishAll(t, ci, RepRef{PeriodID: "0", ASID: "1", RepID: "v"}, SegmentState{SegNo: 3})
 			},
 			want: "0[3..5 [3 5] [] init-a]",
 		},

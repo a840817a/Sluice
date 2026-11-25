@@ -2,6 +2,7 @@
 package index
 
 import (
+	"cmp"
 	"slices"
 	"sync"
 	"time"
@@ -111,7 +112,7 @@ func (ci *ChannelIndex) Commit(ref RepRef, capacity int, seg SegmentState) Commi
 	if ref.MediaType != "" {
 		as.SetMediaType(ref.MediaType)
 	}
-	rep := as.Rep(ref.RepID, capacity)
+	rep := as.rep(ref.RepID, capacity)
 	res := CommitResult{New: rep.commit(seg)}
 	res.Published = ci.publish(ps, map[*RepresentationState]map[uint64]struct{}{rep: {seg.SegNo: {}}})
 	return res
@@ -356,7 +357,9 @@ func (as *AdaptationState) SetMediaType(mediaType string) {
 	as.mediaType = mediaType
 }
 
-func (as *AdaptationState) Rep(id string, capacity int) *RepresentationState {
+// rep returns the representation with this ID, creating it with a ring of
+// the given capacity on first use. Only Commit creates one outside tests.
+func (as *AdaptationState) rep(id string, capacity int) *RepresentationState {
 	as.mu.RLock()
 	r, ok := as.reps[id]
 	as.mu.RUnlock()
@@ -441,17 +444,6 @@ func (rs *RepresentationState) Discontinuities() []uint64 {
 	return out
 }
 
-// RestorePublished adds a segment directly as StatusPublished, bypassing the
-// A/V barrier. Used during startup index rebuild from disk — segments that
-// were previously committed and published do not need re-validation.
-func (rs *RepresentationState) RestorePublished(seg SegmentState) {
-	rs.mu.Lock()
-	defer rs.mu.Unlock()
-	seg.Status = StatusPublished
-	rs.recordPublished(seg)
-	rs.buf.Push(seg)
-}
-
 // commit records a newly written segment in the ring buffer, and reports
 // whether its number was new. Publication is ChannelIndex.Commit's business.
 func (rs *RepresentationState) commit(seg SegmentState) bool {
@@ -488,6 +480,21 @@ func (rs *RepresentationState) Committed() []SegmentState {
 		}
 	}
 	return out
+}
+
+// Held returns every segment still in the ring, whatever its status, ordered
+// by SegNo with each IV copied. A segment in the ring counts as held even once
+// it has expired: a watcher deciding what to fetch must not fetch one back
+// that the index has only just let go of.
+func (rs *RepresentationState) Held() []SegmentState {
+	rs.mu.Lock()
+	all := rs.buf.Snapshot()
+	rs.mu.Unlock()
+	slices.SortFunc(all, func(a, b SegmentState) int { return cmp.Compare(a.SegNo, b.SegNo) })
+	for i := range all {
+		all[i].IV = slices.Clone(all[i].IV)
+	}
+	return all
 }
 
 // markPublished transitions the given segment numbers from StatusCommitted to
@@ -564,21 +571,4 @@ func (rs *RepresentationState) MaxSegNo() uint64 {
 		}
 	}
 	return max
-}
-
-// TrackedSegNos returns the segment numbers currently tracked in this
-// representation together with the highest seen segment number.
-func (rs *RepresentationState) TrackedSegNos() (map[uint64]struct{}, uint64) {
-	rs.mu.Lock()
-	defer rs.mu.Unlock()
-
-	segNos := make(map[uint64]struct{})
-	var max uint64
-	for _, s := range rs.buf.Snapshot() {
-		segNos[s.SegNo] = struct{}{}
-		if s.SegNo > max {
-			max = s.SegNo
-		}
-	}
-	return segNos, max
 }

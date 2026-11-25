@@ -11,7 +11,7 @@ func commitPublished(t *testing.T, ci *ChannelIndex, periodID, asID, repID strin
 	t.Helper()
 	as := ci.Period(periodID).AS(asID)
 	as.SetMediaType(MediaVideo)
-	rep := as.Rep(repID, 0)
+	rep := as.rep(repID, 0)
 	published := make(map[uint64]struct{}, len(segNos))
 	for _, n := range segNos {
 		rep.commit(SegmentState{SegNo: n, Timescale: 90000, StartPTS: int64(n) * 100, EndPTS: int64(n+1) * 100})
@@ -109,7 +109,7 @@ func TestSnapshotPeriodIDsSorted(t *testing.T) {
 // periods to emit at all.
 func TestSnapshotIncludesRepsWithNoPublishedSegments(t *testing.T) {
 	ci := NewChannelIndex(PublishAVBarrier)
-	ci.Period("p0").AS("0").Rep("v0", 0) // created, nothing committed
+	ci.Period("p0").AS("0").rep("v0", 0) // created, nothing committed
 
 	snap := ci.Snapshot()
 	if !snap.HasRep("p0", "0", "v0") {

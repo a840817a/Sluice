@@ -9,6 +9,7 @@ import (
 	"github.com/a840817a/sluice/internal/hlsingest"
 	"github.com/a840817a/sluice/internal/hlskey"
 	"github.com/a840817a/sluice/internal/index"
+	"github.com/a840817a/sluice/internal/index/indextest"
 	"github.com/a840817a/sluice/internal/presentation"
 )
 
@@ -53,8 +54,8 @@ func TestResolveKeyRefusesWhatItMustNot(t *testing.T) {
 // Status decorates an HLS source's tracks from the same Presentation the
 // playlists are rendered from.
 func TestBuildTracksDecoratesHLSFromThePresentation(t *testing.T) {
-	ci := index.NewChannelIndex(index.PublishAVBarrier)
-	ci.Period("0").AS("0").Rep("v0", 8).RestorePublished(seg(1))
+	ci := index.NewChannelIndex(index.PublishImmediately)
+	indextest.Publish(t, ci, indextest.Segs(index.RepRef{PeriodID: "0", ASID: "0", RepID: "v0", MediaType: index.MediaVideo}, seg(1))...)
 	sv := Serving{Channel: presentation.Channel{IsHLSSource: true, Tracks: presentation.Tracks{
 		Variants: []hlsdesc.Variant{{RepID: "v0", Codecs: "avc1.64001f", Width: 1280, Height: 720}},
 	}}}

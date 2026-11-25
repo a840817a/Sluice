@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/a840817a/sluice/internal/index"
+	"github.com/a840817a/sluice/internal/index/indextest"
 )
 
 // A segment still downloading when the next MPD arrives must not be queued a
@@ -17,7 +18,7 @@ func TestASegmentInFlightIsNotQueuedAgain(t *testing.T) {
 
 	var slow = broker.Pop()
 	for a := broker.Pop(); a != nil; a = broker.Pop() {
-		ci.Period(a.PeriodID).AS(a.ASID).Rep(a.RepID, 0).RestorePublished(index.SegmentState{SegNo: a.SegNo})
+		indextest.Publish(t, ci, indextest.Segs(index.RepRef{PeriodID: a.PeriodID, ASID: a.ASID, RepID: a.RepID}, index.SegmentState{SegNo: a.SegNo})...)
 		a.Finish()
 	}
 	if slow == nil || slow.SegNo != 1 {

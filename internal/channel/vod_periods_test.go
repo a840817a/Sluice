@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/a840817a/sluice/internal/index"
+	"github.com/a840817a/sluice/internal/index/indextest"
 	imdp "github.com/a840817a/sluice/internal/mpd"
 	"github.com/a840817a/sluice/internal/store"
 )
@@ -68,7 +69,7 @@ func TestVODOriginMPDDescribesEveryStoredPeriod(t *testing.T) {
 			}
 			ci := index.NewChannelIndex(index.PublishAVBarrier)
 			for _, id := range tc.stored {
-				ci.Period(id).AS("0").Rep("v", 0).RestorePublished(index.SegmentState{SegNo: 1, StartPTS: 0, EndPTS: 2, Timescale: 1})
+				indextest.Publish(t, ci, indextest.Segs(index.RepRef{PeriodID: id, ASID: "0", RepID: "v", MediaType: index.MediaVideo}, index.SegmentState{SegNo: 1, StartPTS: 0, EndPTS: 2, Timescale: 1})...)
 			}
 			before := len(final.Periods)
 

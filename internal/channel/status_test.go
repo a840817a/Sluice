@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/a840817a/sluice/internal/index"
+	"github.com/a840817a/sluice/internal/index/indextest"
 )
 
 // internal/channel has no tests of its own; everything it does is reached only
@@ -31,24 +32,19 @@ func statusIndex(t *testing.T) *index.ChannelIndex {
 	t.Helper()
 	ci := index.NewChannelIndex(index.PublishAVBarrier)
 
-	v0 := ci.Period("p0").AS("0").Rep("v0", 8)
-	ci.Period("p0").AS("0").SetMediaType("video")
-	v0.RestorePublished(seg(1))
-	v0.RestorePublished(seg(2))
+	video := index.RepRef{PeriodID: "p0", ASID: "0", RepID: "v0", MediaType: index.MediaVideo}
+	audio := index.RepRef{PeriodID: "p0", ASID: "1", RepID: "a0", MediaType: index.MediaAudio}
+	indextest.Publish(t, ci, append(indextest.Segs(video, seg(1), seg(2)), indextest.Segs(audio, seg(1), seg(2), seg(0))...)...)
 	// An audio AdaptationSet that has not received a segment yet holds the A/V
-	// barrier, so a commit stays committed and unpublished.
+	// barrier, so a commit stays committed and unpublished. It is declared
+	// after the publications above, which it would otherwise hold back.
 	ci.Period("p0").AS("2").SetMediaType("audio")
 	ci.Commit(index.RepRef{PeriodID: "p0", ASID: "0", RepID: "v0"}, 8, seg(3))
 
-	a0 := ci.Period("p0").AS("1").Rep("a0", 8)
-	ci.Period("p0").AS("1").SetMediaType("audio")
-	a0.RestorePublished(seg(1))
-	a0.RestorePublished(seg(2))
 	// EndSec of segment 2 is 3.0, so a cutoff of 4.0 expires it. Segment 1 ends
 	// at 2.0 and would expire too, so expire against a cutoff that catches only
 	// the older one.
-	a0.RestorePublished(seg(0))
-	a0.ExpireOlderThan(1.5) // segment 0 ends at 1.0
+	ci.FindRep("p0", "1", "a0").ExpireOlderThan(1.5) // segment 0 ends at 1.0
 
 	ci.Period("p1").AS("0").SetMediaType("video")
 	ci.Period("p1").AS("1").SetMediaType("audio")
@@ -124,12 +120,12 @@ func TestBuildStatusModeStrings(t *testing.T) {
 // full-history VOD index, not from the live index it was built alongside.
 func TestBuildStatusUsesVODIndexOnlyInVODMode(t *testing.T) {
 	live := index.NewChannelIndex(index.PublishAVBarrier)
-	live.Period("p0").AS("0").Rep("v0", 8).RestorePublished(seg(1))
+	vodRef := index.RepRef{PeriodID: "p0", ASID: "0", RepID: "v0", MediaType: index.MediaVideo}
+	indextest.Publish(t, live, indextest.Segs(vodRef, seg(1))...)
 
 	vod := index.NewChannelIndex(index.PublishAVBarrier)
-	vodRep := vod.Period("p0").AS("0").Rep("v0", 8)
 	for i := uint64(1); i <= 5; i++ {
-		vodRep.RestorePublished(seg(i))
+		indextest.Publish(t, vod, indextest.Segs(vodRef, seg(i))...)
 	}
 
 	rt := &Runtime{ID: "ch1", Index: live}
@@ -156,7 +152,7 @@ func TestBuildStatusUsesVODIndexOnlyInVODMode(t *testing.T) {
 // rather than panicking on a nil index.
 func TestBuildStatusVODModeWithoutVODIndex(t *testing.T) {
 	live := index.NewChannelIndex(index.PublishAVBarrier)
-	live.Period("p0").AS("0").Rep("v0", 8).RestorePublished(seg(1))
+	indextest.Publish(t, live, indextest.Segs(index.RepRef{PeriodID: "p0", ASID: "0", RepID: "v0", MediaType: index.MediaVideo}, seg(1))...)
 
 	rt := &Runtime{ID: "ch1", Index: live}
 	driveMode(t, rt, ModeVOD)
@@ -171,7 +167,7 @@ func TestBuildStatusVODModeWithoutVODIndex(t *testing.T) {
 // zero counts rather than being dropped from the response.
 func TestBuildStatusIncludesPeriodsWithNoAdaptationSets(t *testing.T) {
 	ci := index.NewChannelIndex(index.PublishAVBarrier)
-	ci.Period("p0").AS("0").Rep("v0", 8).RestorePublished(seg(1))
+	indextest.Publish(t, ci, indextest.Segs(index.RepRef{PeriodID: "p0", ASID: "0", RepID: "v0", MediaType: index.MediaVideo}, seg(1))...)
 	ci.Period("p-empty") // created, never populated
 
 	got := byPeriod(buildStatus(&Runtime{ID: "ch1", Index: ci}))

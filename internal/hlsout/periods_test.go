@@ -42,7 +42,7 @@ func TestMediaNumbersARewoundPeriodAfterThePreviousOne(t *testing.T) {
 		}
 		return segs
 	}
-	periods := timeline(
+	periods := timeline(t,
 		testPeriod{id: "0", segs: withInit(segRange(100, 104))},
 		testPeriod{id: "1", segs: withInit(segRange(0, 2))},
 	)
@@ -76,7 +76,7 @@ func TestMediaSequenceStableWhileTheWindowSlides(t *testing.T) {
 	// The old period published 100..104; those below oldPresent have left
 	// the window.
 	render := func(oldPresent uint64) string {
-		return string(Media(timeline(
+		return string(Media(timeline(t,
 			testPeriod{id: "0", segs: segRange(100, 104), present: oldPresent},
 			testPeriod{id: "1", segs: segRange(0, 2)},
 		), opts))
@@ -113,7 +113,7 @@ func TestMediaSequenceStableWhileTheWindowSlides(t *testing.T) {
 func TestMediaVODListsEveryPeriod(t *testing.T) {
 	opts := mediaOpts()
 	opts.VOD = true
-	out := string(Media(timeline(
+	out := string(Media(timeline(t,
 		testPeriod{id: "0", segs: segRange(100, 104)},
 		testPeriod{id: "1", segs: segRange(0, 2)},
 	), opts))
@@ -127,7 +127,7 @@ func TestMediaVODListsEveryPeriod(t *testing.T) {
 
 // A multi-period DASH source that continues its numbering keeps its numbers.
 func TestMediaKeepsNumberingThatContinuesAcrossPeriods(t *testing.T) {
-	out := string(Media(timeline(
+	out := string(Media(timeline(t,
 		testPeriod{id: "a", segs: segRange(0, 4)},
 		testPeriod{id: "b", segs: segRange(5, 9)},
 	), mediaOpts()))
@@ -198,7 +198,7 @@ func TestDiscontinuitySequenceStableWhileTheWindowSlides(t *testing.T) {
 			[]testPeriod{period("0", 4), period("1", 1, 1, 3)}, []testPeriod{gone(period("0", 4)), period("1", 4, 1, 3)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			before, after := string(Media(timeline(tc.before...), mediaOpts())), string(Media(timeline(tc.after...), mediaOpts()))
+			before, after := string(Media(timeline(t, tc.before...), mediaOpts())), string(Media(timeline(t, tc.after...), mediaOpts()))
 			was, is := discontinuitySequences(before), discontinuitySequences(after)
 			if len(is) == 0 {
 				t.Fatalf("the slid playlist lists no segments:\n%s", after)

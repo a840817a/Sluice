@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/a840817a/sluice/internal/index"
+	"github.com/a840817a/sluice/internal/index/indextest"
 	imdp "github.com/a840817a/sluice/internal/mpd"
 )
 
@@ -75,15 +76,15 @@ func TestTimelineSurvivesRelativeBase(t *testing.T) {
 	ci := index.NewChannelIndex(index.PublishAVBarrier)
 	as := ci.Period("p0").AS("0")
 	as.SetMediaType(index.MediaVideo)
-	rep := as.Rep("v0", 0)
+	ref := index.RepRef{PeriodID: "p0", ASID: "0", RepID: "v0"}
 	published := make(map[uint64]struct{})
 	for n := uint64(1); n <= 3; n++ {
-		rep.RestorePublished(index.SegmentState{
+		indextest.Publish(t, ci, indextest.Segs(ref, index.SegmentState{
 			SegNo:     n,
 			Timescale: 90000,
 			StartPTS:  int64(n-1) * 180000,
 			EndPTS:    int64(n) * 180000,
-		})
+		})...)
 		published[n] = struct{}{}
 	}
 	snap := ci.Snapshot()

@@ -12,13 +12,18 @@ import (
 func TestLayoutReportsEveryLevelInOrder(t *testing.T) {
 	ci := NewChannelIndex(PublishAVBarrier)
 	ci.Period("empty")
-	ci.Period("p").AS("1").SetMediaType(MediaAudio) // no representation yet
 	v := ci.Period("p").AS("0")
-	v.SetMediaType(MediaVideo)
-	v.Rep("v1", 8).RestorePublished(SegmentState{SegNo: 1, EndPTS: 1, Timescale: 1})
-	v0 := v.Rep("v0", 8)
-	v0.RestorePublished(SegmentState{SegNo: 1, EndPTS: 1, Timescale: 1})
-	v0.RestorePublished(SegmentState{SegNo: 2, StartPTS: 1, EndPTS: 2, Timescale: 1})
+	v1 := RepRef{PeriodID: "p", ASID: "0", RepID: "v1", MediaType: MediaVideo}
+	v0Ref := RepRef{PeriodID: "p", ASID: "0", RepID: "v0", MediaType: MediaVideo}
+	publishAll(t, ci, v1, SegmentState{SegNo: 1, EndPTS: 1, Timescale: 1})
+	publishAll(t, ci, v0Ref,
+		SegmentState{SegNo: 1, EndPTS: 1, Timescale: 1},
+		SegmentState{SegNo: 2, StartPTS: 1, EndPTS: 2, Timescale: 1},
+	)
+	// An audio AdaptationSet with no segment would hold the A/V barrier, so
+	// it is declared after the video is published.
+	ci.Period("p").AS("1").SetMediaType(MediaAudio) // no representation yet
+	v0 := v.reps["v0"]
 	v0.commit(SegmentState{SegNo: 3, StartPTS: 2, EndPTS: 3, Timescale: 1})
 	v0.ExpireOlderThan(1.5)
 

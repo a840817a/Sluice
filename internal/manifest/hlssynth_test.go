@@ -7,32 +7,29 @@ import (
 
 	"github.com/a840817a/sluice/internal/hlsdesc"
 	"github.com/a840817a/sluice/internal/index"
+	"github.com/a840817a/sluice/internal/index/indextest"
 	imdp "github.com/a840817a/sluice/internal/mpd"
 )
 
 const cmafTimescale = 48000
 
 // cmafIndex builds an index holding n published fMP4 segments per representation.
-func cmafIndex(periodID string, repIDs []string, n int) *index.ChannelIndex {
+func cmafIndex(t testing.TB, periodID string, repIDs []string, n int) *index.ChannelIndex {
+	t.Helper()
 	ci := index.NewChannelIndex(index.PublishAVBarrier)
 	ps := ci.Period(periodID)
 	as := ps.AS("0")
 	as.SetMediaType("video")
 	for _, repID := range repIDs {
-		rep := as.Rep(repID, 0)
 		for i := 0; i < n; i++ {
-			rep.RestorePublished(index.SegmentState{
+			indextest.Publish(t, ci, indextest.Segs(index.RepRef{PeriodID: periodID, ASID: "0", RepID: repID}, index.SegmentState{
 				SegNo:     uint64(i),
 				StartPTS:  int64(i) * 4 * cmafTimescale,
 				EndPTS:    int64(i+1) * 4 * cmafTimescale,
 				Timescale: cmafTimescale,
 				Path:      "/data/ch1/periods/" + periodID + "/video_0/" + repID + "/x.m4s",
 				InitPath:  "/data/ch1/periods/" + periodID + "/video_0/" + repID + "/init.mp4",
-			})
-		}
-		segNos := make(map[uint64]struct{}, n)
-		for i := 0; i < n; i++ {
-			segNos[uint64(i)] = struct{}{}
+			})...)
 		}
 	}
 	return ci
@@ -57,7 +54,7 @@ func testVariants() []hlsdesc.Variant {
 }
 
 func TestSynthesizeHLSMPDShape(t *testing.T) {
-	ci := cmafIndex("0", []string{"v0", "v1"}, 3)
+	ci := cmafIndex(t, "0", []string{"v0", "v1"}, 3)
 	p := SynthesizeHLSMPD(testVariants(), ci.Snapshot(), synthOpts())
 	if p == nil {
 		t.Fatal("SynthesizeHLSMPD returned nil")
@@ -95,7 +92,7 @@ func TestSynthesizeHLSMPDShape(t *testing.T) {
 }
 
 func TestSynthesizeHLSMPDVOD(t *testing.T) {
-	ci := cmafIndex("0", []string{"v0"}, 3)
+	ci := cmafIndex(t, "0", []string{"v0"}, 3)
 	o := synthOpts()
 	o.VOD = true
 	p := SynthesizeHLSMPD(testVariants()[:1], ci.Snapshot(), o)
@@ -114,7 +111,7 @@ func TestSynthesizeHLSMPDSkipsRepsWithNoSegments(t *testing.T) {
 	// A variant discovered in the master playlist but not yet downloaded has no
 	// timescale and nothing to put on a timeline; advertising it would send
 	// players after segments that do not exist.
-	ci := cmafIndex("0", []string{"v0"}, 2)
+	ci := cmafIndex(t, "0", []string{"v0"}, 2)
 	p := SynthesizeHLSMPD(testVariants(), ci.Snapshot(), synthOpts())
 	if p == nil {
 		t.Fatal("nil MPD")
@@ -129,7 +126,7 @@ func TestSynthesizeHLSMPDNilWhenNothingPublished(t *testing.T) {
 	if p := SynthesizeHLSMPD(testVariants(), index.NewChannelIndex(index.PublishAVBarrier).Snapshot(), synthOpts()); p != nil {
 		t.Errorf("expected nil for an empty index, got %+v", p)
 	}
-	if p := SynthesizeHLSMPD(nil, cmafIndex("0", []string{"v0"}, 2).Snapshot(), synthOpts()); p != nil {
+	if p := SynthesizeHLSMPD(nil, cmafIndex(t, "0", []string{"v0"}, 2).Snapshot(), synthOpts()); p != nil {
 		t.Error("expected nil when there are no variants")
 	}
 }
@@ -137,13 +134,13 @@ func TestSynthesizeHLSMPDNilWhenNothingPublished(t *testing.T) {
 func TestSynthesizeHLSMPDPeriodsAreStablyOrdered(t *testing.T) {
 	// Origin resets create extra periods. Map iteration order must not leak
 	// into the presentation, or the period order would change per request.
-	ci := cmafIndex("0", []string{"v0"}, 2)
+	ci := cmafIndex(t, "0", []string{"v0"}, 2)
 	for _, pid := range []string{"2", "1"} {
 		ps := ci.Period(pid)
 		as := ps.AS("0")
 		as.SetMediaType("video")
-		rep := as.Rep("v0", 0)
-		rep.RestorePublished(index.SegmentState{SegNo: 0, EndPTS: 4 * cmafTimescale, Timescale: cmafTimescale})
+		indextest.Publish(t, ci, indextest.Segs(index.RepRef{PeriodID: pid, ASID: "0", RepID: "v0"},
+			index.SegmentState{SegNo: 0, EndPTS: 4 * cmafTimescale, Timescale: cmafTimescale})...)
 	}
 
 	for i := 0; i < 5; i++ {
@@ -165,7 +162,7 @@ func TestSynthesizeHLSMPDPeriodsAreStablyOrdered(t *testing.T) {
 // exercise: the stand-in must drive the real generator to a manifest whose
 // segment URLs and timeline are correct.
 func TestSynthesizedMPDGeneratesPlayableManifest(t *testing.T) {
-	ci := cmafIndex("0", []string{"v0", "v1"}, 3)
+	ci := cmafIndex(t, "0", []string{"v0", "v1"}, 3)
 	p := SynthesizeHLSMPD(testVariants(), ci.Snapshot(), synthOpts())
 
 	out, err := Generate(p, ci.Snapshot(), GeneratorConfig{
@@ -205,26 +202,26 @@ func TestSynthesizedMPDGeneratesPlayableManifest(t *testing.T) {
 }
 
 // commitAudioAS puts n published audio segments into AS "1" of an existing index.
-func commitAudioAS(ci *index.ChannelIndex, periodID, repID string, n int) {
+func commitAudioAS(t testing.TB, ci *index.ChannelIndex, periodID, repID string, n int) {
+	t.Helper()
 	ps := ci.Period(periodID)
 	as := ps.AS("1")
 	as.SetMediaType("audio")
-	rep := as.Rep(repID, 0)
 	for i := 0; i < n; i++ {
-		rep.RestorePublished(index.SegmentState{
+		indextest.Publish(t, ci, indextest.Segs(index.RepRef{PeriodID: periodID, ASID: "1", RepID: repID}, index.SegmentState{
 			SegNo:     uint64(i),
 			StartPTS:  int64(i) * 4 * cmafTimescale,
 			EndPTS:    int64(i+1) * 4 * cmafTimescale,
 			Timescale: cmafTimescale,
 			Path:      "a.m4s",
 			InitPath:  "ainit.mp4",
-		})
+		})...)
 	}
 }
 
 func TestSynthesizeHLSMPDDemuxedAudio(t *testing.T) {
-	ci := cmafIndex("0", []string{"v0"}, 2)
-	commitAudioAS(ci, "0", "a0", 2)
+	ci := cmafIndex(t, "0", []string{"v0"}, 2)
+	commitAudioAS(t, ci, "0", "a0", 2)
 
 	p := SynthesizeHLSMPD(
 		[]hlsdesc.Variant{{RepID: "v0", Bandwidth: 800000, Codecs: "avc1.42c01e,mp4a.40.2", Width: 640, Height: 360}},
@@ -259,7 +256,7 @@ func TestSynthesizeHLSMPDDemuxedAudio(t *testing.T) {
 
 func TestSynthesizeHLSMPDMuxedKeepsFullCodecs(t *testing.T) {
 	// No audio renditions: the (muxed) variant keeps its full CODECS.
-	ci := cmafIndex("0", []string{"v0"}, 1)
+	ci := cmafIndex(t, "0", []string{"v0"}, 1)
 	p := SynthesizeHLSMPD(
 		[]hlsdesc.Variant{{RepID: "v0", Bandwidth: 1, Codecs: "avc1.42c01e,mp4a.40.2"}},
 		ci.Snapshot(), HLSSynthOptions{ASID: "0", MediaType: imdp.MediaVideo, MimeType: "video/mp4", VOD: true},
