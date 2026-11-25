@@ -4,19 +4,18 @@ package queue
 import (
 	"strconv"
 	"time"
+
+	"github.com/a840817a/sluice/internal/store"
 )
 
-// SegmentFormat identifies the container the segment bytes are in. It decides
-// which structural validation runs and which extension the file is stored under.
-//
-// FormatFMP4 is the zero value on purpose: every existing DASH construction
-// site keeps producing fMP4 tasks without naming the field.
-type SegmentFormat uint8
+// SegmentFormat identifies the container the segment bytes are in. It is
+// store's Format, which owns what each one means.
+type SegmentFormat = store.Format
 
 const (
-	FormatFMP4 SegmentFormat = iota
-	FormatTS
-	FormatWebVTT
+	FormatFMP4   = store.FormatFMP4
+	FormatTS     = store.FormatTS
+	FormatWebVTT = store.FormatWebVTT
 )
 
 // HLSFields are the parts of a task that only an HLS source populates. DASH

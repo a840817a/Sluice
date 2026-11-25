@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -23,11 +22,6 @@ const (
 	ExtVTT = ".vtt"
 )
 
-// segmentExts is every extension a stored segment can have. ParseSegmentFile
-// and SegmentOnDisk both read it, so a new format cannot be recognised by one
-// and missed by the other.
-var segmentExts = []string{ExtFMP4, ExtTS, ExtVTT}
-
 // SegmentOnDisk reports whether the representation directory dir holds
 // segment segNo, in any stored format.
 func SegmentOnDisk(dir string, segNo uint64) bool {
@@ -37,8 +31,8 @@ func SegmentOnDisk(dir string, segNo uint64) bool {
 
 // segmentFile is SegmentOnDisk that also returns the path of the file found.
 func segmentFile(dir string, segNo uint64) (string, bool) {
-	for _, ext := range segmentExts {
-		p := filepath.Join(dir, fmt.Sprintf("%d%s", segNo, ext))
+	for _, f := range formats {
+		p := filepath.Join(dir, fmt.Sprintf("%d%s", segNo, f.Ext()))
 		if _, err := os.Stat(p); err == nil {
 			return p, true
 		}
@@ -50,24 +44,28 @@ func segmentFile(dir string, segNo uint64) (string, bool) {
 const InitFileName = "init.mp4"
 
 // ParseSegmentFile parses a stored segment filename such as "123.m4s" or
-// "123.ts" into its segment number and extension. It is the single place that
+// "123.ts" into its segment number and format. It is the single place that
 // decides which files in a representation directory are segments, shared by the
 // disk rebuilder, the cleanup scanner, and the HTTP segment handler so they can
 // never disagree about what is on disk.
-func ParseSegmentFile(name string) (segNo uint64, ext string, ok bool) {
+func ParseSegmentFile(name string) (segNo uint64, f Format, ok bool) {
 	i := strings.LastIndex(name, ".")
 	if i <= 0 {
-		return 0, "", false
+		return 0, FormatFMP4, false
 	}
-	ext = name[i:]
-	if !slices.Contains(segmentExts, ext) {
-		return 0, "", false
+	for _, c := range formats {
+		if c.Ext() == name[i:] {
+			f, ok = c, true
+		}
+	}
+	if !ok {
+		return 0, FormatFMP4, false
 	}
 	segNo, err := strconv.ParseUint(name[:i], 10, 64)
 	if err != nil {
-		return 0, "", false
+		return 0, FormatFMP4, false
 	}
-	return segNo, ext, true
+	return segNo, f, true
 }
 
 // periodsDirName is the directory under a channel's that holds its periods.

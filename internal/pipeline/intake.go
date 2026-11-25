@@ -11,7 +11,6 @@ import (
 	"github.com/a840817a/sluice/internal/metrics"
 	"github.com/a840817a/sluice/internal/queue"
 	"github.com/a840817a/sluice/internal/store"
-	"github.com/a840817a/sluice/internal/validate"
 )
 
 // Stages at which Intake.Store can give up on a segment. They are the stage
@@ -104,55 +103,30 @@ func (in *Intake) Store(ctx context.Context, task *queue.SegmentTask, data []byt
 
 	// Validate the media segment and establish its start time.
 	//
-	// fMP4 carries authoritative timing in its tfdt box. MPEG-TS has no such
-	// box, so the start time is computed by the source from the playlist's
-	// EXTINF durations and arrives on the task.
-	var startPTS int64
-	switch task.Format {
-	case queue.FormatTS:
-		// Ciphertext must never be sync-byte checked — every valid encrypted
-		// segment would be rejected. Only its length is verifiable.
-		validateTS := validate.ValidateTS
-		if keyed {
-			validateTS = validate.ValidateTSEncrypted
-		}
-		if err := validateTS(data); err != nil {
-			slog.Warn("TS segment validation failed",
-				"rep", task.RepID,
-				"seg", task.SegNo,
-				"err", err,
-			)
-			return Outcome{Stage: StageValidate, Err: err}
-		}
+	// fMP4 carries authoritative timing in its tfdt box. Every other format
+	// has none, so its start time is computed by the source from the
+	// playlist's EXTINF durations and arrives on the task. Validation of
+	// ciphertext checks length only: a sync-byte check would reject every
+	// valid encrypted segment.
+	startPTS, err := task.Format.Validate(data, keyed)
+	if err != nil {
+		slog.Warn("segment validation failed",
+			"rep", task.RepID,
+			"seg", task.SegNo,
+			"format", task.Format,
+			"err", err,
+		)
+		return Outcome{Stage: StageValidate, Err: err}
+	}
+	if !task.Format.TimedByContainer() {
 		startPTS = task.StartPTS
-	case queue.FormatWebVTT:
-		// Subtitle segments are text, not a media container: their timing comes
-		// from the playlist EXTINF (like TS), and validation only confirms the
-		// WebVTT signature so an origin error page is not stored as a cue.
-		if err := validate.ValidateWebVTT(data); err != nil {
-			slog.Warn("WebVTT segment validation failed",
-				"rep", task.RepID, "seg", task.SegNo, "err", err)
-			return Outcome{Stage: StageValidate, Err: err}
-		}
-		startPTS = task.StartPTS
-	default:
-		segInfo, err := validate.ValidateSegment(data)
-		if err != nil {
-			slog.Warn("segment validation failed",
-				"rep", task.RepID,
-				"seg", task.SegNo,
-				"err", err,
-			)
-			return Outcome{Stage: StageValidate, Err: err}
-		}
-		startPTS = int64(segInfo.BaseMediaDecodeTime)
 	}
 
 	// No fMP4 media reaches its final path until its init is usable. The
 	// processor prepares it before handing the segment over; a direct caller
 	// gets StageInit until the init is on disk.
 	var initTimescale uint32
-	if task.Format == queue.FormatFMP4 {
+	if task.Format.NeedsInit() {
 		ts, err := in.inits.timescale(in.location(task).InitPath())
 		if err != nil {
 			return Outcome{Stage: StageInit, Err: err, Retry: true}
@@ -162,15 +136,8 @@ func (in *Intake) Store(ctx context.Context, task *queue.SegmentTask, data []byt
 
 	// Write media segment atomically to disk (timed for metrics).
 	// Non-fMP4 segments keep their native extension so they are served untouched.
-	segExt := store.ExtFMP4
-	switch task.Format {
-	case queue.FormatTS:
-		segExt = store.ExtTS
-	case queue.FormatWebVTT:
-		segExt = store.ExtVTT
-	}
 	writeStart := time.Now()
-	segPath, err := in.location(task).WriteSegment(task.SegNo, segExt, data)
+	segPath, err := in.location(task).WriteSegment(task.SegNo, task.Format.Ext(), data)
 	if err != nil {
 		slog.Warn("segment write failed, requeueing", "path", segPath, "err", err)
 		return Outcome{Stage: StageWrite, Err: err, Retry: true}
@@ -197,7 +164,7 @@ func (in *Intake) Store(ctx context.Context, task *queue.SegmentTask, data []byt
 	// MPEG-TS and WebVTT segments are self-contained: there is no initialization
 	// segment, so the path stays empty and the init endpoint correctly 404s.
 	initPath := ""
-	if task.Format == queue.FormatFMP4 {
+	if task.Format.NeedsInit() {
 		initPath = in.location(task).InitPath()
 	}
 	seg := index.SegmentState{

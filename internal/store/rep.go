@@ -49,13 +49,13 @@ func (l RepLocation) Segments() ([]StoredSegment, error) {
 
 	var out, fmp4 []StoredSegment
 	for _, e := range entries {
-		segNo, ext, ok := ParseSegmentFile(e.Name())
+		segNo, f, ok := ParseSegmentFile(e.Name())
 		if !ok {
 			continue
 		}
 		path := filepath.Join(dir, e.Name())
 		m, recorded := records[segNo]
-		if ext == ExtTS || ext == ExtVTT {
+		if !f.TimedByContainer() {
 			if recorded {
 				out = append(out, StoredSegment{Path: path, SegmentMeta: m})
 			}
@@ -148,10 +148,10 @@ func (l RepLocation) CompactRecords() error {
 
 // StoredFile is one media segment file in a representation's directory.
 type StoredFile struct {
-	SegNo uint64
-	Path  string
-	Ext   string
-	Size  int64
+	SegNo  uint64
+	Path   string
+	Format Format
+	Size   int64
 }
 
 // RepFiles lists the media segment files in the representation directory
@@ -169,18 +169,18 @@ func RepFiles(dir string) (map[uint64]StoredFile, error) {
 	}
 	out := make(map[uint64]StoredFile)
 	for _, e := range entries {
-		segNo, ext, ok := ParseSegmentFile(e.Name())
+		segNo, f, ok := ParseSegmentFile(e.Name())
 		if !ok || e.IsDir() {
 			continue
 		}
-		if prev, dup := out[segNo]; dup && slices.Index(segmentExts, prev.Ext) < slices.Index(segmentExts, ext) {
+		if prev, dup := out[segNo]; dup && prev.Format < f {
 			continue
 		}
 		var size int64
 		if info, err := e.Info(); err == nil {
 			size = info.Size()
 		}
-		out[segNo] = StoredFile{SegNo: segNo, Path: filepath.Join(dir, e.Name()), Ext: ext, Size: size}
+		out[segNo] = StoredFile{SegNo: segNo, Path: filepath.Join(dir, e.Name()), Format: f, Size: size}
 	}
 	return out, nil
 }
@@ -218,7 +218,7 @@ func (l RepLocation) RepairRecords(known []SegmentMeta) (unplaced []uint64, err 
 	for _, n := range numbers {
 		m, ok := records[n]
 		if !ok {
-			if ext := files[n].Ext; ext == ExtTS || ext == ExtVTT {
+			if !files[n].Format.TimedByContainer() {
 				unplaced = append(unplaced, n)
 			}
 			continue

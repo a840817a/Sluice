@@ -107,12 +107,5 @@ func parseSegNo(segFile string) (uint64, bool) {
 // was actually resolved on disk, rather than from the requested name, so the
 // stored format is always what determines the header.
 func segmentContentType(path string) string {
-	switch {
-	case strings.HasSuffix(path, store.ExtTS):
-		return "video/mp2t"
-	case strings.HasSuffix(path, store.ExtVTT):
-		return "text/vtt"
-	default:
-		return "video/mp4"
-	}
+	return store.FormatOfPath(path).ContentType()
 }
