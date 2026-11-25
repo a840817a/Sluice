@@ -240,8 +240,9 @@ func (m *tsMux) init() error {
 
 // tsTracks is the track of res for each of roles ("vide" or "soun"), nil
 // where this segment carries no samples of that stream. It is the one place
-// that reads a tsdemux.Result: SAMPLE-AES streams fail with CodeTSSampleAES,
-// an unsupported stream of one of roles with CodeUnsupportedCodec.
+// that reads a tsdemux.Result: SAMPLE-AES streams fail the whole segment
+// (ts_sample_aes), an unsupported stream of one of roles fails with
+// CodeUnsupportedCodec.
 func tsTracks(res *tsdemux.Result, roles []string) ([]*tsdemux.Track, error) {
 	if res.SampleAES {
 		return nil, &FailError{Failure{Code: CodeTSSampleAES, Detail: "its streams are SAMPLE-AES encrypted, which this gateway does not decrypt"}}

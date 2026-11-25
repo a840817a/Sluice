@@ -193,9 +193,10 @@ type inspection struct {
 	order  []string // Representation IDs, stable
 	inits  map[string]*initInfo
 	infoOf map[string]*initInfo // by Representation: its first period's init
-	// For MPEG-TS Representations: what the first stored segment says, by
-	// Representation, and which of them carry audio the export cannot take.
-	sniffs      map[string]*tsSniff
+	// For MPEG-TS Representations: what the first segments of each Period
+	// say, by Representation and Period, and which Representations carry
+	// audio the export cannot take.
+	tsProbes    map[string]*tsProbe
 	brokenAudio map[string]bool
 	keyOK       map[string]bool
 	periods     []string
@@ -203,7 +204,7 @@ type inspection struct {
 
 func newInspection(v View) *inspection {
 	in := &inspection{v: v, reps: map[string]*repData{}, inits: map[string]*initInfo{}, infoOf: map[string]*initInfo{},
-		sniffs: map[string]*tsSniff{}, brokenAudio: map[string]bool{}, keyOK: map[string]bool{}}
+		tsProbes: map[string]*tsProbe{}, brokenAudio: map[string]bool{}, keyOK: map[string]bool{}}
 	type inv struct {
 		mediaType string
 		asByPer   map[string]map[string]bool
@@ -578,18 +579,26 @@ func (in *inspection) options(p *Preflight) {
 		}
 		var info *initInfo
 		if rd.format == "ts" {
-			sn := in.sniff(rd)
+			pr := in.probeTS(rd, rd.periods[0])
 			o.Kind = kindFromMedia(rd.mediaType)
-			if sn.info != nil {
-				info = sn.info
+			if info = tsInfo(pr); info != nil {
 				in.infoOf[id] = info
 				o.Kind, o.Codec = info.kind, info.codec
 				o.Width, o.Height, o.Language = info.spec.Width, info.spec.Height, info.spec.Language
 				if info.kind == "video" && info.audio != nil {
 					o.Muxed, o.AudioCodec = true, info.audio.codec
 				}
+				if pr.res.AudioStream != nil && pr.roleErr["soun"] != nil {
+					in.brokenAudio[id] = true
+				}
 			}
-			o.Encrypted = sn.encrypted
+			for _, rp := range rd.periods {
+				for _, s := range rp.segs {
+					if s.keyURI != "" {
+						o.Encrypted = true
+					}
+				}
+			}
 		} else if first.initPath != "" {
 			info = in.readInit(first.initPath)
 			in.infoOf[id] = info
@@ -610,7 +619,7 @@ func (in *inspection) options(p *Preflight) {
 				Detail: "the same Representation ID appears in more than one AdaptationSet"}
 		} else if rd.format == "ts" {
 			for _, rp := range rd.periods {
-				if o.Problem = in.tsProblem(rd, in.sniff(rd), false, rp); o.Problem != nil {
+				if o.Problem = in.tsProblem(rd, in.probeTS(rd, rp), false, rp); o.Problem != nil {
 					break
 				}
 			}
@@ -778,7 +787,7 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 			perRep[i] = append(perRep[i], rp)
 			if rd.format == "ts" {
 				embedded := i == 0 && slices.Contains(take[0], "soun")
-				if pr := in.tsProblem(rd, in.sniff(rd), embedded, rp); pr != nil && !reported[pr.Code] {
+				if pr := in.tsProblem(rd, in.probeTS(rd, rp), embedded, rp); pr != nil && !reported[pr.Code] {
 					reported[pr.Code] = true
 					add(*pr)
 				}

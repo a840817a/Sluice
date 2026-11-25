@@ -489,6 +489,45 @@ func TestExportMPEGTSSegmentWithoutAudio(t *testing.T) {
 	decodes(t, data)
 }
 
+// The same when the first segment is the one without audio: the preflight
+// looks past it for the stream.
+func TestExportMPEGTSFirstSegmentWithoutAudio(t *testing.T) {
+	dir := t.TempDir()
+	drop := func(i int, b []byte) []byte {
+		if i == 0 {
+			return nullPID(b, 0x101)
+		}
+		return b
+	}
+	seedTS(t, dir, "c", "p", tsMuxedRep, tsFix{"h264_aac", "seg-%d.ts", 4}, tsOpts{edit: drop})
+	v := tsView(t, dir)
+	if p := Inspect(v, Selection{}); !p.Eligible {
+		t.Fatalf("reasons = %v", p.Reasons)
+	}
+	f, data := exportOK(t, dir, v, Selection{})
+	a, ra := tracksOf(f, "soun")[0], tracksOf(loadRef(t, "h264_aac"), "soun")[0]
+	if len(a.Samples) >= len(ra.Samples) {
+		t.Fatalf("%d audio samples, reference %d", len(a.Samples), len(ra.Samples))
+	}
+	decodes(t, data)
+}
+
+// Embedded audio that no probed segment carries is refused in the preflight.
+func TestMPEGTSEmbeddedAudioAbsentFromEveryProbedSegmentIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	drop := func(_ int, b []byte) []byte { return nullPID(b, 0x101) }
+	seedTS(t, dir, "c", "p", tsMuxedRep, tsFix{"h264_aac", "seg-%d.ts", 4}, tsOpts{edit: drop})
+	p := Inspect(tsView(t, dir), sel("t"))
+	if p.Eligible || !hasCode(p.Reasons, CodeUnsupportedCodec) {
+		t.Fatalf("reasons = %v", p.Reasons)
+	}
+	for _, r := range p.Reasons {
+		if r.Code == CodeUnsupportedCodec && !strings.Contains(r.Detail, "none of the first 4 segments") {
+			t.Errorf("detail = %q", r.Detail)
+		}
+	}
+}
+
 func TestExportMPEGTSDiscontinuity(t *testing.T) {
 	dir := t.TempDir()
 	next := seedTS(t, dir, "c", "p", tsMuxedRep, tsFix{"h264_aac", "seg-%d.ts", 4}, tsOpts{})
@@ -652,7 +691,7 @@ func TestExportMPEGTSCodecChangeFailsTheJob(t *testing.T) {
 		return b
 	}
 	seedTS(t, dir, "c", "p", tsMuxedRep, tsFix{"h264_aac", "seg-%d.ts", 4}, tsOpts{edit: swap})
-	// The preflight reads the first segment only, so it cannot see the change.
+	// The preflight only looks at the start of each Period, so it cannot see the change.
 	if p := Inspect(tsView(t, dir), Selection{}); !p.Eligible {
 		t.Fatalf("preflight refused a change it cannot see: %v", p.Reasons)
 	}
