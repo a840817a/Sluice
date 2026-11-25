@@ -18,7 +18,7 @@ func TestTimelineRetainsPublishedHistory(t *testing.T) {
 		// under test is what outlives them.
 		ci.Commit(ref, SegmentState{SegNo: n, Discontinuity: n == 101, EndPTS: int64(n), Timescale: 1, InitPath: "init"})
 	}
-	rep.commit(SegmentState{SegNo: 104, Discontinuity: true, InitPath: "pending"})
+	rep.commit(SegmentState{SegNo: 104, Discontinuity: true, InitPath: "pending", EndPTS: 300, Timescale: 1})
 	publishAll(t, ci, RepRef{PeriodID: "2", ASID: "0", RepID: "v", MediaType: MediaVideo}, SegmentState{SegNo: 1})
 	publishAll(t, ci, RepRef{PeriodID: "1", ASID: "0", RepID: "other", MediaType: MediaVideo}, SegmentState{SegNo: 99})
 	got := ci.Timeline("v", nil)
@@ -29,7 +29,7 @@ func TestTimelineRetainsPublishedHistory(t *testing.T) {
 	if !slices.Equal(segNos(p.Segments), []uint64{102}) || p.First != 100 || p.Last != 103 || !slices.Equal(p.Discontinuities, []uint64{101}) || p.InitPath != "init" {
 		t.Fatalf("published window/history/init = %+v", p)
 	}
-	rep.ExpireOlderThan(200)
+	rep.expireBefore(200, false)
 	p = ci.Timeline("v", nil)[1]
 	if len(p.Segments) != 0 || p.First != 100 || p.Last != 103 || !slices.Equal(p.Discontinuities, []uint64{101}) || p.InitPath != "pending" {
 		t.Fatalf("expired window lost history/fallback: %+v", p)
@@ -58,7 +58,7 @@ func TestRepresentationReadsAreDetached(t *testing.T) {
 	before := ci.Timeline("v", nil)[0]
 	publishAll(t, ci, ref, SegmentState{SegNo: 2, Discontinuity: true, InitPath: "new"})
 	publishAll(t, ci, ref, SegmentState{SegNo: 3, InitPath: "new"})
-	ci.FindRep("0", "0", "v").ExpireOlderThan(1)
+	ci.FindRep("0", "0", "v").expireBefore(1, false)
 	if before.Last != 1 || before.InitPath != "old" || !slices.Equal(segNos(before.Segments), []uint64{1}) || !slices.Equal(before.Discontinuities, []uint64{1}) {
 		t.Fatalf("later writes changed read: %+v", before)
 	}
@@ -120,7 +120,7 @@ func TestPublishedSegmentPathHonorsPeriodAndPublication(t *testing.T) {
 	old := RepRef{PeriodID: "old", ASID: "0", RepID: "v", MediaType: MediaVideo}
 	ci.Commit(old, SegmentState{SegNo: 1, Path: "evicted"})
 	publishAll(t, ci, old, SegmentState{SegNo: 5, Path: "old.ts", EndPTS: 10, Timescale: 1})
-	rep.commit(SegmentState{SegNo: 6, Path: "pending"})
+	rep.commit(SegmentState{SegNo: 6, Path: "pending", EndPTS: 20, Timescale: 1})
 	publishAll(t, ci, RepRef{PeriodID: "new", ASID: "0", RepID: "v", MediaType: MediaVideo}, SegmentState{SegNo: 5, Path: "new.m4s"})
 	for _, tc := range []struct {
 		period string
@@ -131,7 +131,7 @@ func TestPublishedSegmentPathHonorsPeriodAndPublication(t *testing.T) {
 			t.Errorf("%s/%d = %q, want %q", tc.period, tc.n, got, tc.want)
 		}
 	}
-	rep.ExpireOlderThan(11)
+	rep.expireBefore(11, false)
 	if ci.PublishedSegmentPath("old", "v", 5) != "" {
 		t.Fatal("expired segment is serveable")
 	}
@@ -146,7 +146,7 @@ func TestInitPathPrefersPublishedAndFallsBackToCommitted(t *testing.T) {
 			rep := ci.Period("0").AS("0").rep("v")
 			first := RepRef{PeriodID: "0", ASID: "0", RepID: "v", MediaType: MediaVideo}
 			publishAll(t, ci, first, SegmentState{SegNo: 1}) // self-contained published content
-			rep.commit(SegmentState{SegNo: 2, InitPath: "pending"})
+			rep.commit(SegmentState{SegNo: 2, InitPath: "pending", EndPTS: 20, Timescale: 1})
 			if got := ci.InitPath("0", "v"); got != "pending" {
 				t.Fatalf("committed fallback = %q", got)
 			}
@@ -168,7 +168,7 @@ func TestInitPathPrefersPublishedAndFallsBackToCommitted(t *testing.T) {
 					t.Fatalf("period published priority = %q", got)
 				}
 			}
-			published.ExpireOlderThan(11)
+			published.expireBefore(11, false)
 			if got := ci.InitPath("0", "v"); got != "pending" {
 				t.Fatalf("expired init leaked = %q", got)
 			}

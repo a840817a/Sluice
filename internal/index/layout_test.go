@@ -25,7 +25,7 @@ func TestLayoutReportsEveryLevelInOrder(t *testing.T) {
 	ci.Period("p").AS("1").SetMediaType(MediaAudio) // no representation yet
 	v0 := v.reps["v0"]
 	v0.commit(SegmentState{SegNo: 3, StartPTS: 2, EndPTS: 3, Timescale: 1})
-	v0.ExpireOlderThan(1.5)
+	v0.expireBefore(1.5, false)
 
 	want := []PeriodLayout{
 		{ID: "empty", AdaptationSets: []AdaptationSetLayout{}},

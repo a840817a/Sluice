@@ -46,7 +46,7 @@ func TestHeldCountsEveryStatus(t *testing.T) {
 		SegmentState{SegNo: 1, EndPTS: 1, Timescale: 1},
 	)
 	rep := ci.FindRep("p", "0", "v")
-	rep.ExpireOlderThan(2)
+	rep.expireBefore(2, false)
 	rep.commit(SegmentState{SegNo: 2, EndPTS: 2, Timescale: 1})
 
 	got := rep.Held()

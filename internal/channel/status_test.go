@@ -2,6 +2,7 @@ package channel
 
 import (
 	"testing"
+	"time"
 
 	"github.com/a840817a/sluice/internal/index"
 	"github.com/a840817a/sluice/internal/index/indextest"
@@ -30,21 +31,24 @@ func seg(segNo uint64) index.SegmentState {
 //	p1/AS 0/v0: 1 committed
 func statusIndex(t *testing.T) *index.ChannelIndex {
 	t.Helper()
-	ci := index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})
+	// A 1.5s window behind the period's live edge (3.0, where segment 2
+	// ends) expires what ends before 1.5: segment 0, which ends at 1.0, but
+	// not segment 1, which ends at 2.0.
+	ci := index.NewChannelIndex(index.PublishAVBarrier, index.Retention{
+		Bounded: true,
+		Window:  index.Window{Depth: 1500 * time.Millisecond},
+	})
 
 	video := index.RepRef{PeriodID: "p0", ASID: "0", RepID: "v0", MediaType: index.MediaVideo}
 	audio := index.RepRef{PeriodID: "p0", ASID: "1", RepID: "a0", MediaType: index.MediaAudio}
-	indextest.Publish(t, ci, append(indextest.Segs(video, seg(1), seg(2)), indextest.Segs(audio, seg(1), seg(2), seg(0))...)...)
+	indextest.Publish(t, ci, append(indextest.Segs(video, seg(1), seg(2)), indextest.Segs(audio, seg(1), seg(2))...)...)
+	// Audio segment 0 arrives behind the window and expires as it commits.
+	ci.Commit(audio, seg(0))
 	// An audio AdaptationSet that has not received a segment yet holds the A/V
 	// barrier, so a commit stays committed and unpublished. It is declared
 	// after the publications above, which it would otherwise hold back.
 	ci.Period("p0").AS("2").SetMediaType("audio")
 	ci.Commit(index.RepRef{PeriodID: "p0", ASID: "0", RepID: "v0"}, seg(3))
-
-	// EndSec of segment 2 is 3.0, so a cutoff of 4.0 expires it. Segment 1 ends
-	// at 2.0 and would expire too, so expire against a cutoff that catches only
-	// the older one.
-	ci.FindRep("p0", "1", "a0").ExpireOlderThan(1.5) // segment 0 ends at 1.0
 
 	ci.Period("p1").AS("0").SetMediaType("video")
 	ci.Period("p1").AS("1").SetMediaType("audio")

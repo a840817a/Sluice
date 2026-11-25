@@ -50,7 +50,7 @@ type Outcome struct {
 // Intake turns a fetched segment into a stored one: it decrypts it when the
 // channel decrypts on ingest, validates it, writes it and its init segment,
 // works out its timing, records what the file cannot tell a restart, commits
-// it to the channel index, and expires what has left the window.
+// it to the channel index, and deletes the files of what the index let go.
 //
 // Its rules depend on one another, which is why they sit together: a segment
 // is validated only after it is decrypted, ciphertext can only be checked for
@@ -233,88 +233,22 @@ func (in *Intake) Store(ctx context.Context, task *queue.SegmentTask, data []byt
 		PeriodID: task.PeriodID, ASID: task.ASID, RepID: task.RepID, MediaType: task.MediaType,
 	}, seg)
 
-	// Expire segments older than the sliding window.
-	in.expireOldSegments(in.ci.Period(task.PeriodID))
+	// The index has expired what this commit pushed out of the window or the
+	// ring; delete the files it reports, holding none of its locks.
+	removeFiles(committed.Removed)
 
 	return Outcome{Stored: true, New: committed.New, Published: committed.Published, Bytes: len(data)}
 }
 
-// expiryCutoff returns the media-time boundary below which published segments
-// have left the window, and whether any expiry should happen at all.
-//
-// It is separated from the walk because it is the whole of the decision: given
-// a live edge, everything about which segments age out is arithmetic on the
-// configuration, with no index and no filesystem involved.
-//
-// The cutoff is media time, not wall clock. A segment's EndSec comes from
-// tfdt/timescale — presentation time — so the window has to be measured from
-// the period's own live edge or a channel whose origin's clock differs from
-// ours expires the wrong segments.
-func expiryCutoff(cfg config.Config, liveEdgeSec float64) (float64, bool) {
-	// Keeping every segment outranks the cleanup mode: a channel that will
-	// finish as VOD must not shed the history it is about to serve.
-	if cfg.Store.KeepAllSegments {
-		return 0, false
-	}
-	depth := cfg.Window.Depth
-	if depth <= 0 {
-		return 0, false
-	}
-	if liveEdgeSec <= 0 {
-		return 0, false
-	}
-	cutoff := liveEdgeSec - (depth + cfg.Window.SafeEdgeBuffer).Seconds()
-	if cutoff <= 0 {
-		return 0, false
-	}
-	return cutoff, true
-}
-
-func (in *Intake) expireOldSegments(ps *index.PeriodState) {
-	cutoff, ok := expiryCutoff(in.cfg, periodLiveEdgeSec(ps))
-	if !ok {
-		return
-	}
-
-	// The walk holds the period and AdaptationSet read locks, so it collects
-	// what to delete and does not delete it: os.Remove is a syscall that can
-	// block on a slow or failing filesystem, and blocking here stalls every
-	// reader of this period — including the handlers serving the manifest.
-	var toDelete []string
-	ps.ForEachRep(func(_, _ string, rep *index.RepresentationState) {
-		switch in.cfg.Store.Cleanup {
-		case config.CleanupOnExpire:
-			// Collecting paths and expiring under the representation's own lock
-			// keeps the two atomic, so no segment is expired without its path
-			// being handed back exactly once.
-			toDelete = append(toDelete, rep.ExpireAndCollectPaths(cutoff)...)
-		default:
-			// "disabled" (and any unrecognized mode): only update the index,
-			// never delete from disk.
-			rep.ExpireOlderThan(cutoff)
-		}
-	})
-
-	for _, path := range toDelete {
+// removeFiles deletes the segment files at paths. A file already gone is
+// not an error; any other failure is logged and skipped.
+func removeFiles(paths []string) {
+	for _, path := range paths {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			slog.Warn("cleanup: failed to remove expired segment",
 				"path", path, "err", err)
 		}
 	}
-}
-
-// periodLiveEdgeSec returns the maximum EndSec among published segments in a
-// period. 0 means no published segments yet.
-func periodLiveEdgeSec(ps *index.PeriodState) float64 {
-	liveEdge := 0.0
-	ps.ForEachRep(func(_, _ string, rep *index.RepresentationState) {
-		for _, seg := range rep.Published() {
-			if end := seg.EndSec(); end > liveEdge {
-				liveEdge = end
-			}
-		}
-	})
-	return liveEdge
 }
 
 // persistSegmentMeta appends this segment's metadata to its representation's

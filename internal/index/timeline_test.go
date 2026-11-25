@@ -71,7 +71,7 @@ func TestTimeline(t *testing.T) {
 				for _, n := range []uint64{100, 101, 102} {
 					publishAll(t, ci, RepRef{PeriodID: "0", ASID: "0", RepID: "v"}, SegmentState{SegNo: n, Discontinuity: n == 101, EndPTS: int64(n), Timescale: 1})
 				}
-				ci.FindRep("0", "0", "v").ExpireOlderThan(200)
+				ci.FindRep("0", "0", "v").expireBefore(200, false)
 				published(ci, "1", 0)
 			},
 			want: "0[100..102 [] [101] ] 1[0..0 [0] [] ]",

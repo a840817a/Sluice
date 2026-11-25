@@ -285,11 +285,12 @@ func TestStoreRetriesAFailedWrite(t *testing.T) {
 // Storing a segment expires what its arrival pushed out of the window.
 func TestStoreExpiresWhatLeftTheWindow(t *testing.T) {
 	dir := t.TempDir()
-	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
-	in := NewIntake(config.Config{
+	cfg := config.Config{
 		Store:  config.StoreConfig{DataDir: dir},
 		Window: config.WindowConfig{Depth: 4 * time.Second},
-	}, "ch", ci)
+	}
+	ci := index.NewChannelIndex(index.PublishImmediately, Retention(cfg))
+	in := NewIntake(cfg, "ch", ci)
 	for n := uint64(0); n < 6; n++ {
 		task := videoTask(n, queue.FormatTS)
 		task.StartPTS, task.Duration, task.Timescale = int64(n)*2, 2, 1
@@ -334,7 +335,6 @@ func gone(t *testing.T, path string) bool {
 // A period the origin stopped sending segments to ages out once the channel
 // has moved a window past it, even though no segment commits there again.
 func TestStoreDeletesAPeriodThatStoppedReceivingSegments(t *testing.T) {
-	t.Skip("W6a step 5")
 	dir := t.TempDir()
 	cfg := onExpireConfig(dir, 4*time.Second)
 	ci := index.NewChannelIndex(index.PublishImmediately, Retention(cfg))
@@ -368,7 +368,6 @@ func TestStoreDeletesAPeriodThatStoppedReceivingSegments(t *testing.T) {
 // What the ring pushes out to make room is deleted like what leaves the
 // window, whether it had been published or was still waiting on the barrier.
 func TestStoreDeletesWhatTheRingEvicted(t *testing.T) {
-	t.Skip("W6a step 5")
 	for _, tc := range []struct {
 		name   string
 		policy index.PublishPolicy

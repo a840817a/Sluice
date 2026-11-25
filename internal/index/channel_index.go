@@ -86,6 +86,15 @@ type ChannelIndex struct {
 	// retention is bounded. A period takes it when it is created, so tests in
 	// this package that set it directly do so before the first Period call.
 	ringCap int
+
+	// retainMu serialises the retention rules (see retain) and guards
+	// advanced and every period's edgeSec, markSec and drained. It is taken
+	// before any other lock of the index.
+	retainMu sync.Mutex
+	// advanced is how much media time the channel has moved forward: the sum
+	// of every advance of any period's live edge. A period idle for a window
+	// of it has fallen out of the window.
+	advanced float64
 }
 
 // NewChannelIndex returns an empty index that publishes under policy and
@@ -110,11 +119,17 @@ type CommitResult struct {
 	// Published is how many segments, in any representation of the period,
 	// the commit made visible to players.
 	Published int
+	// Removed lists the files of segments that left the index in this commit,
+	// expired or pushed out of a full ring, and were not reported before. It
+	// is filled only when the retention deletes what expires; the caller
+	// deletes them.
+	Removed []string
 }
 
 // Commit records a newly written segment in ref's representation, creating
 // the period, AdaptationSet and representation as needed and recording
-// ref.MediaType, then publishes whatever the index's policy now allows.
+// ref.MediaType, then publishes whatever the index's policy now allows and
+// applies the index's retention.
 func (ci *ChannelIndex) Commit(ref RepRef, seg SegmentState) CommitResult {
 	ps := ci.Period(ref.PeriodID)
 	as := ps.AS(ref.ASID)
@@ -122,8 +137,10 @@ func (ci *ChannelIndex) Commit(ref RepRef, seg SegmentState) CommitResult {
 		as.SetMediaType(ref.MediaType)
 	}
 	rep := as.rep(ref.RepID)
-	res := CommitResult{New: rep.commit(seg)}
+	isNew, evicted := rep.commit(seg)
+	res := CommitResult{New: isNew}
 	res.Published = ci.publish(ps, map[*RepresentationState]map[uint64]struct{}{rep: {seg.SegNo: {}}})
+	res.Removed = ci.retain(ps, evicted)
 	return res
 }
 
@@ -316,6 +333,13 @@ type PeriodState struct {
 	// ringCap is the ring capacity of every representation created in the
 	// period, taken from the index; 0 is unbounded.
 	ringCap int
+
+	// edgeSec is the furthest live edge the period has reached, markSec the
+	// channel's advance when the period last received a commit, and drained
+	// whether the period has since aged out whole. ChannelIndex.retainMu
+	// guards all three.
+	edgeSec, markSec float64
+	drained          bool
 }
 
 func newPeriodState(id string, ringCap int) *PeriodState {
@@ -460,8 +484,9 @@ func (rs *RepresentationState) Discontinuities() []uint64 {
 }
 
 // commit records a newly written segment in the ring buffer, and reports
-// whether its number was new. Publication is ChannelIndex.Commit's business.
-func (rs *RepresentationState) commit(seg SegmentState) bool {
+// whether its number was new and what a full ring pushed out to make room.
+// Publication and retention are ChannelIndex.Commit's business.
+func (rs *RepresentationState) commit(seg SegmentState) (isNew bool, evicted *SegmentState) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	seg.Status = StatusCommitted
@@ -528,28 +553,26 @@ func (rs *RepresentationState) markPublished(segNos map[uint64]struct{}) int {
 	return n
 }
 
-// ExpireOlderThan transitions segments whose EndSec is before cutoff to StatusExpired.
-func (rs *RepresentationState) ExpireOlderThan(cutoffSec float64) {
-	rs.mu.Lock()
-	defer rs.mu.Unlock()
-	rs.buf.UpdateWhere(func(s *SegmentState) {
-		if s.Status == StatusPublished && s.EndSec() < cutoffSec {
-			s.Status = StatusExpired
-		}
-	})
+// expireBefore expires the published and committed segments whose EndSec is
+// before cutoffSec. With collect it returns their non-empty paths, under the
+// same lock as the status change, so each path is handed back exactly once.
+func (rs *RepresentationState) expireBefore(cutoffSec float64, collect bool) []string {
+	return rs.expireWhere(func(s *SegmentState) bool { return s.EndSec() < cutoffSec }, collect)
 }
 
-// ExpireAndCollectPaths transitions Published segments with EndSec < cutoffSec to
-// StatusExpired and returns their on-disk Path values so the caller can delete them.
-// Collecting paths before changing status avoids a race between status transition
-// and path lookup.
-func (rs *RepresentationState) ExpireAndCollectPaths(cutoffSec float64) []string {
+// expireAll expires every published and committed segment, as expireBefore
+// does.
+func (rs *RepresentationState) expireAll(collect bool) []string {
+	return rs.expireWhere(func(*SegmentState) bool { return true }, collect)
+}
+
+func (rs *RepresentationState) expireWhere(due func(*SegmentState) bool, collect bool) []string {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	var paths []string
 	rs.buf.UpdateWhere(func(s *SegmentState) {
-		if s.Status == StatusPublished && s.EndSec() < cutoffSec {
-			if s.Path != "" {
+		if (s.Status == StatusPublished || s.Status == StatusCommitted) && due(s) {
+			if collect && s.Path != "" {
 				paths = append(paths, s.Path)
 			}
 			s.Status = StatusExpired

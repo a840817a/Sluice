@@ -1,7 +1,7 @@
 package hlsout
 
 import (
-	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -58,25 +58,30 @@ type testPeriod struct {
 
 // timeline publishes periods, in this order, through an index as ingest
 // does, and reads representation v0's Timeline back.
+//
+// It simulates expiry: segments numbered below a period's present are dropped
+// from what the index returns, which is what expiry leaves of a period (its
+// lifetime range and discontinuities stay). The index cannot be made to do
+// it, because Commit expires against one window per index and these tests
+// need a different cutoff in each period.
 func timeline(t testing.TB, periods ...testPeriod) []index.TimelinePeriod {
 	t.Helper()
 	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
 	var order []string
+	present := make(map[string]uint64)
 	for _, p := range periods {
 		ref := index.RepRef{PeriodID: p.id, ASID: "0", RepID: "v0"}
-		cutoff := math.Inf(1)
-		for _, s := range p.segs {
-			indextest.Publish(t, ci, indextest.Segs(ref, s)...)
-			if s.SegNo >= p.present {
-				cutoff = math.Min(cutoff, s.EndSec())
-			}
-		}
-		if p.present > 0 {
-			ci.FindRep(p.id, "0", "v0").ExpireOlderThan(cutoff)
-		}
+		indextest.Publish(t, ci, indextest.Segs(ref, p.segs...)...)
+		present[p.id] = p.present
 		order = append(order, p.id)
 	}
-	return ci.Timeline("v0", order)
+	out := ci.Timeline("v0", order)
+	for i := range out {
+		out[i].Segments = slices.DeleteFunc(out[i].Segments, func(s index.SegmentState) bool {
+			return s.SegNo < present[out[i].PeriodID]
+		})
+	}
+	return out
 }
 
 // inPeriod puts segs in the single period "p0", which is what every

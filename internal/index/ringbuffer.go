@@ -36,20 +36,21 @@ func NewRingBuffer(capacity int) *RingBuffer {
 
 // Push stores a segment, replacing any existing entry with the same segment
 // number. If the buffer is fixed-capacity and full, the oldest entry is
-// silently overwritten. In unbounded mode the slice grows without limit.
+// overwritten and returned as evicted, so the index can account for a segment
+// that left it. In unbounded mode the slice grows without limit.
 //
 // It reports whether the segment was new. A false result means an existing entry
 // was replaced, which callers counting throughput must not count again — the HLS
 // backfill path genuinely re-fetches segments that are still in flight (see the
 // pos field's comment), so treating every Push as progress would let a download
-// bar climb past its own total.
-func (r *RingBuffer) Push(s SegmentState) bool {
+// bar climb past its own total. A replacement evicts nothing.
+func (r *RingBuffer) Push(s SegmentState) (isNew bool, evicted *SegmentState) {
 	if r.pos == nil {
 		r.pos = make(map[uint64]int)
 	}
 	if at, ok := r.pos[s.SegNo]; ok {
 		r.buf[at] = s // same segment fetched again: keep the later state
-		return false
+		return false, nil
 	}
 
 	if r.cap == 0 {
@@ -57,16 +58,17 @@ func (r *RingBuffer) Push(s SegmentState) bool {
 		r.buf = append(r.buf, s)
 		r.pos[s.SegNo] = len(r.buf) - 1
 		r.size++
-		return true
+		return true, nil
 	}
 
 	if r.size == r.cap {
 		// This slot is about to be reused; drop the evicted segment's index
 		// entry, but only if it still owns the slot.
-		evicted := r.buf[r.head].SegNo
-		if at, ok := r.pos[evicted]; ok && at == r.head {
-			delete(r.pos, evicted)
+		old := r.buf[r.head]
+		if at, ok := r.pos[old.SegNo]; ok && at == r.head {
+			delete(r.pos, old.SegNo)
 		}
+		evicted = &old
 	}
 	r.buf[r.head] = s
 	r.pos[s.SegNo] = r.head
@@ -74,7 +76,7 @@ func (r *RingBuffer) Push(s SegmentState) bool {
 	if r.size < r.cap {
 		r.size++
 	}
-	return true
+	return true, evicted
 }
 
 // Snapshot returns a slice of all valid entries in insertion order (oldest first).
