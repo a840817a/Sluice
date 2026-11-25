@@ -99,7 +99,7 @@ type repData struct {
 	mediaType string
 	ambiguous []string // periods where it spans AdaptationSets
 	periods   []*repPeriod
-	format    string // "fmp4", "ts" or "text"
+	f         repFormat
 	bytes     int64
 	segments  int
 }
@@ -198,23 +198,23 @@ func dedupe(s []string) []string {
 
 // inspection memoizes what one Inspect call reads.
 type inspection struct {
-	v      View
-	reps   map[string]*repData
-	order  []string // Representation IDs, stable
-	inits  map[string]*initInfo
-	infoOf map[string]*initInfo // by Representation: its first period's init
+	v     View
+	reps  map[string]*repData
+	order []string // Representation IDs, stable
+	inits map[string]*initInfo
 	// For MPEG-TS Representations: what the first segments of each Period
-	// say, by Representation and Period, and which Representations carry
-	// audio the export cannot take.
-	tsProbes    map[string]*tsProbe
-	brokenAudio map[string]bool
-	keyOK       map[string]bool
-	periods     []string
+	// say, by Representation and Period.
+	tsProbes map[string]*tsProbe
+	keyOK    map[string]bool
+	periods  []string
+	// clock is the one timestamp reference of every MPEG-TS Representation
+	// of the export.
+	clock *tsClock
 }
 
 func newInspection(v View) *inspection {
-	in := &inspection{v: v, reps: map[string]*repData{}, inits: map[string]*initInfo{}, infoOf: map[string]*initInfo{},
-		tsProbes: map[string]*tsProbe{}, brokenAudio: map[string]bool{}, keyOK: map[string]bool{}}
+	in := &inspection{v: v, reps: map[string]*repData{}, inits: map[string]*initInfo{},
+		tsProbes: map[string]*tsProbe{}, keyOK: map[string]bool{}, clock: &tsClock{}}
 	type inv struct {
 		mediaType string
 		asByPer   map[string]map[string]bool
@@ -267,32 +267,12 @@ func newInspection(v View) *inspection {
 		if len(rd.periods) == 0 {
 			continue
 		}
-		rd.format = formatOf(rd)
+		rd.f = in.formatOf(rd)
 		in.reps[id] = rd
 		in.order = append(in.order, id)
 	}
 	in.periods = index.OrderPeriodIDs(in.periods, v.DocOrder)
 	return in
-}
-
-func formatOf(rd *repData) string {
-	for _, rp := range rd.periods {
-		for _, s := range rp.segs {
-			switch store.FormatOfPath(s.path) {
-			case store.FormatTS:
-				return "ts"
-			case store.FormatWebVTT:
-				return "text"
-			}
-			return "fmp4"
-		}
-	}
-	for _, rp := range rd.periods {
-		if rp.initPath != "" {
-			return "fmp4"
-		}
-	}
-	return "fmp4"
 }
 
 // buildRepPeriod merges a Timeline period with the segments the index
@@ -491,7 +471,7 @@ func (in *inspection) problem(rd *repData, info *initInfo, rp *repPeriod) *Reaso
 	r := func(code, detail string) *Reason {
 		return &Reason{Code: code, Detail: detail, RepID: rd.id, PeriodID: rp.periodID}
 	}
-	switch rd.format {
+	switch rd.f.name() {
 	case "ts":
 		return nil // judged from the stream, by tsProblem
 	case "text":
@@ -541,74 +521,44 @@ func (in *inspection) encryptionProblem(info *initInfo, r func(code, detail stri
 	return nil
 }
 
-// options fills p.Options and p.Periods.
+// options fills p.Options and p.Periods. An option's Problem is the first
+// reason choosing it would give, from whichever of its Periods has one.
 func (in *inspection) options(p *Preflight) {
 	for _, id := range in.order {
 		rd := in.reps[id]
-		o := RepOption{RepID: id, Kind: "unknown", Format: rd.format, Bytes: rd.bytes, Segments: rd.segments}
+		d := rd.f.describe()
+		o := RepOption{RepID: id, Kind: d.kind, Format: rd.f.name(), Bytes: rd.bytes, Segments: rd.segments,
+			Codec: d.codec, Encrypted: d.encrypted, Width: d.spec.Width, Height: d.spec.Height, Language: d.spec.Language}
+		if d.kind == "video" && d.audio != nil {
+			o.Muxed, o.AudioCodec = true, d.audio.codec
+		}
 		for _, rp := range rd.periods {
 			o.Periods = append(o.Periods, rp.periodID)
 		}
-		first := rd.periods[0]
-		for _, rp := range rd.periods {
-			if rp.initPath != "" {
-				first = rp
-				break
-			}
-		}
-		var info *initInfo
-		if rd.format == "ts" {
-			pr := in.probeTS(rd, rd.periods[0])
-			o.Kind = kindFromMedia(rd.mediaType)
-			if info = tsInfo(pr); info != nil {
-				in.infoOf[id] = info
-				o.Kind, o.Codec = info.kind, info.codec
-				o.Width, o.Height, o.Language = info.spec.Width, info.spec.Height, info.spec.Language
-				if info.kind == "video" && info.audio != nil {
-					o.Muxed, o.AudioCodec = true, info.audio.codec
-				}
-				if pr.res.AudioStream != nil && pr.roleErr["soun"] != nil {
-					in.brokenAudio[id] = true
-				}
-			}
+		o.Problem = ambiguousReason(rd)
+		if o.Problem == nil {
+			roles := optionRoles(d.kind)
 			for _, rp := range rd.periods {
-				for _, s := range rp.segs {
-					if s.keyURI != "" {
-						o.Encrypted = true
-					}
-				}
-			}
-		} else if first.initPath != "" {
-			info = in.readInit(first.initPath)
-			in.infoOf[id] = info
-			o.Kind = info.kind
-			if info.kind == "" || info.kind == "unknown" {
-				o.Kind = kindFromMedia(rd.mediaType)
-			}
-			o.Codec, o.Encrypted = info.codec, info.encrypted()
-			o.Width, o.Height, o.Language = info.spec.Width, info.spec.Height, info.spec.Language
-			if info.kind == "video" && info.audio != nil {
-				o.Muxed, o.AudioCodec = true, info.audio.codec
-			}
-		} else {
-			o.Kind = kindFromMedia(rd.mediaType)
-		}
-		if len(rd.ambiguous) > 0 {
-			o.Problem = &Reason{Code: CodeRepAmbiguous, RepID: id, PeriodID: rd.ambiguous[0],
-				Detail: "the same Representation ID appears in more than one AdaptationSet"}
-		} else if rd.format == "ts" {
-			for _, rp := range rd.periods {
-				if o.Problem = in.tsProblem(rd, in.probeTS(rd, rp), false, rp); o.Problem != nil {
+				if o.Problem = rd.f.problem(rp, roles); o.Problem != nil {
 					break
 				}
 			}
-		} else {
-			o.Problem = in.problem(rd, info, first)
 		}
 		o.Selectable = o.Problem == nil
 		p.Options = append(p.Options, o)
 	}
 	p.Periods = in.periods
+}
+
+// optionRoles are the tracks an option of kind is judged on: its own.
+func optionRoles(kind string) []string {
+	switch kind {
+	case "video":
+		return []string{"vide"}
+	case "audio":
+		return []string{"soun"}
+	}
+	return nil
 }
 
 func kindFromMedia(m string) string {
@@ -644,7 +594,7 @@ func (in *inspection) defaultSelection(opts []RepOption) Selection {
 		return sel
 	}
 	sel.VideoRep = best.RepID
-	if best.Muxed && !in.brokenAudio[best.RepID] {
+	if best.Muxed && !in.reps[best.RepID].f.describe().audioBroken {
 		// It brings its own audio; any separate one would replace it.
 		sel.AudioReps = []string{}
 		return sel
@@ -697,9 +647,8 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 			bad = true
 			continue
 		}
-		if len(rd.ambiguous) > 0 {
-			add(Reason{Code: CodeRepAmbiguous, RepID: rd.id, PeriodID: rd.ambiguous[0],
-				Detail: "the same Representation ID appears in more than one AdaptationSet"})
+		if pr := ambiguousReason(rd); pr != nil {
+			add(*pr)
 			bad = true
 			continue
 		}
@@ -740,7 +689,7 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 	// it; a further embedded audio trak is never taken.
 	take := make([][]string, len(chosen))
 	take[0] = []string{"vide"}
-	if first := in.infoOf[video.id]; len(sel.AudioReps) == 0 && first != nil && first.audio != nil {
+	if len(sel.AudioReps) == 0 && video.f.describe().audio != nil {
 		take[0] = append(take[0], "soun")
 	}
 	for i := 1; i < len(chosen); i++ {
@@ -765,7 +714,7 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 				continue
 			}
 			perRep[i] = append(perRep[i], rp)
-			if rd.format == "ts" {
+			if rd.f.name() == "ts" {
 				embedded := i == 0 && slices.Contains(take[0], "soun")
 				probe := in.probeTS(rd, rp)
 				if pr := in.tsProblem(rd, probe, embedded, rp); pr != nil && !reported[pr.Code] {
@@ -790,7 +739,7 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 			if rp.initPath != "" {
 				info = in.readInit(rp.initPath)
 			}
-			if rd.format == "fmp4" && info == nil {
+			if rd.f.name() == "fmp4" && info == nil {
 				add(Reason{Code: CodeRepMissingInPeriod, RepID: rd.id, PeriodID: pid, Detail: "its init segment is not stored"})
 				continue
 			}
@@ -834,7 +783,7 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 			if rp.holeCount > 0 {
 				holes = append(holes, Hole{RepID: rd.id, PeriodID: pid, Count: rp.holeCount, Ranges: rp.holes})
 			}
-			if rd.format == "ts" {
+			if rd.f.name() == "ts" {
 				for _, s := range rp.segs {
 					seam := 0
 					for _, d := range rp.disc {
@@ -897,7 +846,7 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 	// Codec parameters that change between Periods are found by planning the
 	// first segment of each distinct init, which is cheap.
 	for i, rd := range chosen {
-		if rd.format == "ts" {
+		if rd.f.name() == "ts" {
 			continue
 		}
 		if err := in.probeParams(segsOf[i], firstInit[i], take[i]); err != nil {
@@ -920,7 +869,7 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 	clock := &tsClock{} // one reference for the timestamps of every TS Representation
 	for i, rd := range chosen {
 		var src TrackSource = &fmp4Source{first: firstInit[i], segs: segsOf[i], roles: take[i], keys: in.v.Keys}
-		if rd.format == "ts" {
+		if rd.f.name() == "ts" {
 			src = &tsSource{segs: tsSegs[i], roles: take[i], key: in.v.HLSKey, clock: clock}
 		}
 		tracks[i] = planTrack{repID: rd.id, src: src}
@@ -955,14 +904,11 @@ func missingTrack(info *initInfo, roles []string) string {
 func (in *inspection) included(chosen []*repData, roles [][]string) []IncludedTrack {
 	out := []IncludedTrack{}
 	for i, rd := range chosen {
-		info := in.infoOf[rd.id]
-		if info == nil {
-			continue
-		}
+		d := rd.f.describe()
 		for _, role := range roles[i] {
-			t := IncludedTrack{RepID: rd.id, Kind: info.kind, Codec: info.codec, Language: info.spec.Language}
-			if i == 0 && role == "soun" && info.audio != nil {
-				t.Kind, t.Codec, t.Language, t.Embedded = "audio", info.audio.codec, info.audio.language, true
+			t := IncludedTrack{RepID: rd.id, Kind: d.kind, Codec: d.codec, Language: d.spec.Language}
+			if i == 0 && role == "soun" && d.audio != nil {
+				t.Kind, t.Codec, t.Language, t.Embedded = "audio", d.audio.codec, d.audio.language, true
 			}
 			out = append(out, t)
 		}
