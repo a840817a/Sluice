@@ -364,3 +364,55 @@ func TestInspectClearInitWithEncvInItsBytesIsClear(t *testing.T) {
 		}
 	}
 }
+
+// An option is selectable only when choosing it can pass: its Problem is the
+// first Reason Inspect gives for it, from whichever Period has it, not only
+// from the first.
+func TestOptionProblemAgreesWithReasons(t *testing.T) {
+	dir := t.TempDir()
+	seed(t, dir, "c", "p", "clear", videoRep, audioRep)
+	seed(t, dir, "c", "q", "cenc", videoRep, audioRep)
+	v := vodView(t, dir, "c")
+	v.DocOrder = []string{"p", "q"}
+	p := Inspect(v, sel("v", "a"))
+	var first *Reason
+	for i := range p.Reasons {
+		if p.Reasons[i].RepID == "v" {
+			first = &p.Reasons[i]
+			break
+		}
+	}
+	if first == nil || first.Code != CodePassthroughEncrypted {
+		t.Fatalf("reasons = %+v, want %s for v first", p.Reasons, CodePassthroughEncrypted)
+	}
+	for _, o := range p.Options {
+		if o.RepID != "v" {
+			continue
+		}
+		if o.Selectable || o.Problem == nil || o.Problem.Code != first.Code {
+			t.Fatalf("option v = selectable %v, problem %+v; want the Reason %s", o.Selectable, o.Problem, first.Code)
+		}
+		return
+	}
+	t.Fatal("no option v")
+}
+
+// An option is judged on the Periods the selection spans: a Period whose
+// ciphertext would refuse the whole channel does not refuse an export of the
+// clear one.
+func TestOptionProblemOnlyJudgesThePeriodsInScope(t *testing.T) {
+	dir := t.TempDir()
+	seed(t, dir, "c", "p", "clear", videoRep, audioRep)
+	seed(t, dir, "c", "q", "cenc", videoRep, audioRep)
+	v := vodView(t, dir, "c")
+	v.DocOrder = []string{"p", "q"}
+	p := Inspect(v, Selection{VideoRep: "v", AudioReps: []string{"a"}, PeriodID: "p"})
+	if !p.Eligible {
+		t.Fatalf("reasons = %+v", p.Reasons)
+	}
+	for _, o := range p.Options {
+		if !o.Selectable || o.Problem != nil {
+			t.Errorf("option %s = selectable %v, problem %+v; Period p alone is clear", o.RepID, o.Selectable, o.Problem)
+		}
+	}
+}
