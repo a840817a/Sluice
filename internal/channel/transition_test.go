@@ -31,7 +31,7 @@ func registerRuntime(t *testing.T, m *Manager, id string, mode ChannelMode) *Run
 		vodDone:  make(chan struct{}),
 		ingest:   &fakeIngest{},
 	}
-	rt.watcher = &dashingest.Watcher{}
+	rt.watcher = dashingest.NewWatcher(m.gwCfg, id, nil, rt.Index, nil)
 	rt.Source = dashSource{rt.watcher}
 	seedVODSource(t, rt)
 	rt.setConfig(Config{})
@@ -192,5 +192,5 @@ func seedVODSource(t *testing.T, rt *Runtime) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rt.watcher.SetParsedMPD(parsed, raw)
+	rt.watcher.Description().Accept(raw, parsed, nil, time.Now())
 }

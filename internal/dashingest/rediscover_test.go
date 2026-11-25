@@ -61,7 +61,7 @@ func TestRediscoverStatic(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	w.runCtx = ctx
-	w.processMPD(ctx, staticMPD(t))
+	w.processMPD(ctx, staticMPD(t), nil)
 	if got := waitQueued(broker, 10); len(got["v0"]) != 5 || len(got["v1"]) != 5 {
 		t.Fatalf("first pass queued %v, want five segments of each representation", got)
 	}
@@ -96,7 +96,7 @@ func TestRediscoverDynamicCoversTheWindow(t *testing.T) {
 	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
 	w, broker := newRestartWatcher(ci)
 	mpd := func() *imdp.ParsedMPD { return liveMPD(t, ast0, 10, 8) }
-	w.processMPD(context.Background(), mpd())
+	w.processMPD(context.Background(), mpd(), nil)
 	if got := drain(broker); len(got["p0"]) != 8 {
 		t.Fatalf("first poll queued %v, want 8 segments", got)
 	}
@@ -105,12 +105,12 @@ func TestRediscoverDynamicCoversTheWindow(t *testing.T) {
 		ci.Commit(index.RepRef{PeriodID: "p0", ASID: "0", RepID: "v0", MediaType: "video"},
 			index.SegmentState{SegNo: n, StartPTS: int64(n) * 2, EndPTS: int64(n)*2 + 2, Timescale: 1})
 	}
-	w.processMPD(context.Background(), mpd())
+	w.processMPD(context.Background(), mpd(), nil)
 	if got := drain(broker); !slices.Equal(got["p0"], []uint64{10, 13}) {
 		t.Errorf("next poll queued %v, want 10 and 13", got["p0"])
 	}
 	w.Rediscover([]string{queue.RepKey("ch", "p0", "0", "v0")})
-	w.processMPD(context.Background(), mpd())
+	w.processMPD(context.Background(), mpd(), nil)
 	got := drain(broker)["p0"]
 	slices.Sort(got)
 	if !slices.Equal(got, []uint64{10, 13, 16, 17}) {

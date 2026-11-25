@@ -11,11 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"sort"
 	"time"
 
+	"github.com/a840817a/sluice/internal/dashingest"
 	"github.com/a840817a/sluice/internal/hlskey"
 	"github.com/a840817a/sluice/internal/index"
 	imdp "github.com/a840817a/sluice/internal/mpd"
@@ -23,10 +23,7 @@ import (
 	"github.com/a840817a/sluice/internal/store"
 )
 
-const (
-	vodManifestFile = "manifest.mpd"
-	vodOriginFile   = "origin.mpd"
-)
+const vodManifestFile = "manifest.mpd"
 
 // vodAsset owns the files that make a completed channel restartable without
 // its origin, and nothing else does: what the VOD transition writes once
@@ -75,10 +72,13 @@ type vodArtifacts struct {
 	render   *presentation.Generator
 	serving  Serving
 	snapshot index.Snapshot
-	rawMPD   []byte
-	keys     *hlskey.Cache
-	// originMPD is what the VOD serves its DASH manifests from, and
-	// periodWarnings name the periods it had to leave out (vodOriginMPD).
+	// desc is the DASH channel's description, whose origin MPD a VOD restart
+	// reads back; nil for HLS.
+	desc *dashingest.Description
+	keys *hlskey.Cache
+	// originMPD is what the VOD serves its DASH manifests from, before the
+	// channel's decryption is applied (served), and periodWarnings name the
+	// periods it had to leave out (dashingest.Description.VOD).
 	originMPD      *imdp.ParsedMPD
 	periodWarnings []string
 }
@@ -94,14 +94,18 @@ func (v vodAsset) capture(rt *Runtime, candidate *index.ChannelIndex) (vodArtifa
 	}
 	sv := rt.servingAs(ModeVOD, candidate)
 	snapshot := candidate.Snapshot()
-	originMPD, periodWarnings := vodOriginMPD(sv.ParsedMPD, snapshot, v.dataDir, rt.ID)
+	desc := rt.description()
+	var originMPD *imdp.ParsedMPD
+	var periodWarnings []string
+	if desc != nil {
+		originMPD, periodWarnings = desc.VOD(snapshot)
+	}
 	// A period put back from its saved origin MPD still carries the
 	// ContentProtection of AdaptationSets this channel decrypted, and the
 	// representations it refused.
-	originMPD = rt.served(originMPD)
-	if originMPD != sv.ParsedMPD {
-		sv.ParsedMPD = originMPD
-		sv.Tracks = rt.tracks(originMPD)
+	if served := rt.served(originMPD); served != sv.ParsedMPD {
+		sv.ParsedMPD = served
+		sv.Tracks = rt.tracks(served)
 	}
 
 	a := vodArtifacts{
@@ -110,7 +114,7 @@ func (v vodAsset) capture(rt *Runtime, candidate *index.ChannelIndex) (vodArtifa
 		render:         v.render,
 		serving:        sv,
 		snapshot:       snapshot,
-		rawMPD:         append([]byte(nil), rt.ParsedMPDBytes()...),
+		desc:           desc,
 		originMPD:      originMPD,
 		periodWarnings: periodWarnings,
 	}
@@ -133,7 +137,7 @@ func (a vodArtifacts) persistDASHManifests() []string {
 	if a.serving.IsHLSSource {
 		return nil
 	}
-	if a.serving.ParsedMPD == nil || len(a.rawMPD) == 0 {
+	if a.serving.ParsedMPD == nil || a.desc == nil {
 		return []string{"save VOD artifacts: no final MPD captured"}
 	}
 	var warnings []string
@@ -143,7 +147,7 @@ func (a vodArtifacts) persistDASHManifests() []string {
 	} else if err := store.WriteDurable(filepath.Join(a.dir, vodManifestFile), manifestData, 0o644); err != nil {
 		warnings = append(warnings, fmt.Sprintf("write served manifest: %v", err))
 	}
-	if err := store.WriteDurable(filepath.Join(a.dir, vodOriginFile), a.rawMPD, 0o644); err != nil {
+	if err := a.desc.Persist(); err != nil {
 		warnings = append(warnings, fmt.Sprintf("write origin MPD: %v", err))
 	}
 	if len(warnings) == 0 {
@@ -196,33 +200,30 @@ func generateServedVODManifest(a vodArtifacts) ([]byte, error) {
 }
 
 // restoreOriginMPD reads back a DASH channel's last origin MPD, which the
-// transition saved, as the MPD its watcher holds. It is what a restart in VOD
-// needs that the index rebuild does not, and an error means the channel has
-// nothing to describe its stored media from. An HLS channel needs none.
+// transition saved, as the channel's description. It is what a restart in
+// VOD needs that the index rebuild does not, and an error means the channel
+// has nothing to describe its stored media from. An HLS channel needs none.
 func (v vodAsset) restoreOriginMPD(rt *Runtime) error {
 	if rt.watcher == nil {
 		return nil
 	}
-	raw, err := os.ReadFile(v.path(rt.ID, vodOriginFile))
+	d, err := dashingest.RestoreDescription(v.dataDir, rt.ID, rt.Index)
 	if err != nil {
-		return fmt.Errorf("origin MPD unavailable: %w", err)
+		return err
 	}
-	p, err := imdp.Parse(raw)
-	if err != nil {
-		return fmt.Errorf("origin MPD %s unreadable: %w", vodOriginFile, err)
-	}
-	rt.watcher.SetParsedMPD(p, raw)
+	rt.restoredDesc.Store(d)
 	return nil
 }
 
 // restorePeriods puts every stored period back into the origin MPD
-// restoreOriginMPD read (vodOriginMPD), once the runtime serves its VOD index.
+// restoreOriginMPD read (dashingest.Description.VOD), once the runtime serves
+// its VOD index.
 func (v vodAsset) restorePeriods(rt *Runtime) {
 	if rt.watcher == nil {
 		return
 	}
 	if vod := rt.VODIndex(); vod != nil {
-		merged, warnings := vodOriginMPD(rt.watcher.ParsedMPD(), vod.Snapshot(), v.dataDir, rt.ID)
+		merged, warnings := rt.description().VOD(vod.Snapshot())
 		for _, w := range warnings {
 			slog.Warn("VOD restore: "+w, "channel", rt.ID)
 		}

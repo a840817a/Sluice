@@ -14,7 +14,7 @@ import (
 func TestASegmentInFlightIsNotQueuedAgain(t *testing.T) {
 	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
 	w, broker := newRestartWatcher(ci)
-	w.processMPD(context.Background(), liveMPD(t, ast0, 1, 4))
+	w.processMPD(context.Background(), liveMPD(t, ast0, 1, 4), nil)
 
 	var slow = broker.Pop()
 	for a := broker.Pop(); a != nil; a = broker.Pop() {
@@ -25,7 +25,7 @@ func TestASegmentInFlightIsNotQueuedAgain(t *testing.T) {
 		t.Fatalf("first popped = %+v, want segment 1", slow)
 	}
 
-	w.processMPD(context.Background(), liveMPD(t, ast0, 1, 4))
+	w.processMPD(context.Background(), liveMPD(t, ast0, 1, 4), nil)
 	if got := drain(broker); len(got) != 0 {
 		t.Errorf("queued again while segment 1 is in flight: %v", got)
 	}

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	gocfg "github.com/a840817a/sluice/internal/config"
 	"github.com/a840817a/sluice/internal/dashingest"
 	"github.com/a840817a/sluice/internal/hlsingest"
 	"github.com/a840817a/sluice/internal/index"
@@ -46,9 +47,9 @@ func TestDASHSourceAnswersFromTheMPD(t *testing.T) {
 		{"finished asset", imdp.PresentationStatic, true, &SourceStatus{UpstreamType: "static"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w := &dashingest.Watcher{}
+			w := dashingest.NewWatcher(gocfg.Config{}, "c", nil, index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), nil)
 			if tc.mpdType != "" {
-				w.SetParsedMPD(&imdp.ParsedMPD{Type: tc.mpdType}, nil)
+				w.Description().Accept(nil, &imdp.ParsedMPD{Type: tc.mpdType}, nil, time.Now())
 			}
 			s := dashSource{w}
 			if got := s.FinishedAsset(); got != tc.wantFinished {
@@ -147,8 +148,8 @@ func TestStatusListsPeriodsInTimelineOrder(t *testing.T) {
 	for _, id := range []string{"b", "c", "a"} {
 		ci.Period(id)
 	}
-	w := &dashingest.Watcher{}
-	w.SetParsedMPD(&imdp.ParsedMPD{Periods: []*imdp.ParsedPeriod{{ID: "c"}, {ID: "a"}, {ID: "b"}}}, nil)
+	w := dashingest.NewWatcher(gocfg.Config{}, "c", nil, ci, nil)
+	w.Description().Accept(nil, &imdp.ParsedMPD{Periods: []*imdp.ParsedPeriod{{ID: "c"}, {ID: "a"}, {ID: "b"}}}, nil, time.Now())
 	rt := &Runtime{ID: "c", Index: ci, watcher: w}
 
 	for i := 0; i < 10; i++ { // map order varies run to run

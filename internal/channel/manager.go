@@ -85,6 +85,9 @@ type Runtime struct {
 	// which runs no ingest. Its origin MPD comes from the file the transition
 	// saved, read at start and again by a retried transition.
 	restored bool
+	// restoredDesc is the DASH description such a runtime read back from
+	// disk; its watcher never runs (description).
+	restoredDesc atomic.Pointer[dashingest.Description]
 	// vodWarnings lists the restart-safety steps that failed during the last
 	// VOD transition. They do not block completion, which is served from the
 	// in-memory index regardless; they tell an operator what a restart may lose.
@@ -94,7 +97,7 @@ type Runtime struct {
 	// HTTP handlers read them concurrently, so they are atomics rather than
 	// plain fields.
 	vodIndex          atomic.Pointer[index.ChannelIndex] // non-nil after a successful VOD transition
-	vodMPD            atomic.Pointer[imdp.ParsedMPD]     // DASH: what ParsedMPD returns once VOD (vodOriginMPD)
+	vodMPD            atomic.Pointer[imdp.ParsedMPD]     // DASH: what ParsedMPD returns once VOD (Description.VOD)
 	finalDuration     atomic.Int64                       // time.Duration: mediaPresentationDuration from finalMPD
 	staticIngestStart atomic.Pointer[time.Time]          // set when a static origin is first detected
 }
@@ -176,7 +179,7 @@ func (rt *Runtime) IsHLSSource() bool { return rt.hls != nil }
 
 // ParsedMPD returns the most recently fetched origin MPD, or nil for HLS
 // channels, which have no MPD at all. Once the channel is VOD it is that MPD
-// with every period the VOD index holds put back (vodOriginMPD).
+// with every period the VOD index holds put back (Description.VOD).
 //
 // On a DASH decrypt channel the AdaptationSets it decrypted carry no
 // ContentProtection, and the representations it refused are left out
@@ -187,10 +190,23 @@ func (rt *Runtime) ParsedMPD() *imdp.ParsedMPD {
 	if p := rt.vodMPD.Load(); p != nil {
 		return rt.served(p)
 	}
+	if d := rt.description(); d != nil {
+		return rt.served(d.Live())
+	}
+	return nil
+}
+
+// description returns a DASH channel's DASH description: the one a runtime
+// restored in VOD read back from disk, otherwise the one its watcher keeps.
+// It is nil for an HLS channel.
+func (rt *Runtime) description() *dashingest.Description {
+	if d := rt.restoredDesc.Load(); d != nil {
+		return d
+	}
 	if rt.watcher == nil {
 		return nil
 	}
-	return rt.served(rt.watcher.ParsedMPD())
+	return rt.watcher.Description()
 }
 
 // served is p as the channel serves it: p itself, unless the channel
@@ -200,16 +216,6 @@ func (rt *Runtime) served(p *imdp.ParsedMPD) *imdp.ParsedMPD {
 		return p
 	}
 	return rt.decrypt.Serve(p)
-}
-
-// ParsedMPDBytes returns the raw origin MPD XML, or nil for HLS channels. It
-// still carries every ContentProtection: it is saved for a VOD restart to
-// parse again, and never served.
-func (rt *Runtime) ParsedMPDBytes() []byte {
-	if rt.watcher == nil {
-		return nil
-	}
-	return rt.watcher.ParsedMPDBytes()
 }
 
 // Manager starts and stops channels at runtime.
@@ -335,7 +341,7 @@ func (m *Manager) start(parentCtx context.Context, id string, cfg Config) (*Runt
 	pl := newIngestPipeline(m.gwCfg, id, cfg, decrypt)
 	var parsedMPD func() *imdp.ParsedMPD
 	if pl.watcher != nil {
-		parsedMPD = pl.watcher.ParsedMPD
+		parsedMPD = pl.watcher.Description().Live
 	} else {
 		parsedMPD = func() *imdp.ParsedMPD { return nil }
 	}

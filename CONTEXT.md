@@ -16,6 +16,10 @@ _Avoid_: Upstream, CDN
 A channel's configured input: the origin URL of its manifest or playlist, and its protocol (DASH or HLS).
 _Avoid_: Upstream, feed
 
+**DASH description**:
+A DASH channel's origin MPD with each Period renamed to the gateway period its segments go to (ADR-0007): while ingesting, the origin's current MPD; once VOD, every period the gateway stored, each described by the origin MPD that listed it (ADR-0008).
+_Avoid_: Parsed MPD, upstream MPD (for the renamed one)
+
 ## Playback
 
 **Playback**:

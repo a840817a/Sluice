@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -37,20 +36,13 @@ type Watcher struct {
 	// "record nothing" — every Counters method tolerates a nil receiver.
 	prog *progress.Counters
 
-	mu           sync.Mutex
-	lastMPD      *imdp.ParsedMPD
-	lastMPDBytes []byte // raw XML bytes of the most recently fetched MPD
+	// desc is the channel's DASH description, which every fetched MPD is
+	// accepted into. Its lock is taken after mu, never before.
+	desc *Description
+
+	mu sync.Mutex
 	// lastKnown tracks the highest seen segment number per representation key.
 	lastKnown map[string]uint64
-	// generations maps an origin period ID to the restart generation of the
-	// gateway period its segments currently go to (ADR-0007).
-	generations map[string]int
-	// lastAST is the availabilityStartTime of the last dynamic MPD processed.
-	lastAST time.Time
-	// savedPeriods maps each gateway period whose origin MPD this watcher has
-	// saved to the representations that copy lists (periodContents), so a
-	// period's copy is rewritten only when the origin changes what it carries.
-	savedPeriods map[string]string
 	// firstMPD is called once the first MPD is processed (OnFirstMPD).
 	firstMPD func()
 	// runCtx is the context of the latest Run. It outlives a Run that
@@ -63,8 +55,8 @@ type Watcher struct {
 // SetProgress attaches the channel's progress counters. Must be called before Run.
 func (w *Watcher) SetProgress(p *progress.Counters) { w.prog = p }
 
-// OnFirstMPD has fn called once, when ParsedMPD first returns an MPD this
-// watcher read. Must be called before Run.
+// OnFirstMPD has fn called once, when Description().Live first returns an
+// MPD this watcher read. Must be called before Run.
 func (w *Watcher) OnFirstMPD(fn func()) { w.firstMPD = fn }
 
 // NewWatcher creates a Watcher for the given channel.
@@ -79,17 +71,20 @@ func NewWatcher(cfg config.Config, channelID string, origin *fetch.Origin, ci *i
 	lk, _ := snapshotTrackedSegments(channelID, ci)
 
 	return &Watcher{
-		cfg:          cfg,
-		ci:           ci,
-		broker:       broker,
-		channelID:    channelID,
-		origin:       origin,
-		lastKnown:    lk,
-		generations:  make(map[string]int),
-		savedPeriods: make(map[string]string),
-		client:       &http.Client{Timeout: 10 * time.Second},
+		cfg:       cfg,
+		ci:        ci,
+		broker:    broker,
+		channelID: channelID,
+		origin:    origin,
+		desc:      NewDescription(cfg.Store.DataDir, channelID, ci),
+		lastKnown: lk,
+		client:    &http.Client{Timeout: 10 * time.Second},
 	}
 }
+
+// Description returns the channel's DASH description, which this watcher
+// keeps current while it runs.
+func (w *Watcher) Description() *Description { return w.desc }
 
 // Run starts the watcher loop. It fetches the MPD once immediately, then
 // re-polls according to MinimumUpdatePeriod (dynamic) or returns after
@@ -98,13 +93,13 @@ func (w *Watcher) Run(ctx context.Context) error {
 	w.mu.Lock()
 	w.runCtx = ctx
 	w.mu.Unlock()
-	p, err := w.fetchMPD(ctx)
+	p, raw, err := w.fetchMPD(ctx)
 	if err != nil {
 		w.prog.SetSourceError("manifest", err.Error())
 		return fmt.Errorf("initial MPD fetch: %w", err)
 	}
 	w.prog.ClearSourceError()
-	w.processMPD(ctx, p)
+	w.processMPD(ctx, p, raw)
 
 	if p.Type == imdp.PresentationStatic {
 		return nil // static: one-shot
@@ -125,7 +120,7 @@ func (w *Watcher) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
-			p, err := w.fetchMPD(ctx)
+			p, raw, err := w.fetchMPD(ctx)
 			if err != nil {
 				slog.Warn("MPD poll failed",
 					"channel", w.channelID,
@@ -139,7 +134,7 @@ func (w *Watcher) Run(ctx context.Context) error {
 				continue
 			}
 			w.prog.ClearSourceError()
-			w.processMPD(ctx, p)
+			w.processMPD(ctx, p, raw)
 			// The stream ended: the origin now describes a finished asset.
 			// Returning nil is how a source reports "ingest complete" — the
 			// channel manager turns that into the VOD transition, the same way
@@ -197,7 +192,7 @@ func (w *Watcher) Rediscover(repKeys []string) {
 			delete(w.lastKnown, k)
 		}
 	}
-	p, ctx := w.lastMPD, w.runCtx
+	p, ctx := w.desc.Live(), w.runCtx
 	if p == nil || p.Type != imdp.PresentationStatic || ctx == nil || ctx.Err() != nil {
 		return
 	}
@@ -235,79 +230,51 @@ func (w *Watcher) rediscoverStatic(ctx context.Context, p *imdp.ParsedMPD, want 
 // It is the DASH answer to the same question EndListProgress answers for HLS:
 // has the origin declared the stream finished yet.
 func (w *Watcher) UpstreamType() string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.lastMPD == nil {
+	p := w.desc.Live()
+	if p == nil {
 		return ""
 	}
-	return string(w.lastMPD.Type)
+	return string(p.Type)
 }
 
-// ParsedMPD returns the most recently fetched ParsedMPD (nil if none yet).
-func (w *Watcher) ParsedMPD() *imdp.ParsedMPD {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.lastMPD
-}
-
-// ParsedMPDBytes returns the raw XML bytes of the most recently fetched MPD.
-func (w *Watcher) ParsedMPDBytes() []byte {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.lastMPDBytes
-}
-
-// SetParsedMPD injects a pre-parsed MPD and its raw bytes without fetching.
-// Used when restoring a VOD channel from disk so ParsedMPD() is non-nil
-// even though the watcher never runs.
-func (w *Watcher) SetParsedMPD(p *imdp.ParsedMPD, raw []byte) {
-	w.mu.Lock()
-	for _, period := range p.Periods {
-		period.ID = index.RestartPeriodID(period.ID, w.generation(period.ID))
-	}
-	w.lastMPD = p
-	w.lastMPDBytes = raw
-	w.mu.Unlock()
-}
-
-func (w *Watcher) fetchMPD(ctx context.Context) (*imdp.ParsedMPD, error) {
+// fetchMPD fetches the origin's MPD and returns it parsed and as raw bytes.
+func (w *Watcher) fetchMPD(ctx context.Context) (*imdp.ParsedMPD, []byte, error) {
 	data, err := w.origin.Get(ctx, w.client, w.cfg.Origin.SourceURL, fetch.MaxManifestBytes)
 	if se := (*fetch.StatusError)(nil); errors.As(err, &se) {
-		return nil, fmt.Errorf("origin MPD status %d", se.Code)
+		return nil, nil, fmt.Errorf("origin MPD status %d", se.Code)
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	p, err := imdp.Parse(data)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	w.mu.Lock()
-	w.lastMPDBytes = data
-	w.mu.Unlock()
-	return p, nil
+	return p, data, nil
 }
 
-func (w *Watcher) processMPD(ctx context.Context, p *imdp.ParsedMPD) {
+// processMPD accepts origin, parsed from raw, into the description and
+// enqueues the segments the accepted MPD lists.
+func (w *Watcher) processMPD(ctx context.Context, origin *imdp.ParsedMPD, raw []byte) {
 	now := time.Now()
 	presentMax, knownSegs := snapshotTrackedSegments(w.channelID, w.ci)
 
 	w.mu.Lock()
-	w.adoptPeriods(p, presentMax, now)
-	w.lastMPD = p
 	first := w.firstMPD
 	w.firstMPD = nil
-	toSave := w.periodsToSave(p)
-	raw := w.lastMPDBytes
 	snapshot := make(map[string]uint64, len(w.lastKnown))
 	for k, v := range w.lastKnown {
 		snapshot[k] = v
 	}
 	w.mu.Unlock()
+	// What the gateway holds or has queued for a representation, from which
+	// Accept starts a restart period (ADR-0007). It reads only copies:
+	// Accept must not take w.mu.
+	held := func(k string) uint64 { return max(presentMax[k], snapshot[k]) }
+	p := w.desc.Accept(raw, origin, held, now)
 	if first != nil {
 		first()
 	}
-	w.savePeriodMPDs(toSave, raw)
 
 	tasks, truncated := w.discoverTasks(ctx, p, now, snapshot, presentMax, knownSegs)
 
@@ -377,152 +344,6 @@ func (w *Watcher) discoverTasks(ctx context.Context, p *imdp.ParsedMPD, now time
 	// unplayable until the end.
 	sort.SliceStable(tasks, func(i, j int) bool { return tasks[i].Priority < tasks[j].Priority })
 	return tasks, truncated
-}
-
-// adoptPeriods renames p's periods to the gateway periods their segments go
-// to, starting a new one for each period the origin has restarted (ADR-0007).
-//
-// A gateway period's identity is the origin's Period ID only until the origin
-// restarts its numbering inside that Period. Left under the same ID, the
-// restarted stream's segments land in the period that holds the old ones:
-// lower numbers are taken for holes and backfilled into it, higher ones are
-// appended after it with timestamps that run backwards, and its playlists
-// splice the two streams together.
-//
-// A dynamic origin period has restarted when any of its representations
-// lists a highest segment number below one the gateway already holds or has
-// queued for it — a live edge never moves backwards — or when the MPD's
-// availabilityStartTime changed since the last MPD this watcher processed.
-// The second catches a restart that kept its numbering, but only while the
-// gateway runs: the previous value is not persisted. now places a dynamic
-// MPD's live window.
-//
-// Caller holds w.mu.
-func (w *Watcher) adoptPeriods(p *imdp.ParsedMPD, presentMax map[string]uint64, now time.Time) {
-	dynamic := p.Type == imdp.PresentationDynamic
-	astChanged := dynamic && !w.lastAST.IsZero() && !p.AvailabilityStartTime.Equal(w.lastAST)
-	if dynamic {
-		w.lastAST = p.AvailabilityStartTime
-	}
-	for _, period := range p.Periods {
-		origin := period.ID
-		gen := w.generation(origin)
-		id := index.RestartPeriodID(origin, gen)
-		if dynamic && w.restarted(p, period, id, presentMax, astChanged, now) {
-			gen++
-			w.generations[origin] = gen
-			id = index.RestartPeriodID(origin, gen)
-			slog.Info("origin restarted its numbering; starting a new period",
-				"channel", w.channelID, "origin_period", origin, "period", id)
-		}
-		period.ID = id
-	}
-}
-
-// periodsToSave returns the gateway periods of p whose saved origin MPD is
-// missing or lists other representations than p does, and records p's as
-// saved.
-//
-// Caller holds w.mu.
-func (w *Watcher) periodsToSave(p *imdp.ParsedMPD) map[string]string {
-	var out map[string]string
-	for _, period := range p.Periods {
-		contents := periodContents(period)
-		if w.savedPeriods[period.ID] == contents {
-			continue
-		}
-		w.savedPeriods[period.ID] = contents
-		if out == nil {
-			out = make(map[string]string)
-		}
-		out[period.ID] = contents
-	}
-	return out
-}
-
-// periodContents names the AdaptationSets and representations a period lists.
-func periodContents(period *imdp.ParsedPeriod) string {
-	var b strings.Builder
-	for _, as := range period.AdaptationSets {
-		b.WriteString(as.ID)
-		for _, rep := range as.Representations {
-			b.WriteString("/" + rep.ID)
-		}
-		b.WriteString(";")
-	}
-	return b.String()
-}
-
-// savePeriodMPDs writes raw, the origin MPD that lists periods, into each
-// period's directory. A VOD transition reads the copy back to describe a
-// period the origin's last MPD no longer lists: one that rolled off it, or
-// the gateway period an origin restart ended (ADR-0008).
-//
-// A failed write is logged and retried on the next MPD; the copy is a
-// fallback for the VOD manifests, not something ingest depends on.
-func (w *Watcher) savePeriodMPDs(periods map[string]string, raw []byte) {
-	if len(periods) == 0 || len(raw) == 0 || w.cfg.Store.DataDir == "" {
-		return
-	}
-	for id, contents := range periods {
-		path := store.PeriodOriginMPDPath(w.cfg.Store.DataDir, w.channelID, id)
-		if err := store.Write(path, raw); err != nil {
-			slog.Warn("save period origin MPD failed", "channel", w.channelID, "period", id, "err", err)
-			w.mu.Lock()
-			if w.savedPeriods[id] == contents {
-				delete(w.savedPeriods, id)
-			}
-			w.mu.Unlock()
-		}
-	}
-}
-
-// generation returns the restart generation origin's segments currently go
-// to. The first time an origin period is seen it is the latest generation the
-// index already holds, so a gateway restart resumes the period it left off in
-// rather than writing a restarted stream back into the old one.
-//
-// Caller holds w.mu.
-func (w *Watcher) generation(origin string) int {
-	if gen, ok := w.generations[origin]; ok {
-		return gen
-	}
-	gen := 0
-	if w.ci != nil {
-		for _, id := range w.ci.PeriodIDs() {
-			if g, ok := index.RestartGeneration(id, origin); ok && g > gen {
-				gen = g
-			}
-		}
-	}
-	if w.generations == nil {
-		w.generations = make(map[string]int)
-	}
-	w.generations[origin] = gen
-	return gen
-}
-
-// restarted reports whether the origin has restarted period since the
-// gateway started gateway period periodID for it: the gateway holds or has
-// queued segments there, and either the MPD's availabilityStartTime changed
-// or a representation lists a highest segment number at now below the
-// highest the gateway holds or has queued for it.
-func (w *Watcher) restarted(p *imdp.ParsedMPD, period *imdp.ParsedPeriod, periodID string, presentMax map[string]uint64, astChanged bool, now time.Time) bool {
-	holds, movedBack := false, false
-	for _, as := range period.AdaptationSets {
-		for _, rep := range as.Representations {
-			k := repKey(w.channelID, periodID, as.ID, rep.ID)
-			held := max(presentMax[k], w.lastKnown[k])
-			if held == 0 {
-				continue
-			}
-			holds = true
-			if listed, ok := p.Addressing("", period, as, rep).HighestListed(now); ok && listed < held {
-				movedBack = true
-			}
-		}
-	}
-	return holds && (astChanged || movedBack)
 }
 
 // discoverSegmentBaseTasks fetches sidx boxes for all SegmentBase representations
