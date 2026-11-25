@@ -9,6 +9,7 @@ import (
 	"github.com/a840817a/sluice/internal/hlsdesc"
 	"github.com/a840817a/sluice/internal/hlskey"
 	"github.com/a840817a/sluice/internal/index"
+	"github.com/a840817a/sluice/internal/index/indextest"
 )
 
 const ts90k = 90000
@@ -57,20 +58,21 @@ type testPeriod struct {
 
 // timeline publishes periods, in this order, through an index as ingest
 // does, and reads representation v0's Timeline back.
-func timeline(periods ...testPeriod) []index.TimelinePeriod {
+func timeline(t testing.TB, periods ...testPeriod) []index.TimelinePeriod {
+	t.Helper()
 	ci := index.NewChannelIndex(index.PublishImmediately)
 	var order []string
 	for _, p := range periods {
-		rep := ci.Period(p.id).AS("0").Rep("v0", 0)
+		ref := index.RepRef{PeriodID: p.id, ASID: "0", RepID: "v0"}
 		cutoff := math.Inf(1)
 		for _, s := range p.segs {
-			rep.RestorePublished(s)
+			indextest.Publish(t, ci, indextest.Segs(ref, s)...)
 			if s.SegNo >= p.present {
 				cutoff = math.Min(cutoff, s.EndSec())
 			}
 		}
 		if p.present > 0 {
-			rep.ExpireOlderThan(cutoff)
+			ci.FindRep(p.id, "0", "v0").ExpireOlderThan(cutoff)
 		}
 		order = append(order, p.id)
 	}
@@ -79,8 +81,9 @@ func timeline(periods ...testPeriod) []index.TimelinePeriod {
 
 // inPeriod puts segs in the single period "p0", which is what every
 // single-period test here means.
-func inPeriod(segs []index.SegmentState) []index.TimelinePeriod {
-	return timeline(testPeriod{id: "p0", segs: segs})
+func inPeriod(t testing.TB, segs []index.SegmentState) []index.TimelinePeriod {
+	t.Helper()
+	return timeline(t, testPeriod{id: "p0", segs: segs})
 }
 
 func TestMediaLiveBasics(t *testing.T) {
@@ -89,7 +92,7 @@ func TestMediaLiveBasics(t *testing.T) {
 		seg(101, 6, 6),
 		seg(102, 12, 5.5),
 	}
-	out := string(Media(inPeriod(segs), mediaOpts()))
+	out := string(Media(inPeriod(t, segs), mediaOpts()))
 
 	for _, want := range []string{
 		"#EXTM3U",
@@ -131,7 +134,7 @@ func TestMediaLiveFollowsLiveEdgeAcrossAHole(t *testing.T) {
 		seg(102, 12, 6),
 		seg(103, 18, 6),
 	}
-	out := string(Media(inPeriod(segs), mediaOpts()))
+	out := string(Media(inPeriod(t, segs), mediaOpts()))
 
 	if !strings.Contains(out, "#EXT-X-MEDIA-SEQUENCE:102") {
 		t.Errorf("want MEDIA-SEQUENCE 102 (run after the hole):\n%s", out)
@@ -154,7 +157,7 @@ func TestMediaNeverEmitsAcrossAGap(t *testing.T) {
 	}
 	opts := mediaOpts()
 	opts.VOD = true
-	out := string(Media(inPeriod(segs), opts))
+	out := string(Media(inPeriod(t, segs), opts))
 
 	first := lineAfter(t, out, "#EXTINF:6.000000")
 	if !strings.HasSuffix(first, "/1.ts") {
@@ -172,7 +175,7 @@ func TestMediaVOD(t *testing.T) {
 	segs := []index.SegmentState{seg(0, 0, 4), seg(1, 4, 4)}
 	opts := mediaOpts()
 	opts.VOD = true
-	out := string(Media(inPeriod(segs), opts))
+	out := string(Media(inPeriod(t, segs), opts))
 
 	for _, want := range []string{
 		"#EXT-X-PLAYLIST-TYPE:VOD",
@@ -192,7 +195,7 @@ func TestMediaWindowKeepsNewestSegments(t *testing.T) {
 	}
 	opts := mediaOpts()
 	opts.WindowSegments = 3
-	out := string(Media(inPeriod(segs), opts))
+	out := string(Media(inPeriod(t, segs), opts))
 
 	if n := strings.Count(out, "#EXTINF:"); n != 3 {
 		t.Errorf("emitted %d segments, want 3", n)
@@ -213,7 +216,7 @@ func TestMediaFMP4EmitsMapAndVersion6(t *testing.T) {
 	s := seg(1, 0, 4)
 	s.Path = "/data/ch1/periods/p0/video_0/v0/1.m4s"
 	s.InitPath = "/data/ch1/periods/p0/video_0/v0/init.mp4"
-	out := string(Media(inPeriod([]index.SegmentState{s}), mediaOpts()))
+	out := string(Media(inPeriod(t, []index.SegmentState{s}), mediaOpts()))
 
 	if !strings.Contains(out, "#EXT-X-VERSION:6") {
 		t.Errorf("fMP4 playlist must declare version 6:\n%s", out)
@@ -230,7 +233,7 @@ func TestMediaFMP4EmitsMapAndVersion6(t *testing.T) {
 func TestMediaEmitsDiscontinuity(t *testing.T) {
 	s1, s2 := seg(10, 0, 6), seg(11, 6, 6)
 	s2.Discontinuity = true
-	out := string(Media(inPeriod([]index.SegmentState{s1, s2}), mediaOpts()))
+	out := string(Media(inPeriod(t, []index.SegmentState{s1, s2}), mediaOpts()))
 
 	idxDisc := strings.Index(out, "#EXT-X-DISCONTINUITY\n")
 	idxSeg11 := strings.Index(out, "/segments/p0/v0/11.ts")
@@ -333,7 +336,7 @@ func TestMediaEmitsKeyForEncryptedSegments(t *testing.T) {
 		encSeg(0, 0, 6, "https://drm.example.com/k1.bin", testIV(1)),
 		encSeg(1, 6, 6, "https://drm.example.com/k1.bin", testIV(2)),
 	}
-	out := string(Media(inPeriod(segs), keyOpts()))
+	out := string(Media(inPeriod(t, segs), keyOpts()))
 
 	if !strings.Contains(out, "#EXT-X-KEY:METHOD=AES-128") {
 		t.Fatalf("no EXT-X-KEY emitted:\n%s", out)
@@ -362,7 +365,7 @@ func TestMediaReEmitsKeyOnRotationAndPerDistinctIV(t *testing.T) {
 		encSeg(1, 6, 6, "https://drm.example.com/k1.bin", testIV(2)),
 		encSeg(2, 12, 6, "https://drm.example.com/k2.bin", testIV(3)),
 	}
-	out := string(Media(inPeriod(segs), keyOpts()))
+	out := string(Media(inPeriod(t, segs), keyOpts()))
 
 	// Every segment has its own IV, so each needs its own EXT-X-KEY line.
 	if n := strings.Count(out, "#EXT-X-KEY:METHOD=AES-128"); n != 3 {
@@ -381,7 +384,7 @@ func TestMediaEmitsKeyNoneWhenEncryptionStops(t *testing.T) {
 		encSeg(0, 0, 6, "https://drm.example.com/k1.bin", testIV(1)),
 		seg(1, 6, 6), // clear
 	}
-	out := string(Media(inPeriod(segs), keyOpts()))
+	out := string(Media(inPeriod(t, segs), keyOpts()))
 
 	if !strings.Contains(out, "#EXT-X-KEY:METHOD=NONE") {
 		t.Errorf("METHOD=NONE not emitted when encryption stops:\n%s", out)
@@ -394,7 +397,7 @@ func TestMediaEmitsKeyNoneWhenEncryptionStops(t *testing.T) {
 func TestMediaEmitsNoKeyForCleartextSegments(t *testing.T) {
 	// Decrypt-on-ingest channels store cleartext, so the playlist must carry no
 	// key information at all.
-	out := string(Media(inPeriod([]index.SegmentState{seg(0, 0, 6), seg(1, 6, 6)}), keyOpts()))
+	out := string(Media(inPeriod(t, []index.SegmentState{seg(0, 0, 6), seg(1, 6, 6)}), keyOpts()))
 	if strings.Contains(out, "EXT-X-KEY") {
 		t.Errorf("cleartext playlist must not contain EXT-X-KEY:\n%s", out)
 	}
@@ -405,7 +408,7 @@ func TestMediaOmitsKeyWithoutProxyBase(t *testing.T) {
 	// left out rather than pointing players at the key server.
 	o := mediaOpts()
 	o.KeyProxyBase = ""
-	out := string(Media(inPeriod([]index.SegmentState{
+	out := string(Media(inPeriod(t, []index.SegmentState{
 		encSeg(0, 0, 6, "https://drm.example.com/k1.bin", testIV(1)),
 	}), o))
 
@@ -483,7 +486,7 @@ func TestMediaVTTSegmentExtension(t *testing.T) {
 	// A WebVTT subtitle segment must be referenced with its .vtt extension.
 	s := seg(0, 0, 4)
 	s.Path = "/data/ch1/periods/0/text_2/s0/0.vtt"
-	out := string(Media(inPeriod([]index.SegmentState{s}), MediaOptions{
+	out := string(Media(inPeriod(t, []index.SegmentState{s}), MediaOptions{
 		GatewayBaseURL: "https://gw.example.com", ChannelID: "ch1", RepID: "s0", TargetDuration: 4,
 	}))
 	if !strings.Contains(out, "/segments/p0/s0/0.vtt") {

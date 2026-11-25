@@ -41,7 +41,7 @@ func TestLocalMediaNamesEverySegmentOnDisk(t *testing.T) {
 		})
 	}
 
-	data, err := LocalMedia(inPeriod(segs), channelDir, nil)
+	data, err := LocalMedia(inPeriod(t, segs), channelDir, nil)
 	if err != nil {
 		t.Fatalf("LocalMedia: %v", err)
 	}

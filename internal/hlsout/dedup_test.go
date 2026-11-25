@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/a840817a/sluice/internal/index"
+	"github.com/a840817a/sluice/internal/index/indextest"
 )
 
 func run(segs []index.SegmentState) []uint64 {
@@ -66,9 +67,9 @@ func TestMediaPlaylistHasNoDuplicateSegments(t *testing.T) {
 	ci := index.NewChannelIndex(index.PublishImmediately)
 	for as, nos := range map[string][]uint64{"0": {5, 6, 7}, "1": {6}} {
 		for _, n := range nos {
-			ci.Period("p0").AS(as).Rep("v0", 0).RestorePublished(index.SegmentState{
+			indextest.Publish(t, ci, indextest.Segs(index.RepRef{PeriodID: "p0", ASID: as, RepID: "v0"}, index.SegmentState{
 				SegNo: n, StartPTS: int64(n) * 90000, EndPTS: int64(n+1) * 90000, Timescale: 90000, Path: "/x.m4s",
-			})
+			})...)
 		}
 	}
 
