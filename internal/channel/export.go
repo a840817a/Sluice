@@ -12,7 +12,7 @@ import (
 )
 
 // exportView describes rt (nil: a channel that is not running) to Inspect.
-func (m *Manager) exportView(rt *Runtime) export.View {
+func (m *Manager) exportView(rt *channelRuntime) export.View {
 	v := export.View{Free: m.exports.Free}
 	if rt == nil {
 		return v

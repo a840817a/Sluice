@@ -23,7 +23,7 @@ func newTestManager(t *testing.T, gwCfg gocfg.Config) *Manager {
 // configuration is in the store first. A channel already stored keeps its
 // stored configuration there, so a test that seeded the store controls what
 // a restart reads back. Like start it is idempotent.
-func (m *Manager) startForTest(ctx context.Context, id string, cfg Config) (*Runtime, error) {
+func (m *Manager) startForTest(ctx context.Context, id string, cfg Config) (*channelRuntime, error) {
 	defer m.lockOperation(id)()
 	if _, ok := m.store.Get(id); !ok {
 		if err := m.store.Put(id, cfg); err != nil {

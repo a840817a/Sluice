@@ -18,20 +18,20 @@ import (
 // registerRuntime puts a minimal running channel into the manager without going
 // through Start, which would need a real origin and an ingest pipeline.
 // A source snapshot supplies the required restart artifacts without network I/O.
-func registerRuntime(t *testing.T, m *Manager, id string, mode ChannelMode) *Runtime {
+func registerRuntime(t *testing.T, m *Manager, id string, mode ChannelMode) *channelRuntime {
 	t.Helper()
 	_, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	rt := &Runtime{
-		ID:       id,
-		Index:    index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}),
-		Progress: progress.New(),
-		cancel:   cancel,
-		vodDone:  make(chan struct{}),
-		ingest:   &fakeIngest{},
+	rt := &channelRuntime{
+		ID:        id,
+		liveIndex: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}),
+		Progress:  progress.New(),
+		cancel:    cancel,
+		vodDone:   make(chan struct{}),
+		ingest:    &fakeIngest{},
 	}
-	rt.watcher = dashingest.NewWatcher(m.gwCfg, id, nil, rt.Index, nil)
+	rt.watcher = dashingest.NewWatcher(m.gwCfg, id, nil, rt.liveIndex, nil)
 	rt.Source = dashSource{rt.watcher}
 	seedVODSource(t, rt)
 	rt.setConfig(Config{})
@@ -185,7 +185,7 @@ func TestTransitionToVODRacesStopSafely(t *testing.T) {
 	}
 }
 
-func seedVODSource(t *testing.T, rt *Runtime) {
+func seedVODSource(t *testing.T, rt *channelRuntime) {
 	t.Helper()
 	raw := []byte(`<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT0S"><Period id="0"/></MPD>`)
 	parsed, err := imdp.Parse(raw)

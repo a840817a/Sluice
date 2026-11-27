@@ -96,7 +96,7 @@ func managerWithStore(t *testing.T) (*Manager, *Store, string) {
 }
 
 // waitForMode blocks until the channel reaches mode, or fails the test.
-func waitForMode(t *testing.T, rt *Runtime, want ChannelMode, within time.Duration) {
+func waitForMode(t *testing.T, rt *channelRuntime, want ChannelMode, within time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(within)
 	for time.Now().Before(deadline) {

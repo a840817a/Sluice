@@ -85,7 +85,7 @@ func copyFile(t *testing.T, from, to string) {
 
 // vodChannel starts channel id as a VOD restored from the media seeded in
 // dataDir and returns its manager and runtime.
-func vodChannel(t *testing.T, id string, seed func(dataDir string)) (*Manager, *Runtime, string) {
+func vodChannel(t *testing.T, id string, seed func(dataDir string)) (*Manager, *channelRuntime, string) {
 	t.Helper()
 	dataDir := t.TempDir()
 	if seed != nil {

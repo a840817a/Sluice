@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-func managerForConfigUpdate(t *testing.T, id string, cfg Config) (*Manager, *Store, *Runtime) {
+func managerForConfigUpdate(t *testing.T, id string, cfg Config) (*Manager, *Store, *channelRuntime) {
 	t.Helper()
 	gwCfg := configForTest(t)
 	store, err := NewStore(filepath.Join(gwCfg.Store.DataDir, "channels.json"))
@@ -97,7 +97,7 @@ func TestUpdateConfigRestartJoinsPendingVODTransition(t *testing.T) {
 
 // completeVODWhenStopped makes rt finish a VOD transition only once Stop
 // cancels it, so the transition commits while Stop is joining it.
-func completeVODWhenStopped(t *testing.T, m *Manager, rt *Runtime) {
+func completeVODWhenStopped(t *testing.T, m *Manager, rt *channelRuntime) {
 	t.Helper()
 	seedVODSource(t, rt)
 	stopping := make(chan struct{})

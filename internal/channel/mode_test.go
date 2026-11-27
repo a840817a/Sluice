@@ -8,7 +8,7 @@ import (
 
 // driveMode moves rt from its current mode to want through legal transitions
 // only, so a test cannot set up a state the channel could never reach.
-func driveMode(t *testing.T, rt *Runtime, want ChannelMode) {
+func driveMode(t *testing.T, rt *channelRuntime, want ChannelMode) {
 	t.Helper()
 	step := func(name string, f func() (ChannelMode, bool)) {
 		t.Helper()

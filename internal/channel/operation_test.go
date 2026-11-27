@@ -136,7 +136,7 @@ func TestStartWaitsForSameChannelStop(t *testing.T) {
 
 	startDone := make(chan struct{})
 	type startResult struct {
-		rt  *Runtime
+		rt  *channelRuntime
 		err error
 	}
 	started := make(chan startResult, 1)

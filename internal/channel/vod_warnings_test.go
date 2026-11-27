@@ -56,7 +56,7 @@ func warningsManager(t *testing.T) (*Manager, *Store, gocfg.Config) {
 	return m, st, cfg
 }
 
-func requireVODWithWarning(t *testing.T, m *Manager, rt *Runtime, done <-chan struct{}, want string) {
+func requireVODWithWarning(t *testing.T, m *Manager, rt *channelRuntime, done <-chan struct{}, want string) {
 	t.Helper()
 	select {
 	case <-done:
@@ -231,7 +231,7 @@ func TestVODRebuildFailureKeepsCheckpointWarnings(t *testing.T) {
 
 // unreadablePeriodsRuntime registers a live runtime whose media directory
 // cannot be listed: the media checkpoint warns and the rebuild then fails.
-func unreadablePeriodsRuntime(t *testing.T) (*Manager, *Runtime, string) {
+func unreadablePeriodsRuntime(t *testing.T) (*Manager, *channelRuntime, string) {
 	t.Helper()
 	m := managerForTransition(t)
 	t.Cleanup(m.StopAll)

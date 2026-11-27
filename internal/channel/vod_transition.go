@@ -36,10 +36,10 @@ import (
 // a new attempt.
 type vodTransition struct {
 	m  *Manager
-	rt *Runtime
+	rt *channelRuntime
 }
 
-func newVODTransition(m *Manager, rt *Runtime) *vodTransition {
+func newVODTransition(m *Manager, rt *channelRuntime) *vodTransition {
 	return &vodTransition{m: m, rt: rt}
 }
 
@@ -179,7 +179,7 @@ func (t *vodTransition) publish(finalMPD *imdp.ParsedMPD) vodOutcome {
 // through a transition or restarted in VOD; transitioned says which, because
 // only a transition changes the mode. The index is stored before the mode
 // changes, so a reader never sees VOD without the index that goes with it.
-func (rt *Runtime) enterVOD(vodCI *index.ChannelIndex, transitioned bool) {
+func (rt *channelRuntime) enterVOD(vodCI *index.ChannelIndex, transitioned bool) {
 	rt.vodOnce.Do(func() {
 		rt.vodIndex.Store(vodCI)
 		if transitioned {
@@ -205,7 +205,7 @@ func (rt *Runtime) enterVOD(vodCI *index.ChannelIndex, transitioned bool) {
 
 // recordVODWarnings logs a VOD transition attempt's warnings and publishes them
 // in the channel status.
-func recordVODWarnings(rt *Runtime, warnings []string) {
+func recordVODWarnings(rt *channelRuntime, warnings []string) {
 	for _, w := range warnings {
 		slog.Warn("VOD transition step failed", "channel", rt.ID, "warning", w)
 	}
@@ -225,7 +225,7 @@ func staticIngestShortfall(snap progress.Snapshot, dropped uint64) (short bool, 
 	return stored < expected || dropped > 0, stored, expected
 }
 
-func logStaticIngestShortfall(rt *Runtime) {
+func logStaticIngestShortfall(rt *channelRuntime) {
 	if rt.Broker == nil {
 		return
 	}

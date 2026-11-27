@@ -16,7 +16,7 @@ import (
 // goroutine of the runtime it is counted in rt.wg, so m.mu must be held with
 // rt published. A VOD channel's saved manifest is rewritten after each
 // AdaptationSet it converts.
-func (m *Manager) launchConversions(ctx context.Context, rt *Runtime) {
+func (m *Manager) launchConversions(ctx context.Context, rt *channelRuntime) {
 	if rt.decrypt == nil {
 		return
 	}
@@ -36,7 +36,7 @@ func (m *Manager) launchConversions(ctx context.Context, rt *Runtime) {
 // While rt ingests and its watcher has not read an MPD yet, they are
 // unknown; the watcher wakes the registry once it has (attachSource). A VOD
 // without an MPD lists none: its stored representations are all there is.
-func (rt *Runtime) listedReps(as dashdecrypt.ASKey) ([]string, bool) {
+func (rt *channelRuntime) listedReps(as dashdecrypt.ASKey) ([]string, bool) {
 	p := rt.ParsedMPD()
 	if p == nil {
 		return nil, rt.Mode() == ModeVOD
@@ -62,7 +62,7 @@ func (rt *Runtime) listedReps(as dashdecrypt.ASKey) ([]string, bool) {
 // processor's goroutine while it ingests, and otherwise under mediaMu, which
 // keeps it apart from the VOD transition. The processor stops for good when
 // the VOD transition joins it, and a runtime started in VOD never runs one.
-func (rt *Runtime) exclusiveMedia(ctx context.Context, fn func() error) error {
+func (rt *channelRuntime) exclusiveMedia(ctx context.Context, fn func() error) error {
 	if rt.processor != nil {
 		err := rt.processor.Exclusive(ctx, fn)
 		if !errors.Is(err, pipeline.ErrStopped) || ctx.Err() != nil {
@@ -80,7 +80,7 @@ func (rt *Runtime) exclusiveMedia(ctx context.Context, fn func() error) error {
 // afterConversion rewrites what a VOD channel saved from its manifest, now
 // that an AdaptationSet it describes is clear. What is served follows on its
 // own: ParsedMPD strips the ContentProtection by the registry's generation.
-func (m *Manager) afterConversion(rt *Runtime) {
+func (m *Manager) afterConversion(rt *channelRuntime) {
 	rt.mediaMu.Lock()
 	defer rt.mediaMu.Unlock()
 	if rt.Mode() != ModeVOD || rt.ParsedMPD() == nil {
@@ -102,7 +102,7 @@ func (m *Manager) afterConversion(rt *Runtime) {
 
 // urlVersion is what presentation.Channel.URLVersion is for rt: nil unless
 // rt decrypts.
-func (rt *Runtime) urlVersion() func(periodID, asID, repID string) uint64 {
+func (rt *channelRuntime) urlVersion() func(periodID, asID, repID string) uint64 {
 	if rt.decrypt == nil {
 		return nil
 	}

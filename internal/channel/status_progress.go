@@ -59,7 +59,7 @@ type ProgressStats struct {
 
 // buildProgress snapshots a runtime's counters. Returns nil when the channel has
 // none, which keeps the field absent for a channel that is not running.
-func buildProgress(rt *Runtime) *ProgressStats {
+func buildProgress(rt *channelRuntime) *ProgressStats {
 	if rt.Progress == nil {
 		return nil
 	}

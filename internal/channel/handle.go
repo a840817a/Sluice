@@ -5,10 +5,10 @@ import "context"
 // Handle is what the rest of the gateway may do with a running channel:
 // read what it serves and fetch the files behind that. It cannot change the
 // channel or reach its ingest.
-type Handle struct{ rt *Runtime }
+type Handle struct{ rt *channelRuntime }
 
 // Serving returns the channel's state for one request. A caller takes it once
-// and reads everything from that copy (see Runtime.Serving).
+// and reads everything from that copy (see channelRuntime.Serving).
 func (h *Handle) Serving() Serving { return h.rt.Serving() }
 
 // Config returns a copy of the channel's current configuration.

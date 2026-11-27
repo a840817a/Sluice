@@ -10,7 +10,7 @@ import (
 
 // tracks builds the channel's presentation.Tracks. parsed is the MPD the caller
 // already read for the same Serving, so the two cannot disagree.
-func (rt *Runtime) tracks(parsed *imdp.ParsedMPD) presentation.Tracks {
+func (rt *channelRuntime) tracks(parsed *imdp.ParsedMPD) presentation.Tracks {
 	if rt.hls != nil {
 		d := rt.hls.Describe()
 		return presentation.Tracks{
@@ -47,7 +47,7 @@ var (
 // ID must be one this channel issued for a URI in its own playlists — the
 // key server URL is never taken from the request, which would make the gateway
 // an open proxy. Any other error is a failed fetch.
-func (rt *Runtime) ResolveKey(ctx context.Context, keyID string) ([]byte, error) {
+func (rt *channelRuntime) ResolveKey(ctx context.Context, keyID string) ([]byte, error) {
 	if rt.hls == nil || rt.keys == nil || rt.Config().DecryptOnIngest() {
 		return nil, ErrNoKeyProxy
 	}
