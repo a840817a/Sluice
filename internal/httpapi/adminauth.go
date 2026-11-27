@@ -107,11 +107,15 @@ func (a *adminAuth) endSession(r *http.Request) {
 	}
 }
 
-func (a *adminAuth) authenticated(r *http.Request) bool {
-	if user, pass, ok := r.BasicAuth(); ok && a.credentialsMatch(user, pass) {
-		return true
+// refuse records a failed credential guess from r and waits failDelay, so
+// guessing the password is slow. It holds no lock while it waits.
+func (a *adminAuth) refuse(r *http.Request, user string) {
+	ip, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		ip = r.RemoteAddr
 	}
-	return a.hasSession(r)
+	slog.Warn("admin login failed", "remote", ip, "username", user)
+	time.Sleep(a.failDelay)
 }
 
 // crossOriginWrite reports whether r changes state and was sent by a page on
@@ -145,8 +149,14 @@ func (a *adminAuth) middleware(next http.Handler) http.Handler {
 			http.Error(w, "cross-origin request refused", http.StatusForbidden)
 			return
 		}
-		if a.authenticated(r) {
+		user, pass, hasBasic := r.BasicAuth()
+		if (hasBasic && a.credentialsMatch(user, pass)) || a.hasSession(r) {
 			next.ServeHTTP(w, r)
+			return
+		}
+		if hasBasic {
+			a.refuse(r, user)
+			writeError(w, errkind.New(errkind.Unauthorized, "unauthorized", "unauthorized"))
 			return
 		}
 		if r.Method == http.MethodGet && !strings.HasPrefix(r.URL.Path, "/admin/api/") {
@@ -178,12 +188,7 @@ func (a *adminAuth) handleLogin(w http.ResponseWriter, r *http.Request) {
 	user := r.PostFormValue("username")
 	pass := r.PostFormValue("password")
 	if !a.credentialsMatch(user, pass) {
-		ip, _, err := net.SplitHostPort(r.RemoteAddr)
-		if err != nil {
-			ip = r.RemoteAddr
-		}
-		slog.Warn("admin login failed", "remote", ip, "username", user)
-		time.Sleep(a.failDelay)
+		a.refuse(r, user)
 		renderLoginPage(w, http.StatusUnauthorized, user, "帳號或密碼錯誤")
 		return
 	}
