@@ -19,11 +19,15 @@ type ChannelInfo struct {
 	RestartFields []string `json:"restart_fields,omitempty"`
 }
 
-// channelInfo is the ChannelInfo of a configured channel: rt's, or a stopped
-// one when rt is nil.
-func (m *Manager) channelInfo(id string, cfg Config, rt *channelRuntime) ChannelInfo {
-	st := channelStatus(id, cfg, rt)
+// info is the ChannelInfo of a configured channel: rt's, or a stopped one
+// when rt is nil. It is the only place a ChannelInfo is put together.
+func (m *Manager) info(id string, cfg Config, rt *channelRuntime) ChannelInfo {
+	st := ChannelStatus{ID: id, SourceURL: cfg.SourceURL, Running: false}
+	if rt != nil {
+		st = buildStatus(rt)
+	}
 	st.Export = m.latestExport(id)
+	st.Actions = allowedActions(cfg, rt, m.exports.Busy(id))
 	// The defaults are filled in for the reader only: a config stored before
 	// intake filled them in stays as it is in the store.
 	info := ChannelInfo{Config: cfg.withDefaults().Public(), Status: st}
@@ -45,7 +49,7 @@ func (m *Manager) Channels() map[string]ChannelInfo {
 
 	out := make(map[string]ChannelInfo, len(stored))
 	for id, cfg := range stored {
-		out[id] = m.channelInfo(id, cfg, running[id])
+		out[id] = m.info(id, cfg, running[id])
 	}
 	return out
 }
@@ -66,16 +70,7 @@ func (m *Manager) Channel(id string) (ChannelInfo, bool) {
 	if !ok {
 		return ChannelInfo{}, false
 	}
-	return m.channelInfo(id, cfg, m.running(id)), true
-}
-
-// channelStatus is the status of a configured channel: rt's, or a stopped one
-// when rt is nil.
-func channelStatus(id string, cfg Config, rt *channelRuntime) ChannelStatus {
-	if rt == nil {
-		return ChannelStatus{ID: id, SourceURL: cfg.SourceURL, Running: false}
-	}
-	return buildStatus(rt)
+	return m.info(id, cfg, m.running(id)), true
 }
 
 // ChannelStatus is a JSON-serialisable snapshot of a channel.
@@ -105,6 +100,10 @@ type ChannelStatus struct {
 	// included, so a poll never misses how one finished. It is read from
 	// memory and costs no disk access. Absent when there never was one.
 	Export *export.Job `json:"export,omitempty"`
+	// Actions is what the manager would accept for this channel now. Absent
+	// when there is none (an export is running on a stopped channel), and on
+	// a status that info did not put together.
+	Actions []Action `json:"actions,omitempty"`
 }
 
 // SourceStatus reports the origin's end-of-stream signal, which is what
