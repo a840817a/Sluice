@@ -682,6 +682,38 @@ test('each state shows at most one headline action and keeps every other action 
   }
 });
 
+test('every ref cardView writes exists in the card template', () => {
+  const html = fs.readFileSync(`${__dirname}/static/admin/index.html`, 'utf8');
+  const tpl = html.match(/<template id="channelCardTpl">([\s\S]*?)<\/template>/);
+  assert.ok(tpl, 'index.html has no channelCardTpl');
+  const inTemplate = new Set([...tpl[1].matchAll(/data-f="([^"]+)"/g)].map(m => m[1]));
+  const all = ['restart', 'transition_to_vod', 'restore_to_live', 'export', 'add_keys'];
+  const progress = {
+    segments_stored: 5, total_segments: 10, total_known: true, bytes_stored: 2048, segments_per_sec: 2,
+    bytes_per_sec: 100, eta_seconds: 60, queue_depth: 3, started_at: '2026-11-01T10:00:00Z',
+    segments_dropped: 1, segments_failed: 2, last_segment_error: { stage: 's', rep_id: 'v', seg_no: 4, message: 'm' },
+  };
+  const statuses = [
+    { running: false, mode: 'live', actions: ['restart'] },
+    { running: true, mode: 'live', actions: all },
+    { running: true, mode: 'live', progress, actions: all, source_status: { upstream_type: 'dynamic' } },
+    { running: true, mode: 'live', progress: { ...progress, source_error: { stage: 's', message: 'm' } }, actions: all },
+    { running: true, mode: 'static_ingesting', progress, actions: all, source_status: { poll_targets: 2, ended_targets: 1 } },
+    { running: true, mode: 'static_ingesting', progress: { ...progress, total_capped: true }, actions: all },
+    { running: true, mode: 'static_ingesting', progress: { ...progress, total_known: false }, actions: all },
+    { running: true, mode: 'transitioning', progress, actions: all },
+    { running: true, mode: 'vod', progress, actions: all, vod_warnings: ['w'], decrypt_warnings: [{ kind: 'k', message: 'm' }],
+      export: { state: 'running', progress: { done_bytes: 1, total_bytes: 4 } } },
+    { running: true, mode: 'vod', progress, actions: all, export: { state: 'running' } },
+    { running: true, mode: 'vod', progress, actions: all, export: { state: 'queued' } },
+    { running: true, mode: 'vod_failed', progress, actions: all, vod_warnings: ['w'] },
+  ];
+  const written = new Set(statuses.flatMap(status =>
+    Object.keys(cardView('c', { title: 'T', source_url: 'u', content_key_ids: ['k'] }, status).refs)));
+  assert.ok(written.size >= 40, `cardView wrote only ${written.size} refs`);
+  for (const name of written) assert.ok(inTemplate.has(name), `cardView writes ${name}, which the card template lacks`);
+});
+
 test('the content keys box follows the add_keys action', () => {
   assert.equal(view({ running: true, mode: 'live', actions: ['restart', 'add_keys'] }).keysBox.hidden, false);
   assert.equal(view({ running: true, mode: 'live', actions: ['restart'] }).keysBox.hidden, true);
