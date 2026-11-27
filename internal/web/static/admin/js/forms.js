@@ -1,7 +1,7 @@
 // The add form, the edit modal, and the header key/value editor.
 
 import * as api from './api.js';
-import { configFor } from './cards.js';
+import { configFor, restartFieldsFor } from './cards.js';
 import { confirmAction } from './dialog.js';
 import * as fmt from './format.js';
 
@@ -13,15 +13,6 @@ const CHECKBOXES = [
   'keep_all_segments',
   'forward_client_ip',
 ];
-
-// Fields the gateway freezes at channel start; changing one forces a restart.
-// A VOD channel is more permissive, but the modal has no reliable mode at hand,
-// so it warns conservatively and the server decides.
-const RESTART_FIELDS = {
-  source_type: '來源類型',
-  source_url: '來源 URL',
-  keep_all_segments: '保留所有片段',
-};
 
 let showMsg = () => {};
 let onChanged = () => {};
@@ -231,6 +222,7 @@ const FIELD_LABELS = {
   source_type: '來源類型',
   key_mode: '加密內容處理',
   content_keys: 'Content keys',
+  keep_all_segments: '保留所有片段',
 };
 
 /**
@@ -353,34 +345,23 @@ function initAddForm() {
 // ── edit modal ──────────────────────────────────────────────────────────────
 
 let editingID = null;
-// editingCfg is the config as loaded, so the form can tell which restart-forcing
-// fields the operator has actually changed. Mirrors channel.RestartRequired on
-// the server, which remains the authority — this is only a preview.
+// editingCfg is the config as loaded, so the form can tell which of the fields
+// the server lists in restart_fields the operator has actually changed. The
+// server decides whether a save restarts; this is only a preview.
 let editingCfg = null;
 
-function currentEditValues() {
-  const f = document.getElementById('editForm');
-  return {
-    source_type: f.elements['source_type'].value,
-    source_url: f.elements['source_url'].value,
-    keep_all_segments: f.elements['keep_all_segments'].checked,
-  };
+/** A field's value in a form: a checkbox's state, any other control's value. */
+function formValue(form, name) {
+  return CHECKBOXES.includes(name) ? form.elements[name].checked : form.elements[name].value;
 }
 
 function refreshRestartNote() {
   if (!editingCfg) return;
-  const now = currentEditValues();
-  const orig = {
-    source_type: editingCfg.source_type || 'dash',
-    source_url: editingCfg.source_url || '',
-    // Absent means "keep": the same default the gateway applies, so merely
-    // opening the modal must not read as a change.
-    keep_all_segments: editingCfg.keep_all_segments !== false,
-  };
-  const changed = Object.keys(RESTART_FIELDS).filter(k => now[k] !== orig[k]);
+  const f = document.getElementById('editForm');
+  const changed = restartFieldsFor(editingID).filter(k => formValue(f, k) !== editingCfg[k]);
   const note = document.getElementById('editRestartNote');
   if (changed.length) {
-    note.textContent = `儲存後會重啟此頻道（${changed.map(k => RESTART_FIELDS[k]).join('、')} 已變更），播放會短暫中斷。`;
+    note.textContent = `儲存後會重啟此頻道（${changed.map(k => FIELD_LABELS[k] || k).join('、')} 已變更），播放會短暫中斷。`;
     note.classList.add('on');
   } else {
     note.classList.remove('on');
@@ -407,12 +388,11 @@ export function openEdit(id) {
   ['title', 'source_url', 'playready_license_url', 'widevine_license_url'].forEach(k => {
     if (f.elements[k]) f.elements[k].value = cfg[k] || '';
   });
-  // Configs written before HLS support have no source_type and mean DASH.
-  f.elements['source_type'].value = cfg.source_type || 'dash';
-  f.elements['key_mode'].value = cfg.key_mode || 'passthrough';
-  f.elements['keep_all_segments'].checked = cfg.keep_all_segments !== false;
-  f.elements['enable_playready'].checked = cfg.enable_playready !== false;
-  f.elements['enable_widevine'].checked = cfg.enable_widevine !== false;
+  f.elements['source_type'].value = cfg.source_type;
+  f.elements['key_mode'].value = cfg.key_mode;
+  f.elements['keep_all_segments'].checked = cfg.keep_all_segments;
+  f.elements['enable_playready'].checked = cfg.enable_playready;
+  f.elements['enable_widevine'].checked = cfg.enable_widevine;
   f.elements['forward_client_ip'].checked = !!cfg.forward_client_ip;
   loadHeaders('editFetchHeaders', cfg.fetch_headers);
   loadHeaders('editLicenseHeaders', cfg.license_headers);
@@ -467,7 +447,7 @@ function initEditModal() {
       const d = await api.updateChannel(id, body);
       // Report what the server actually did: most edits no longer interrupt the
       // channel, and claiming a restart that did not happen is misleading.
-      const fields = ((d && d.restart_fields) || []).map(k => RESTART_FIELDS[k] || k);
+      const fields = ((d && d.restart_fields) || []).map(k => FIELD_LABELS[k] || k);
       showMsg(d && d.restarted
         ? (fields.length ? `已更新並重啟（${fields.join('、')} 已變更）` : '已更新並重啟')
         : '已更新（即時套用，未中斷）', 'ok');

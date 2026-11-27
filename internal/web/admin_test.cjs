@@ -33,7 +33,7 @@ function formsHarness({ FormData } = {}) {
   const ctx = vm.createContext({
     document: { getElementById: node, createElement: tag => fakeEl(tag) },
     FormData: FormData || class { entries() { return [['title', 'draft']]; } },
-    api: { createChannel: request, updateChannel: request, addKeys: request }, configFor: () => ({}),
+    api: { createChannel: request, updateChannel: request, addKeys: request }, configFor: () => ({}), restartFieldsFor: () => [],
     confirmAction: async () => true,
   });
   vm.runInContext('var fmt = globalThis;', ctx);
@@ -226,7 +226,8 @@ function licenceHarness() {
     if (prefix === 'add') {
       f.source_type.value = type; h.ctx.applyVisibility('add'); h.ctx.openAdd();
     } else {
-      h.ctx.configFor = () => ({ source_type: type, forward_client_ip: true,
+      // As the server reports it: with its defaults filled in.
+      h.ctx.configFor = () => ({ source_type: type, forward_client_ip: true, enable_playready: true, enable_widevine: true,
         playready_license_url: 'https://pr.example', widevine_license_url: 'https://wv.example' });
       h.ctx.openEdit('c');
     }
