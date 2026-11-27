@@ -4,10 +4,12 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 // The modules tests import natively, loaded once before any test runs.
-let fmt, cardView;
+let fmt, cardViewModule, cardView, channelForm;
 before(async () => {
   fmt = await import('./static/admin/js/format.mjs');
-  ({ cardView } = await import('./static/admin/js/card-view.mjs'));
+  cardViewModule = await import('./static/admin/js/card-view.mjs');
+  ({ cardView } = cardViewModule);
+  channelForm = await import('./static/admin/js/channel-form.mjs');
 });
 // What cardView writes to each ref of channel c, titled T.
 const view = status => cardView('c', { title: 'T' }, status).refs;
@@ -20,45 +22,109 @@ const deferred = () => {
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
 };
-function formsHarness({ FormData } = {}) {
-  const nodes = new Map(), calls = [], messages = [];
-  function node(id) {
-    if (!nodes.has(id)) {
-      const classes = new Set();
-      const fields = new Proxy({}, { get: (target, key) => target[key] ||= { value: '', checked: false } });
-      nodes.set(id, {
-        elements: fields, listeners: {}, button: { disabled: false }, resets: 0,
-        classList: { add: x => classes.add(x), remove: x => classes.delete(x), contains: x => classes.has(x) },
-        addEventListener(type, fn) { this.listeners[type] = fn; },
-        querySelector(selector) { return selector.includes('submit') ? this.button : null; },
-        querySelectorAll() { return []; }, replaceChildren() {},
-        reset() { this.resets++; }, setAttribute() {}, removeAttribute() {},
-      });
+// Runs a page script that touches the DOM in vm, on the given document and
+// globals. Each of its imports is bound, under the name its import line
+// declares, from imports[path]: a namespace imported natively or a fake. An
+// import the test gives no module or name for is an error.
+const IMPORT = /^import ([^;]+?) from '([^']+)';\n/gm;
+function domHarness(file, { document, imports = {}, ...globals } = {}) {
+  const text = fs.readFileSync(`${__dirname}/static/admin/js/${file}`, 'utf8');
+  const ctx = vm.createContext({ document, ...globals });
+  for (const [, what, from] of text.matchAll(IMPORT)) {
+    const ns = imports[from];
+    if (!ns) throw new Error(`${file} imports ${from}, which the test does not give`);
+    if (what.startsWith('* as ')) { ctx[what.slice(5)] = ns; continue; }
+    for (const name of what.replace(/[{}]/g, '').split(',').map(n => n.trim()).filter(Boolean)) {
+      if (!(name in ns)) throw new Error(`${file} imports ${name} from ${from}, which the test does not give`);
+      ctx[name] = ns[name];
     }
-    return nodes.get(id);
   }
-  function request(...args) { const d = deferred(); calls.push({ ...d, args }); return d.promise; }
-  const ctx = vm.createContext({
-    document: { getElementById: node, createElement: tag => fakeEl(tag) },
-    FormData: FormData || class { entries() { return [['title', 'draft']]; } },
-    api: { createChannel: request, updateChannel: request, addKeys: request }, configFor: () => ({}), restartFieldsFor: () => [],
-    confirmAction: async () => true,
-  });
-  vm.runInContext('var fmt = globalThis;', ctx);
-  vm.runInContext(source('format.mjs'), ctx);
-  const stubs = { configFor: ctx.configFor, restartFieldsFor: ctx.restartFieldsFor };
-  vm.runInContext(source('cards.js'), ctx); // fillError
-  Object.assign(ctx, stubs);
-  vm.runInContext(source('forms.js'), ctx);
-  // Template mounting is unrelated to request ownership; keep real form handlers.
-  vm.runInContext('mountFields = () => {}; bindVisibility = () => {};', ctx);
-  ctx.configure({ message: (...args) => messages.push(args), changed() {} });
-  ctx.initAddForm(); ctx.initEditModal();
-  return { ctx, node, nodes, calls, messages, submit: id => node(id).listeners.submit({ preventDefault() {} }) };
+  vm.runInContext(text.replace(IMPORT, '').replace(/^export /gm, ''), ctx);
+  return ctx;
 }
 
+// forms.js, initialised, on a fake document that holds just the elements it
+// looks up by id; channel-form.mjs and format.mjs are the real modules.
+function formsDom({ FormData } = {}) {
+  const nodes = new Map(), calls = [], messages = [];
+  const add = (id, props = {}) => {
+    const el = Object.assign(fakeEl(), { id, querySelector: () => null }, props);
+    nodes.set(id, el);
+    return el;
+  };
+  const fields = ['title', 'source_type', 'key_mode', 'source_url', 'enable_playready', 'playready_license_url',
+    'enable_widevine', 'widevine_license_url', 'forward_client_ip', 'keep_all_segments'];
+  const form = (id, extra = []) => {
+    const f = add(id, { button: { disabled: false }, resets: 0, querySelectorAll: () => [], removeAttribute() {} });
+    f.elements = Object.fromEntries([...fields, ...extra].map(name => [name, { value: '', checked: false, disabled: false }]));
+    f.querySelector = sel => (sel.includes('submit') ? f.button : sel === '[data-fields]' ? { prepend() {} } : null);
+    f.reset = () => { f.resets++; };
+    return f;
+  };
+  form('addForm', ['content_keys']);
+  form('editForm'); // an edit has no key input
+  form('deleteForm');
+  ['openAdd', 'addOverlay', 'editOverlay', 'editTitle', 'editRestartNote', 'deleteOverlay', 'deleteTitle',
+    'deletePurge', 'deletePurgeWarning', 'deleteSubmit', 'addKeysField'].forEach(id => add(id));
+  for (const prefix of ['add', 'edit']) {
+    ['SourceType', 'KeyMode', 'SourceURL', 'DrmSection', 'KeyModeDesc', 'FetchHeaders', 'LicenseHeaders']
+      .forEach(name => add(`${prefix}${name}`));
+  }
+  const fragment = { querySelectorAll: () => [], querySelector: () => ({ hidden: true, remove() {} }) };
+  add('channelFieldsTpl', { content: { cloneNode: () => fragment } });
+  const document = { getElementById: id => nodes.get(id) || null, createElement: fakeEl, addEventListener() {}, activeElement: null };
+  const cards = domHarness('cards.js', { document, imports: { './card-view.mjs': cardViewModule, './format.mjs': fmt } });
+  const request = (...args) => { const d = deferred(); calls.push({ ...d, args }); return d.promise; };
+  const ctx = domHarness('forms.js', {
+    document,
+    FormData: FormData || class { entries() { return [['title', 'draft']]; } },
+    imports: {
+      './api.js': { createChannel: request, updateChannel: request, addKeys: request },
+      './cards.js': { configFor: () => ({}), restartFieldsFor: () => [], fillError: cards.fillError },
+      './channel-form.mjs': channelForm,
+      './dialog.js': { confirmAction: async () => true },
+      './format.mjs': fmt,
+    },
+  });
+  ctx.configure({ message: (...args) => messages.push(args), changed() {} });
+  ctx.initForms();
+  return { ctx, node: id => nodes.get(id), calls, messages, submit: id => nodes.get(id).listeners.submit({ preventDefault() {} }) };
+}
+
+test('busy while in flight', async () => {
+  const session = new channelForm.FormSession();
+  session.open();
+  const d = deferred();
+  const first = session.submit(() => d.promise);
+  assert.equal(session.busy, true);
+  let ran = false;
+  assert.deepEqual(await session.submit(() => { ran = true; }), { status: 'busy' });
+  assert.equal(ran, false, 'a submit while one is in flight runs nothing');
+  d.resolve('saved');
+  assert.deepEqual(await first, { status: 'ok', value: 'saved', current: true });
+  assert.equal(session.busy, false);
+  const failure = new Error('offline');
+  assert.deepEqual(await session.submit(() => Promise.reject(failure)), { status: 'error', error: failure, current: true });
+  assert.equal(session.busy, false, 'a failure frees the session too');
+});
+
+test('current is false after close/open', async () => {
+  const reopenings = { close: s => s.close(), 'close, open': s => { s.close(); s.open(); }, open: s => s.open() };
+  for (const [name, reopen] of Object.entries(reopenings)) {
+    for (const settle of ['resolve', 'reject']) {
+      const session = new channelForm.FormSession();
+      session.open();
+      const d = deferred();
+      const pending = session.submit(() => d.promise);
+      reopen(session);
+      d[settle](new Error('late'));
+      assert.equal((await pending).current, false, `${name}, then ${settle}`);
+    }
+  }
+});
+
 test('add submission is single-flight and can retry after failure', async () => {
-  const h = formsHarness(); h.ctx.openAdd();
+  const h = formsDom(); h.ctx.openAdd();
   const pending = h.submit('addForm');
   h.submit('addForm');
   assert.equal(h.calls.length, 1);
@@ -72,7 +138,7 @@ test('add submission is single-flight and can retry after failure', async () => 
 });
 
 for (const nextID of ['b', 'a']) test(`saving A cannot close a new edit session for ${nextID}`, async () => {
-  const h = formsHarness(); h.ctx.openEdit('a');
+  const h = formsDom(); h.ctx.openEdit('a');
   const pending = h.submit('editForm');
   h.ctx.closeEdit(); h.ctx.openEdit(nextID);
   h.calls[0].resolve({ restarted: false }); await pending;
@@ -83,7 +149,7 @@ for (const nextID of ['b', 'a']) test(`saving A cannot close a new edit session 
 });
 
 test('old create response does not reset or close a reopened add drawer', async () => {
-  const h = formsHarness(); h.ctx.openAdd();
+  const h = formsDom(); h.ctx.openAdd();
   const pending = h.submit('addForm');
   h.ctx.closeAdd(); h.ctx.openAdd();
   h.calls[0].resolve({ id: 'created' }); await pending;
@@ -144,7 +210,7 @@ test('superseding a poll is silent and clears its deadline', async () => {
 });
 
 test('the delete dialog starts on its safe choice and hands focus back on close', () => {
-  const h = formsHarness();
+  const h = formsDom();
   const focused = [];
   const cancel = { focus: () => focused.push('cancel') };
   const trigger = { isConnected: true, focus: () => focused.push('trigger') };
@@ -191,17 +257,11 @@ test('the 需要處理 tile toggles the 異常 filter and stays in step with the
 });
 
 test('field visibility follows source type and key mode', () => {
-  const h = formsHarness();
   const show = (type, mode) => {
-    // Radio groups, read through the form as RadioNodeList values.
-    h.node('addForm').elements.source_type.value = type; h.node('addForm').elements.key_mode.value = mode;
-    h.ctx.applyVisibility('add');
-    return {
-      keys: !h.node('addKeysField').hidden, drm: !h.node('addDrmSection').hidden,
-      placeholder: h.node('addSourceURL').placeholder,
-    };
+    const v = channelForm.fieldVisibility({ source_type: type, key_mode: mode });
+    return { keys: v['keys-field'], drm: v['drm-section'], placeholder: channelForm.sourceURLPlaceholder(type) };
   };
-  assert.deepEqual(plain(show('dash', 'decrypt')), { keys: true, drm: true, placeholder: 'https://cdn.example.com/stream.mpd' });
+  assert.deepEqual(show('dash', 'decrypt'), { keys: true, drm: true, placeholder: 'https://cdn.example.com/stream.mpd' });
   assert.equal(show('dash', 'passthrough').keys, false);
   const hls = show('hls', 'decrypt');
   assert.equal(hls.keys, false); assert.equal(hls.drm, false);
@@ -209,61 +269,31 @@ test('field visibility follows source type and key mode', () => {
   assert.equal(show('dash', 'passthrough').drm, true);
 });
 
-// licenceHarness submits the add or edit form with every DRM field filled
-// in and one licence header row, and returns the request body.
-function licenceHarness() {
-  const drm = ['enable_playready', 'playready_license_url', 'enable_widevine', 'widevine_license_url', 'forward_client_ip'];
-  const h = formsHarness({
-    // As a browser's: every enabled field, a checkbox only when checked.
-    FormData: class {
-      constructor(form) { this.form = form; }
-      entries() {
-        return Object.entries(this.form.elements)
-          .filter(([, el]) => !el.disabled && (el.type !== 'checkbox' || el.checked))
-          .map(([name, el]) => [name, el.type === 'checkbox' ? 'on' : el.value]);
-      }
-    },
-  });
-  const licenceRow = { querySelector: sel => ({ value: sel === '.hdr-name' ? 'X-Licence' : 'secret' }) };
-  const send = async (prefix, type) => {
-    const f = h.node(`${prefix}Form`).elements;
-    // The source select the visibility rules read is the form's own field.
-    h.nodes.set(`${prefix}SourceType`, f.source_type);
-    h.node(`${prefix}DrmSection`).querySelectorAll = () => drm.map(name => f[name]);
-    h.node(`${prefix}LicenseHeaders`).querySelectorAll = () => [licenceRow];
-    f.source_url.value = 'https://origin.example/x';
-    f.playready_license_url.value = 'https://pr.example'; f.widevine_license_url.value = 'https://wv.example';
-    ['enable_playready', 'enable_widevine', 'forward_client_ip'].forEach(name => { f[name].type = 'checkbox'; f[name].checked = true; });
-    if (prefix === 'add') {
-      f.source_type.value = type; h.ctx.applyVisibility('add'); h.ctx.openAdd();
-    } else {
-      // As the server reports it: with its defaults filled in.
-      h.ctx.configFor = () => ({ source_type: type, forward_client_ip: true, enable_playready: true, enable_widevine: true,
-        playready_license_url: 'https://pr.example', widevine_license_url: 'https://wv.example' });
-      h.ctx.openEdit('c');
-    }
-    const pending = h.submit(`${prefix}Form`);
-    const call = h.calls[h.calls.length - 1];
-    call.resolve({ id: 'c' }); await pending;
-    return plain(prefix === 'add' ? call.args[0] : call.args[1]);
-  };
-  return { drm, send };
+// What the add or edit form submits with every DRM field filled in and one
+// licence header row, as the request body.
+const licenceFields = ['enable_playready', 'playready_license_url', 'enable_widevine', 'widevine_license_url', 'forward_client_ip'];
+function licenceBody(prefix, type) {
+  return channelForm.channelBody({
+    source_type: type, source_url: 'https://origin.example/x',
+    playready_license_url: 'https://pr.example', widevine_license_url: 'https://wv.example',
+    enable_playready: true, enable_widevine: true, forward_client_ip: true, keep_all_segments: true,
+    fetch_headers: [], license_headers: [{ name: 'X-Licence', value: 'secret' }],
+  }, { keepEmptyHeaders: prefix === 'edit' });
 }
 
-test('an HLS source submits no licence fields or headers', async () => {
-  const { drm, send } = licenceHarness();
+test('an HLS source submits no licence fields or headers', () => {
   for (const prefix of ['add', 'edit']) {
-    const hls = await send(prefix, 'hls');
-    for (const name of [...drm, 'license_headers']) assert.equal(name in hls, false, `${prefix}: HLS sent ${name}`);
-    const dash = await send(prefix, 'dash');
+    const hls = licenceBody(prefix, 'hls');
+    for (const name of [...licenceFields, 'license_headers']) assert.equal(name in hls, false, `${prefix}: HLS sent ${name}`);
+    const dash = licenceBody(prefix, 'dash');
     assert.equal(dash.playready_license_url, 'https://pr.example', `${prefix}: DASH after HLS lost its licence URL`);
     assert.deepEqual(dash.license_headers, [{ name: 'X-Licence', value: 'secret' }], `${prefix}: DASH after HLS lost its licence headers`);
   }
 });
 
-test('a DASH source submits every licence field and header', async () => {
+test('a DASH source submits every licence field and header', () => {
   for (const prefix of ['add', 'edit']) {
-    const dash = await licenceHarness().send(prefix, 'dash');
+    const dash = licenceBody(prefix, 'dash');
     assert.deepEqual({
       enable_playready: dash.enable_playready, enable_widevine: dash.enable_widevine,
       playready_license_url: dash.playready_license_url, widevine_license_url: dash.widevine_license_url,
@@ -276,25 +306,18 @@ test('a DASH source submits every licence field and header', async () => {
   }
 });
 
-test('create form sends content keys as a list, only for dash decrypt', async () => {
-  const h = formsHarness();
-  const f = h.node('addForm').elements;
-  const submit = async (type, mode, text) => {
-    f.source_type.value = type; f.key_mode.value = mode; f.content_keys.value = text;
-    h.ctx.openAdd();
-    const pending = h.submit('addForm');
-    const body = h.calls[h.calls.length - 1].args[0];
-    h.calls[h.calls.length - 1].resolve({ id: 'x' }); await pending;
-    return body;
-  };
-  assert.deepEqual(plain((await submit('dash', 'decrypt', ' k1:v1 \n\n k2:v2\n')).content_keys), ['k1:v1', 'k2:v2']);
-  assert.equal('content_keys' in await submit('dash', 'decrypt', ''), false);
-  assert.equal('content_keys' in await submit('dash', 'passthrough', 'k1:v1'), false);
-  assert.equal('content_keys' in await submit('hls', 'decrypt', 'k1:v1'), false);
+test('create form sends content keys as a list, only for dash decrypt', () => {
+  const submit = (type, mode, text) => channelForm.channelBody(
+    { source_type: type, key_mode: mode, content_keys: text, fetch_headers: [], license_headers: [] },
+    { keepEmptyHeaders: false });
+  assert.deepEqual(submit('dash', 'decrypt', ' k1:v1 \n\n k2:v2\n').content_keys, ['k1:v1', 'k2:v2']);
+  assert.equal('content_keys' in submit('dash', 'decrypt', ''), false);
+  assert.equal('content_keys' in submit('dash', 'passthrough', 'k1:v1'), false);
+  assert.equal('content_keys' in submit('hls', 'decrypt', 'k1:v1'), false);
 });
 
 test('add-keys form posts the lines and shows the server error on the card', async () => {
-  const h = formsHarness();
+  const h = formsDom();
   const box = { textContent: '', hidden: true };
   const area = { value: 'k1:v1\nk2:v2' };
   const form = {
@@ -407,10 +430,8 @@ function exportsHarness() {
       cancelExport: request('cancel'), deleteExport: request('delete'),
       exportFileURL: id => `/admin/api/exports/${id}/file`,
     },
-    configFor: id => ({ title: `<b>${id}</b>` }), confirmAction: async () => true,
+    configFor: id => ({ title: `<b>${id}</b>` }), confirmAction: async () => true, fmt,
   });
-  vm.runInContext('var fmt = globalThis;', ctx);
-  vm.runInContext(source('format.mjs'), ctx);
   const stubConfigFor = ctx.configFor;
   vm.runInContext(source('cards.js'), ctx); // the patch helpers exports.js shares
   ctx.configFor = stubConfigFor;
@@ -794,7 +815,7 @@ test('every admin error code the Go side defines reads as text', () => {
 });
 
 test('a failed create shows its error under the field it names, and names the field by the buttons', async () => {
-  const h = formsHarness();
+  const h = formsDom();
   const form = h.node('addForm');
   form.id = 'addForm';
   const band = Object.assign(fakeEl('p'), { hidden: true });
@@ -837,7 +858,7 @@ test('a failed create shows its error under the field it names, and names the fi
 });
 
 test('confirmations name the channel by title and warn before a window-only restore', async () => {
-  const h = formsHarness();
+  const h = formsDom();
   const asked = [];
   h.ctx.confirmAction = async o => { asked.push(o); return false; };
   h.ctx.configFor = () => ({ title: '體育台', keep_all_segments: false });
@@ -877,9 +898,7 @@ test('the very first failed poll replaces the loading placeholder; later ones do
 test('summary colours appear only above zero', () => {
   const els = new Map();
   const el = sel => { if (!els.has(sel)) els.set(sel, Object.assign(fakeEl(), { dataset: {} })); return els.get(sel); };
-  const ctx = vm.createContext({ document: { querySelector: el, getElementById: () => ({}) }, forms: {}, exportsUI: {} });
-  vm.runInContext('var fmt = globalThis;', ctx);
-  vm.runInContext(source('format.mjs'), ctx);
+  const ctx = vm.createContext({ document: { querySelector: el, getElementById: () => ({}) }, forms: {}, exportsUI: {}, fmt });
   vm.runInContext(source('main.js').split('// ── boot')[0], ctx);
   const sum = (running, degraded) => ctx.renderSummary({
     total: 2, running, degraded, degradedNames: [], bytesPerSec: 0, segments: 0, bytes: 0,
@@ -942,7 +961,7 @@ test('the confirm dialog resolves on its buttons, Escape and the overlay, and ha
 });
 
 test('a field error on a radio group marks its segmented box and focuses the checked option', () => {
-  const h = formsHarness();
+  const h = formsDom();
   const box = { setAttribute() {} };
   const radio = (checked, disabled = false) => ({ checked, disabled, closest: sel => (sel === '.segmented' ? box : null), focus() {} });
   const dash = radio(false), hls = radio(true);
@@ -974,10 +993,8 @@ function toastHarness() {
       return d.promise;
     } },
     setTimeout(fn, delay) { timers.set(++next, { fn, delay }); return next; },
-    clearTimeout(id) { timers.delete(id); }, renderCards() {}, summarize: () => ({}),
+    clearTimeout(id) { timers.delete(id); }, renderCards() {}, summarize: () => ({}), fmt,
   });
-  vm.runInContext('var fmt = globalThis;', ctx);
-  vm.runInContext(source('format.mjs'), ctx);
   vm.runInContext(source('main.js').split('// ── boot')[0], ctx);
   ctx.renderSummary = () => {}; ctx.applyFilter = () => {}; ctx.setGateway = () => {};
   ctx.showLoadFailed = () => {};
@@ -1024,7 +1041,7 @@ test('poll failures read as causes, and recovery clears only the outage notice',
 });
 
 test('a field error on a radio group goes after its segmented box', async () => {
-  const h = formsHarness();
+  const h = formsDom();
   const form = h.node('editForm');
   form.id = 'editForm';
   const band = Object.assign(fakeEl('p'), { hidden: true });

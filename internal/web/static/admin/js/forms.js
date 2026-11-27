@@ -2,17 +2,12 @@
 
 import * as api from './api.js';
 import { configFor, fillError, restartFieldsFor } from './cards.js';
+import {
+  CHECKBOXES, FormSession, channelBody, fieldError, fieldLabel, fieldVisibility,
+  keyModeDescription, parseKeyLines, restartFields, sourceURLPlaceholder,
+} from './channel-form.mjs';
 import { confirmAction } from './dialog.js';
 import * as fmt from './format.mjs';
-
-// Checkbox fields, which FormData omits entirely when unchecked and so must be
-// read from the elements rather than from the form data.
-const CHECKBOXES = [
-  'enable_playready',
-  'enable_widevine',
-  'keep_all_segments',
-  'forward_client_ip',
-];
 
 let showMsg = () => {};
 let onChanged = () => {};
@@ -55,45 +50,23 @@ function loadHeaders(containerId, headers) {
   (headers || []).forEach(h => addHeaderRow(containerId, h.name, h.value));
 }
 
-/** Splits a textarea of one key per line into a list, dropping blank lines. */
-function parseKeyLines(text) {
-  return String(text || '').split('\n').map(l => l.trim()).filter(Boolean);
-}
-
 /**
- * Licence headers to submit from the form with this prefix, or null when its
- * DRM section is hidden (applyVisibility): they belong to the same licence
- * servers as the DRM fields, so they follow the same rule.
+ * What the form with this prefix submits, as channelBody takes it: the fields
+ * FormData gives, each enabled checkbox's state, the content key text and the
+ * header lists.
  */
-function licenceHeaders(prefix) {
-  if (document.getElementById(`${prefix}DrmSection`).hidden) return null;
-  return collectHeaders(`${prefix}LicenseHeaders`);
-}
-
-/** Whether the form's source and key mode are the ones that take content keys. */
-function takesKeys(form) {
-  return form.elements['source_type'].value === 'dash' && form.elements['key_mode'].value === 'decrypt';
-}
-
-/** Builds the request body shared by the add and edit forms. */
-function formBody(form, { keepEmptyHeaders }) {
-  const body = {};
-  for (const [k, v] of new FormData(form).entries()) {
-    if (keepEmptyHeaders || v) body[k] = v;
-  }
-  body.enabled = true;
-  // The textarea holds one kid:key per line and the API wants a list. Keys only
-  // apply to a DASH source that decrypts, so text left in a hidden box is dropped.
-  delete body.content_keys;
-  const keys = parseKeyLines(form.elements['content_keys'] && form.elements['content_keys'].value);
-  if (keys.length && takesKeys(form)) body.content_keys = keys;
-  // A disabled checkbox belongs to a section that does not apply, like any
-  // other disabled field FormData leaves out.
+function formValues(form, prefix) {
+  const values = Object.fromEntries(new FormData(form).entries());
   CHECKBOXES.forEach(name => {
     const el = form.elements[name];
-    if (el && !el.disabled) body[name] = el.checked;
+    if (el && !el.disabled) values[name] = el.checked;
+    else delete values[name];
   });
-  return body;
+  const keys = form.elements['content_keys'];
+  if (keys) values.content_keys = keys.value;
+  values.fetch_headers = collectHeaders(`${prefix}FetchHeaders`);
+  values.license_headers = collectHeaders(`${prefix}LicenseHeaders`);
+  return values;
 }
 
 // ── shared fields ───────────────────────────────────────────────────────────
@@ -144,11 +117,9 @@ function mountFields(form, prefix, { showRestart, editing = false }) {
 }
 
 /**
- * Shows only the fields that apply to the chosen source and key mode: the URL
- * hint follows the protocol, DRM licence servers are meaningless for HLS, and
- * content keys exist only for DASH that decrypts. The hidden DRM fields are
- * disabled too, so the form does not submit them, and licenceHeaders submits
- * no licence headers while the section is hidden.
+ * Shows only the fields that apply to the chosen source and key mode
+ * (fieldVisibility). The hidden DRM fields are disabled too, so the form does
+ * not submit them.
  */
 function applyVisibility(prefix) {
   // Read through the form: each is a radio group, whose RadioNodeList value is
@@ -156,24 +127,16 @@ function applyVisibility(prefix) {
   const form = document.getElementById(`${prefix}Form`);
   const sourceType = form.elements['source_type'].value;
   const keyMode = form.elements['key_mode'].value;
-  document.getElementById(`${prefix}SourceURL`).placeholder = sourceType === 'hls'
-    ? 'https://cdn.example.com/master.m3u8'
-    : 'https://cdn.example.com/stream.mpd';
+  const show = fieldVisibility({ source_type: sourceType, key_mode: keyMode });
+  document.getElementById(`${prefix}SourceURL`).placeholder = sourceURLPlaceholder(sourceType);
   const drm = document.getElementById(`${prefix}DrmSection`);
-  drm.hidden = sourceType === 'hls';
+  drm.hidden = !show['drm-section'];
   drm.querySelectorAll('input, select, textarea').forEach(el => { el.disabled = drm.hidden; });
   const keysField = document.getElementById(`${prefix}KeysField`);
-  if (keysField) keysField.hidden = !(sourceType === 'dash' && keyMode === 'decrypt');
+  if (keysField) keysField.hidden = !show['keys-field'];
   const desc = document.getElementById(`${prefix}KeyModeDesc`);
-  if (desc) desc.textContent = KEY_MODE_DESC[keyMode] || '';
+  if (desc) desc.textContent = keyModeDescription(keyMode);
 }
-
-// What each key mode does, under its segmented control: the options themselves
-// stay short enough to fit side by side in a half-width field.
-const KEY_MODE_DESC = {
-  passthrough: '內容維持加密：HLS 由 gateway 代理金鑰，DASH 由 gateway 代理授權請求。',
-  decrypt: '入庫時用 content key 解密，以明文重新發布；需要填 content key。',
-};
 
 function bindVisibility(prefix) {
   ['SourceType', 'KeyMode'].forEach(name => {
@@ -209,33 +172,19 @@ function isOpen(id) {
   return document.getElementById(id).classList.contains('open');
 }
 
-// Each opening owns its completion effects, even when the same channel is
-// reopened before an earlier save returns. Pending requests still finish.
-let addSession = 0;
-let editSession = 0;
-let adding = false;
-let saving = false;
-
-/** Field names as the form labels them, for the band beside the buttons. */
-const FIELD_LABELS = {
-  source_url: '來源 URL',
-  source_type: '來源類型',
-  key_mode: '加密內容處理',
-  content_keys: 'Content keys',
-  keep_all_segments: '保留所有片段',
-};
+// The add, edit and delete drawers' submits (FormSession).
+const addSession = new FormSession();
+const editSession = new FormSession();
+const deleteSession = new FormSession();
 
 /**
  * Shows a failed submit inside the form that caused it, rather than in the
- * toast behind the overlay. lead names the action (「無法儲存」).
- *
- * An error about one field is written under that field, which is marked
- * invalid and takes focus (scrolling it into view); the band above the footer
- * then only names the field, for an operator looking at the buttons. Any
- * other error goes in the band in full.
+ * toast behind the overlay (fieldError). lead names the action (「無法儲存」).
+ * The field an error is about is marked invalid and takes focus (scrolling it
+ * into view).
  */
 function showFormError(form, err, lead) {
-  const failure = fmt.failureText(lead, err);
+  const failure = fieldError(err, lead);
   const box = form.querySelector('[data-form-error]');
   if (!box) { showMsg(failure.text, 'err', { detail: failure.detail }); return; }
   clearFormError(form);
@@ -244,11 +193,11 @@ function showFormError(form, err, lead) {
     const note = document.createElement('p');
     note.className = 'field-error';
     note.id = `${form.id}-${failure.field}-error`;
-    note.textContent = fmt.failureText('', err).text;
+    note.textContent = failure.note;
     target.mark.insertAdjacentElement('afterend', note);
     target.mark.setAttribute('aria-invalid', 'true');
     target.focus.setAttribute('aria-describedby', note.id);
-    fillError(box, `${lead}：請修正「${FIELD_LABELS[failure.field] || failure.field}」。`);
+    fillError(box, failure.named);
     box.hidden = false;
     target.focus.focus();
     return;
@@ -287,13 +236,13 @@ function setSubmitting(form, pending) {
 // ── add form ────────────────────────────────────────────────────────────────
 
 export function openAdd() {
-  addSession++;
+  addSession.open();
   clearFormError(document.getElementById('addForm'));
   openDrawer('addOverlay');
 }
 
 export function closeAdd() {
-  addSession++;
+  addSession.close();
   closeDrawer('addOverlay');
 }
 
@@ -309,22 +258,18 @@ function initAddForm() {
 
   form.addEventListener('submit', async e => {
     e.preventDefault();
-    if (adding) return;
-    const session = addSession;
-    const body = formBody(form, { keepEmptyHeaders: false });
-
-    const fetchHeaders = collectHeaders('addFetchHeaders');
-    if (fetchHeaders.length) body.fetch_headers = fetchHeaders;
-    const licenseHeaders = licenceHeaders('add');
-    if (licenseHeaders && licenseHeaders.length) body.license_headers = licenseHeaders;
-
-    adding = true;
-    clearFormError(form);
-    setSubmitting(form, true);
-    try {
-      const d = await api.createChannel(body);
+    if (addSession.busy) return;
+    const body = channelBody(formValues(form, 'add'), { keepEmptyHeaders: false });
+    const r = await addSession.submit(() => {
+      clearFormError(form);
+      setSubmitting(form, true);
+      return api.createChannel(body);
+    });
+    setSubmitting(form, false);
+    if (r.status === 'ok') {
+      const d = r.value;
       showMsg(`頻道「${(d && (d.title || d.id)) || ''}」已建立`, 'ok');
-      if (session === addSession) {
+      if (r.current) {
         form.reset();
         applyVisibility('add');
         clearHeaders('addFetchHeaders');
@@ -332,12 +277,10 @@ function initAddForm() {
         closeAdd();
       }
       onChanged();
-    } catch (err) {
-      if (session === addSession) showFormError(form, err, '無法新增頻道');
-      else toastFailure('無法新增頻道', err);
-    } finally {
-      adding = false;
-      setSubmitting(form, false);
+    } else if (r.current) {
+      showFormError(form, r.error, '無法新增頻道');
+    } else {
+      toastFailure('無法新增頻道', r.error);
     }
   });
 }
@@ -358,10 +301,11 @@ function formValue(form, name) {
 function refreshRestartNote() {
   if (!editingCfg) return;
   const f = document.getElementById('editForm');
-  const changed = restartFieldsFor(editingID).filter(k => formValue(f, k) !== editingCfg[k]);
+  const fields = restartFieldsFor(editingID);
+  const changed = restartFields(fields, editingCfg, Object.fromEntries(fields.map(k => [k, formValue(f, k)])));
   const note = document.getElementById('editRestartNote');
   if (changed.length) {
-    note.textContent = `儲存後會重啟此頻道（${changed.map(k => FIELD_LABELS[k] || k).join('、')} 已變更），播放會短暫中斷。`;
+    note.textContent = `儲存後會重啟此頻道（${changed.map(fieldLabel).join('、')} 已變更），播放會短暫中斷。`;
     note.classList.add('on');
   } else {
     note.classList.remove('on');
@@ -379,7 +323,7 @@ export function openEdit(id) {
     showMsg('找不到這個頻道的設定，請重新載入頁面。', 'err');
     return;
   }
-  editSession++;
+  editSession.open();
   editingID = id;
   editingCfg = cfg;
 
@@ -404,7 +348,7 @@ export function openEdit(id) {
 }
 
 export function closeEdit() {
-  editSession++;
+  editSession.close();
   editingID = null;
   editingCfg = null;
   document.getElementById('editRestartNote').classList.remove('on');
@@ -428,37 +372,29 @@ function initEditModal() {
 
   form.addEventListener('submit', async e => {
     e.preventDefault();
-    if (!editingID || saving) return;
-    const session = editSession;
+    if (!editingID || editSession.busy) return;
     const id = editingID;
-
-    const body = formBody(form, { keepEmptyHeaders: true });
-    // Sent even when empty: an omitted list would leave the old headers in place,
-    // making it impossible to remove the last one. A source without licence
-    // servers sends no licence headers.
-    body.fetch_headers = collectHeaders('editFetchHeaders');
-    const licenseHeaders = licenceHeaders('edit');
-    if (licenseHeaders) body.license_headers = licenseHeaders;
-
-    saving = true;
-    clearFormError(form);
-    setSubmitting(form, true);
-    try {
-      const d = await api.updateChannel(id, body);
+    const body = channelBody(formValues(form, 'edit'), { keepEmptyHeaders: true });
+    const r = await editSession.submit(() => {
+      clearFormError(form);
+      setSubmitting(form, true);
+      return api.updateChannel(id, body);
+    });
+    setSubmitting(form, false);
+    if (r.status === 'ok') {
+      const d = r.value;
       // Report what the server actually did: most edits no longer interrupt the
       // channel, and claiming a restart that did not happen is misleading.
-      const fields = ((d && d.restart_fields) || []).map(k => FIELD_LABELS[k] || k);
+      const fields = ((d && d.restart_fields) || []).map(fieldLabel);
       showMsg(d && d.restarted
         ? (fields.length ? `已更新並重啟（${fields.join('、')} 已變更）` : '已更新並重啟')
         : '已更新（即時套用，未中斷）', 'ok');
-      if (session === editSession) closeEdit();
+      if (r.current) closeEdit();
       onChanged();
-    } catch (err) {
-      if (session === editSession) showFormError(form, err, '無法儲存');
-      else toastFailure('無法儲存', err);
-    } finally {
-      saving = false;
-      setSubmitting(form, false);
+    } else if (r.current) {
+      showFormError(form, r.error, '無法儲存');
+    } else {
+      toastFailure('無法儲存', r.error);
     }
   });
 }
@@ -467,7 +403,6 @@ function initEditModal() {
 
 // The channel the delete modal is open for, or null.
 let deletingID = null;
-let deleting = false;
 
 export function deleteChannel(id) {
   const cfg = configFor(id);
@@ -499,23 +434,22 @@ function initDeleteModal() {
   document.getElementById('deletePurge').addEventListener('change', refreshPurgeWarning);
   document.getElementById('deleteForm').addEventListener('submit', async e => {
     e.preventDefault();
-    if (!deletingID || deleting) return;
+    if (!deletingID || deleteSession.busy) return;
     const id = deletingID;
     const purge = document.getElementById('deletePurge').checked;
-    deleting = true;
-    clearFormError(document.getElementById('deleteForm'));
-    try {
-      await api.deleteChannel(id, { purge });
+    const r = await deleteSession.submit(() => {
+      clearFormError(document.getElementById('deleteForm'));
+      return api.deleteChannel(id, { purge });
+    });
+    if (r.status === 'ok') {
       closeDelete();
       showMsg(purge ? '已刪除頻道和它的資料' : '已刪除', 'ok');
-    } catch (err) {
+    } else {
       // A failed purge still deleted the channel, so the list must refresh
       // either way. The dialog stays open with the reason in it.
-      showFormError(document.getElementById('deleteForm'), err, '無法刪除頻道');
-    } finally {
-      deleting = false;
-      onChanged();
+      showFormError(document.getElementById('deleteForm'), r.error, '無法刪除頻道');
     }
+    onChanged();
   });
 }
 
