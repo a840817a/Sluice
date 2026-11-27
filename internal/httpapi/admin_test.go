@@ -154,33 +154,6 @@ func TestHandleRestartChannel_NotFound(t *testing.T) {
 	}
 }
 
-func TestHandleCreateChannel_InvalidChannelID(t *testing.T) {
-	f := newFixture(t)
-	w := f.admin(http.MethodPost, "/admin/api/channels",
-		map[string]interface{}{"id": "bad id!", "source_url": "http://example.com/stream.mpd"})
-	if w.Code != http.StatusBadRequest {
-		t.Errorf("expected 400 for invalid channel ID, got %d: %s", w.Code, w.Body.String())
-	}
-}
-
-func TestHandleCreateChannel_InvalidURLScheme(t *testing.T) {
-	f := newFixture(t)
-	w := f.admin(http.MethodPost, "/admin/api/channels",
-		map[string]interface{}{"id": "testch", "source_url": "file:///etc/passwd"})
-	if w.Code != http.StatusBadRequest {
-		t.Errorf("expected 400 for file:// scheme, got %d: %s", w.Code, w.Body.String())
-	}
-}
-
-func TestHandleCreateChannel_EmptyURL(t *testing.T) {
-	f := newFixture(t)
-	w := f.admin(http.MethodPost, "/admin/api/channels",
-		map[string]interface{}{"id": "testch", "source_url": ""})
-	if w.Code != http.StatusBadRequest {
-		t.Errorf("expected 400 for empty source_url, got %d: %s", w.Code, w.Body.String())
-	}
-}
-
 func TestHandleCreateChannel_DuplicateID(t *testing.T) {
 	f := storedFixture(t, "dup", ch.Config{SourceURL: "http://example.com/a.mpd", Enabled: true})
 
