@@ -3,11 +3,8 @@ package httpapi
 // Per-channel health reporting.
 
 import (
-	"encoding/json"
 	"net/http"
 
-	ch "github.com/a840817a/sluice/internal/channel"
-	"github.com/a840817a/sluice/internal/gwurl"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -15,91 +12,5 @@ import (
 //
 // GET /v1/channels/{channelID}/health
 func (s *Server) handleChannelHealth(w http.ResponseWriter, r *http.Request) {
-	channelID := chi.URLParam(r, "channelID")
-
-	type repHealth struct {
-		Published int `json:"published"`
-		Committed int `json:"committed"`
-		Expired   int `json:"expired"`
-	}
-	type asHealth struct {
-		MediaType string               `json:"media_type"`
-		Reps      map[string]repHealth `json:"reps"`
-	}
-	type periodHealth struct {
-		AdaptationSets map[string]asHealth `json:"adaptation_sets"`
-	}
-	type drmHealth struct {
-		PlayReady bool `json:"playready"`
-		Widevine  bool `json:"widevine"`
-	}
-	type healthResp struct {
-		ChannelID string `json:"channel_id"`
-		Title     string `json:"title,omitempty"`
-		Running   bool   `json:"running"`
-		// SourceType is the source's protocol: "dash" or "hls".
-		SourceType string `json:"source_type"`
-		// ManifestURL is the URL clients should play. The gateway serves DASH
-		// or HLS depending on the channel's source, so clients ask rather than
-		// assume.
-		ManifestURL string `json:"manifest_url"`
-		// AltManifestURL is the other output format the channel also serves from
-		// the same segments (HLS↔DASH), when available. Empty when the channel
-		// serves only its native format (e.g. MPEG-TS HLS, or encrypted DASH).
-		AltManifestURL string                   `json:"alt_manifest_url,omitempty"`
-		DRM            drmHealth                `json:"drm"`
-		Periods        map[string]*periodHealth `json:"periods,omitempty"`
-	}
-
-	resp := healthResp{
-		ChannelID:   channelID,
-		SourceType:  ch.SourceDASH,
-		ManifestURL: gwurl.ManifestPath(channelID),
-		DRM:         drmHealth{PlayReady: true, Widevine: true},
-	}
-
-	rt := s.manager.Get(channelID)
-	if rt != nil {
-		sv := rt.Serving()
-		chCfg := sv.Config
-		resp.Running = true
-		resp.Title = chCfg.Title
-		if chCfg.IsHLS() {
-			resp.SourceType = ch.SourceHLS
-		}
-		where := s.presentations.Offerings(sv.Channel)
-		resp.ManifestURL, resp.AltManifestURL = where.Native, where.Alt
-		resp.DRM = drmHealth{
-			PlayReady: chCfg.PlayReadyEnabled(),
-			Widevine:  chCfg.WidevineEnabled(),
-		}
-		resp.Periods = make(map[string]*periodHealth)
-
-		// The index that describes what the channel can actually serve: after a
-		// VOD transition that is the full-history index, not the live window the
-		// ring still holds.
-		//
-		// Layout rather than ForEachRep, which never yields an AdaptationSet
-		// that has no representations; such a set is reachable
-		// (index/rebuilder.go creates it before reading its directory), and
-		// health must still report it, as an empty map.
-		for _, pl := range sv.Index.Layout() {
-			ph := &periodHealth{AdaptationSets: make(map[string]asHealth)}
-			for _, as := range pl.AdaptationSets {
-				ah := asHealth{MediaType: as.MediaType, Reps: make(map[string]repHealth)}
-				for _, rep := range as.Reps {
-					ah.Reps[rep.ID] = repHealth{
-						Published: rep.Published,
-						Committed: rep.Committed,
-						Expired:   rep.Expired,
-					}
-				}
-				ph.AdaptationSets[as.ID] = ah
-			}
-			resp.Periods[pl.ID] = ph
-		}
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(resp)
+	writeJSON(w, http.StatusOK, s.manager.Health(chi.URLParam(r, "channelID")))
 }
