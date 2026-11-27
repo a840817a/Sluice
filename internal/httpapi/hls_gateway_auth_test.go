@@ -1,14 +1,12 @@
 package httpapi
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
 	"strings"
 	"testing"
-	"time"
 
 	ch "github.com/a840817a/sluice/internal/channel"
 	"github.com/a840817a/sluice/internal/config"
@@ -33,23 +31,15 @@ func TestGatewayAuthHeaderReachesHLSKeyAndSegments(t *testing.T) {
 	}))
 	t.Cleanup(front.Close)
 
-	cfg := config.Config{
-		Server: config.ServerConfig{BaseURL: "http://gw.test"},
-		Store:  config.StoreConfig{DataDir: t.TempDir()},
-		Worker: config.WorkerConfig{FetchWorkers: 2, MaxRetriesStatic: 2},
-		Window: config.WindowConfig{Depth: time.Hour},
-		Origin: config.OriginConfig{AuthHeader: "X-Gateway-Auth", AuthValue: "gw-secret"},
-	}
-	mgr := newTestManager(t, cfg)
-	if _, err := createChannel(mgr, context.Background(), "enc", ch.Config{
+	f := newFixture(t, withConfig(func(c *config.Config) {
+		c.Origin = config.OriginConfig{AuthHeader: "X-Gateway-Auth", AuthValue: "gw-secret"}
+	}))
+	f.createChannel("enc", ch.Config{
 		SourceType: ch.SourceHLS,
 		KeyMode:    ch.KeyModeDecrypt,
 		SourceURL:  front.URL + "/master.m3u8",
 		Enabled:    true,
-	}); err != nil {
-		t.Fatalf("start channel: %v", err)
-	}
-	t.Cleanup(func() { _ = mgr.Stop("enc") })
+	})
 
 	waitForOriginRequests(t, rec, "playlist", "key", "segment")
 	for _, kind := range []string{"playlist", "key", "segment"} {
