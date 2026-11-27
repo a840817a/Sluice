@@ -67,7 +67,7 @@ type updateResponse struct {
 // handleUpdateChannel replaces the config for an existing channel.
 //
 // Most edits are applied to the running channel in place. Only fields that Start
-// freezes into long-lived state (see channel.UpdateConfig) force a stop and
+// freezes into long-lived state (see channel.restartRequired) force a stop and
 // start, because restarting re-scans segments from disk and resets the HLS media
 // sequence.
 //

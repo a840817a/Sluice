@@ -13,6 +13,22 @@ import (
 type ChannelInfo struct {
 	Config PublicConfig  `json:"config"`
 	Status ChannelStatus `json:"status"`
+	// RestartFields lists the fields an edit would restart the channel to
+	// apply, in the mode it is running in. None when it is not running: an
+	// edit then starts it anyway.
+	RestartFields []string `json:"restart_fields,omitempty"`
+}
+
+// channelInfo is the ChannelInfo of a configured channel: rt's, or a stopped
+// one when rt is nil.
+func (m *Manager) channelInfo(id string, cfg Config, rt *Runtime) ChannelInfo {
+	st := channelStatus(id, cfg, rt)
+	st.Export = m.latestExport(id)
+	info := ChannelInfo{Config: cfg.Public(), Status: st}
+	if rt != nil {
+		info.RestartFields = restartFields(rt.Mode())
+	}
+	return info
 }
 
 // Channels returns every configured channel, running or not, keyed by ID.
@@ -27,9 +43,7 @@ func (m *Manager) Channels() map[string]ChannelInfo {
 
 	out := make(map[string]ChannelInfo, len(stored))
 	for id, cfg := range stored {
-		st := channelStatus(id, cfg, running[id])
-		st.Export = m.latestExport(id)
-		out[id] = ChannelInfo{Config: cfg.Public(), Status: st}
+		out[id] = m.channelInfo(id, cfg, running[id])
 	}
 	return out
 }
@@ -50,9 +64,7 @@ func (m *Manager) Channel(id string) (ChannelInfo, bool) {
 	if !ok {
 		return ChannelInfo{}, false
 	}
-	st := channelStatus(id, cfg, m.Get(id))
-	st.Export = m.latestExport(id)
-	return ChannelInfo{Config: cfg.Public(), Status: st}, true
+	return m.channelInfo(id, cfg, m.Get(id)), true
 }
 
 // channelStatus is the status of a configured channel: rt's, or a stopped one

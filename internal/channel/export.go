@@ -24,7 +24,7 @@ func (m *Manager) exportView(rt *Runtime) export.View {
 	v.VOD = sv.Mode == ModeVOD && v.Index != nil
 	v.DocOrder = sv.PeriodDocOrder()
 	v.IsHLS = rt.IsHLSSource()
-	v.DecryptMode = !v.IsHLS && sv.Config.canonicalKeyMode() == KeyModeDecrypt
+	v.DecryptMode = !v.IsHLS && sv.Config.DecryptOnIngest()
 	if rt.decrypt != nil {
 		v.Keys = rt.decrypt.Key
 	}
