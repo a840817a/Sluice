@@ -282,6 +282,26 @@ func TestStickyTargetDurationNeverDecreases(t *testing.T) {
 	}
 }
 
+func TestStickyTargetDurationForgetDropsOnlyThatChannel(t *testing.T) {
+	var st StickyTargetDuration
+	st.Get("a/v0", []index.SegmentState{seg(1, 0, 9.5)})
+	st.Get("a/v1", []index.SegmentState{seg(1, 0, 9.5)})
+	st.Get("ab/v0", []index.SegmentState{seg(1, 0, 9.5)})
+
+	st.Forget("a/")
+
+	short := []index.SegmentState{seg(2, 10, 2.0)}
+	if got := st.Get("a/v0", short); got != 2 {
+		t.Errorf("a/v0 after Forget = %d, want 2 (forgotten)", got)
+	}
+	if got := st.Get("a/v1", short); got != 2 {
+		t.Errorf("a/v1 after Forget = %d, want 2 (forgotten)", got)
+	}
+	if got := st.Get("ab/v0", short); got != 10 {
+		t.Errorf("ab/v0 after Forget(a/) = %d, want 10 (a different channel)", got)
+	}
+}
+
 func TestMaster(t *testing.T) {
 	variants := []hlsdesc.Variant{
 		{RepID: "v720", Bandwidth: 1280000, AverageBandwidth: 1000000,

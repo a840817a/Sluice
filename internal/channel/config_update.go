@@ -267,8 +267,10 @@ func (m *Manager) Delete(id string, opts DeleteOptions) error {
 	if err := m.store.Delete(id); err != nil {
 		return fmt.Errorf("store error: %w", err)
 	}
-	// A channel created under this ID later is a new channel: it does not
-	// inherit these Exports as its latest.
+	// A channel created under this ID later is a new channel: it is not held
+	// to the target durations this one advertised.
+	m.presentations.ForgetChannel(id)
+	// Nor does it inherit these Exports as its latest.
 	if err := m.exports.Detach(id); err != nil {
 		slog.Warn("could not mark a deleted channel's exports", "channel", id, "err", err)
 	}

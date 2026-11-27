@@ -135,3 +135,9 @@ func licenseURL(baseURL, channelID, drmType string, enabled bool) string {
 	}
 	return gwurl.LicenseURL(baseURL, channelID, drmType)
 }
+
+// ForgetChannel drops the target durations remembered for channel id. The keys
+// are "{channelID}/{repID}", as Media writes them.
+func (g *Generator) ForgetChannel(id string) {
+	g.targetDuration.Forget(id + "/")
+}

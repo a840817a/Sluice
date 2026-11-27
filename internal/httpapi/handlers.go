@@ -23,7 +23,7 @@ type Server struct {
 // It deliberately has no side effects: VOD persistence belongs to the channel
 // manager, not to having built an HTTP server.
 func NewServer(cfg config.Config, manager *ch.Manager) *Server {
-	return &Server{cfg: cfg, manager: manager, presentations: presentation.NewGenerator(cfg)}
+	return &Server{cfg: cfg, manager: manager, presentations: manager.Presentations()}
 }
 
 // handleManifest serves the rewritten MPD for a channel.
