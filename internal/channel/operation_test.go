@@ -221,3 +221,35 @@ func TestStopAllDoesNotMissStartAlreadyInProgress(t *testing.T) {
 		t.Fatalf("operation lock registry has %d entries after shutdown", locks)
 	}
 }
+
+// TestExportConflictTable pins every cell of the table: what an Export of the
+// channel does to each kind of operation, busy or not.
+func TestExportConflictTable(t *testing.T) {
+	tests := []struct {
+		kind       opKind
+		name       string
+		busy       bool
+		wantCancel bool
+		wantErr    error
+	}{
+		{opStart, "start", false, false, nil},
+		{opStart, "start", true, false, nil},
+		{opStop, "stop", false, false, nil},
+		{opStop, "stop", true, false, nil},
+		{opEdit, "edit", false, false, nil},
+		{opEdit, "edit", true, false, nil},
+		{opRestart, "restart", false, false, nil},
+		{opRestart, "restart", true, false, ErrExportActive},
+		{opDelete, "delete", false, true, nil},
+		{opDelete, "delete", true, true, nil},
+		{opExport, "export", false, false, nil},
+		{opExport, "export", true, false, nil},
+	}
+	for _, tt := range tests {
+		cancel, err := exportConflict(tt.kind, tt.busy)
+		if cancel != tt.wantCancel || err != tt.wantErr {
+			t.Errorf("exportConflict(%s, busy=%v) = (%v, %v), want (%v, %v)",
+				tt.name, tt.busy, cancel, err, tt.wantCancel, tt.wantErr)
+		}
+	}
+}
