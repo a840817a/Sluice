@@ -1,16 +1,11 @@
 package httpapi
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
-
-	ch "github.com/a840817a/sluice/internal/channel"
-	"github.com/a840817a/sluice/internal/config"
 )
 
 // startDemuxedHLSOrigin serves a video variant and a separate (demuxed) audio
@@ -69,48 +64,20 @@ func startDemuxedHLSOrigin(t *testing.T, segCount int) *httptest.Server {
 func TestDemuxedHLSAudioIngestedAndServed(t *testing.T) {
 	origin := startDemuxedHLSOrigin(t, 3)
 
-	cfg := config.Config{
-		Server: config.ServerConfig{BaseURL: "http://gw.test"},
-		Store:  config.StoreConfig{DataDir: t.TempDir()},
-		Worker: config.WorkerConfig{FetchWorkers: 4, MaxRetriesStatic: 2},
-		Window: config.WindowConfig{Depth: time.Hour},
-	}
-	mgr := newTestManager(t, cfg)
-	if _, err := createChannel(mgr, context.Background(), "dx", ch.Config{
-		SourceType: ch.SourceHLS, SourceURL: origin.URL + "/master.m3u8", Enabled: true,
-	}); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	t.Cleanup(func() { _ = mgr.Stop("dx") })
-	srv := NewServer(cfg, mgr)
+	f := newFixture(t)
+	f.createChannel("dx", hlsChannelConfig(origin.URL))
 
 	// Wait for both tracks to publish.
-	waitSegs := func(repID string) string {
-		t.Helper()
-		deadline := time.Now().Add(15 * time.Second)
-		for time.Now().Before(deadline) {
-			w := executeRequest(srv.handleMediaPlaylist, http.MethodGet,
-				"/v1/channels/dx/media/"+repID+".m3u8",
-				map[string]string{"channelID": "dx", "playlist": repID + ".m3u8"})
-			if strings.Count(w.Body.String(), "#EXTINF:") >= 3 {
-				return w.Body.String()
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-		t.Fatalf("track %s never reached 3 segments", repID)
-		return ""
-	}
-	videoPl := waitSegs("v0")
-	audioPl := waitSegs("a0") // the demuxed audio track is ingested and served
+	videoPl := f.waitPlaylist("/v1/channels/dx/media/v0.m3u8", 3)
+	audioPl := f.waitPlaylist("/v1/channels/dx/media/a0.m3u8", 3) // the demuxed audio track is ingested and served
 
 	if !strings.Contains(videoPl, "/segments/0/v0/") || !strings.Contains(audioPl, "/segments/0/a0/") {
 		t.Error("video and audio playlists must reference their own segments")
 	}
 
 	// Master binds the two together.
-	mw := executeRequest(srv.handleMasterPlaylist, http.MethodGet,
-		"/v1/channels/dx/master.m3u8", map[string]string{"channelID": "dx"})
-	master := mw.Body.String()
+	_, masterBody := f.get("/v1/channels/dx/master.m3u8")
+	master := string(masterBody)
 	for _, want := range []string{
 		`#EXT-X-MEDIA:TYPE=AUDIO`,
 		`GROUP-ID="aud"`,
@@ -125,19 +92,15 @@ func TestDemuxedHLSAudioIngestedAndServed(t *testing.T) {
 	}
 
 	// Audio segments are served from their own AdaptationSet, distinct from video.
-	aw := executeRequest(srv.handleSegment, http.MethodGet,
-		"/v1/channels/dx/segments/0/a0/0.ts",
-		map[string]string{"channelID": "dx", "periodID": "0", "repID": "a0", "segFile": "0.ts"})
-	if aw.Code != http.StatusOK {
-		t.Fatalf("audio segment: got %d", aw.Code)
+	code, audioSeg := f.get("/v1/channels/dx/segments/0/a0/0.ts")
+	if code != http.StatusOK {
+		t.Fatalf("audio segment: got %d", code)
 	}
-	if !bytesEqual(aw.Body.Bytes(), tsSegment(100)) {
+	if !bytesEqual(audioSeg, tsSegment(100)) {
 		t.Error("audio segment 0 is not the origin audio bytes")
 	}
-	vw := executeRequest(srv.handleSegment, http.MethodGet,
-		"/v1/channels/dx/segments/0/v0/0.ts",
-		map[string]string{"channelID": "dx", "periodID": "0", "repID": "v0", "segFile": "0.ts"})
-	if !bytesEqual(vw.Body.Bytes(), tsSegment(0)) {
+	_, videoSeg := f.get("/v1/channels/dx/segments/0/v0/0.ts")
+	if !bytesEqual(videoSeg, tsSegment(0)) {
 		t.Error("video segment 0 is not the origin video bytes")
 	}
 }
