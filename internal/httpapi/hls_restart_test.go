@@ -83,47 +83,30 @@ func (h *restartHarness) waitForSegments(t *testing.T, id string, want int) stri
 // plus the per-representation metadata sidecar, since MPEG-TS carries no timing
 // of its own.
 func TestHLSVODSurvivesRestartWithOriginOffline(t *testing.T) {
-	dataDir := t.TempDir()
 	origin := startHLSVODOrigin(t, 4)
 
 	// --- first boot: ingest the whole stream ---
-	h1 := boot(t, dataDir)
-	if err := h1.store.Put("vod1", ch.Config{
-		SourceType: ch.SourceHLS,
-		SourceURL:  origin.URL + "/master.m3u8",
-		Enabled:    true,
-	}); err != nil {
-		t.Fatalf("store put: %v", err)
-	}
-	h1.start(t)
+	f := newFixture(t, withStoredChannel("vod1", hlsChannelConfig(origin.URL)))
 
 	// Wait for the channel to finish and settle into VOD.
-	deadline := time.Now().Add(20 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, b := h1.playlist(t, "vod1"); strings.Contains(b, "#EXT-X-ENDLIST") {
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	before := h1.waitForSegments(t, "vod1", 4)
+	f.waitVODReady("vod1")
+	before := f.waitPlaylist("/v1/channels/vod1/media/v0.m3u8", 4)
 	if !strings.Contains(before, "#EXT-X-ENDLIST") {
 		t.Fatalf("channel never reached VOD before restart:\n%s", before)
 	}
 	// VOD state must have been persisted for the restart to restore it.
-	if cfg, ok := h1.store.Get("vod1"); !ok || !cfg.IsVOD {
+	if cfg, ok := f.store.Get("vod1"); !ok || !cfg.IsVOD {
 		t.Fatalf("IsVOD not persisted for the HLS channel: %+v", cfg)
 	}
-	h1.stop("vod1")
 
 	// --- the origin disappears ---
 	origin.Close()
 
 	// --- second boot: everything must come from disk ---
-	h2 := boot(t, dataDir)
-	h2.start(t)
-	t.Cleanup(func() { h2.stop("vod1") })
+	f = f.reboot()
 
-	code, after := h2.playlist(t, "vod1")
+	code, body := f.get("/v1/channels/vod1/media/v0.m3u8")
+	after := string(body)
 	if code != http.StatusOK {
 		t.Fatalf("playlist after restart: got %d:\n%s", code, after)
 	}
@@ -143,15 +126,12 @@ func TestHLSVODSurvivesRestartWithOriginOffline(t *testing.T) {
 
 	// Segments must still be servable, byte for byte.
 	for n := 0; n < 4; n++ {
-		segFile := fmt.Sprintf("%d.ts", n)
-		w := executeRequest(h2.srv.handleSegment, http.MethodGet,
-			"/v1/channels/vod1/segments/0/v0/"+segFile,
-			map[string]string{"channelID": "vod1", "periodID": "0", "repID": "v0", "segFile": segFile})
-		if w.Code != http.StatusOK {
-			t.Fatalf("segment %s after restart: got %d", segFile, w.Code)
+		code, got := f.get(fmt.Sprintf("/v1/channels/vod1/segments/0/v0/%d.ts", n))
+		if code != http.StatusOK {
+			t.Fatalf("segment %d.ts after restart: got %d", n, code)
 		}
-		if got := w.Body.Bytes(); string(got) != string(tsSegment(n)) {
-			t.Errorf("segment %s corrupted across restart", segFile)
+		if string(got) != string(tsSegment(n)) {
+			t.Errorf("segment %d.ts corrupted across restart", n)
 		}
 	}
 }
@@ -159,28 +139,17 @@ func TestHLSVODSurvivesRestartWithOriginOffline(t *testing.T) {
 // TestHLSLiveDVRSurvivesRestart covers the live case: the channel keeps
 // ingesting after a restart, but the history recorded before it is still there.
 func TestHLSLiveDVRSurvivesRestart(t *testing.T) {
-	dataDir := t.TempDir()
 	origin := startHLSOrigin(t, 4) // live: no EXT-X-ENDLIST
 
-	h1 := boot(t, dataDir)
-	if err := h1.store.Put("live1", ch.Config{
-		SourceType: ch.SourceHLS,
-		SourceURL:  origin.URL + "/master.m3u8",
-		Enabled:    true,
-	}); err != nil {
-		t.Fatalf("store put: %v", err)
-	}
-	h1.start(t)
-	h1.waitForSegments(t, "live1", 4)
-	h1.stop("live1")
+	f := newFixture(t, withStoredChannel("live1", hlsChannelConfig(origin.URL)))
+	f.waitPlaylist("/v1/channels/live1/media/v0.m3u8", 4)
 
-	h2 := boot(t, dataDir)
-	h2.start(t)
-	t.Cleanup(func() { h2.stop("live1") })
+	f = f.reboot()
 
 	// The pre-restart segments must be present immediately, without waiting for
 	// them to be re-fetched.
-	code, after := h2.playlist(t, "live1")
+	code, body := f.get("/v1/channels/live1/media/v0.m3u8")
+	after := string(body)
 	if code != http.StatusOK {
 		t.Fatalf("playlist after restart: got %d", code)
 	}
