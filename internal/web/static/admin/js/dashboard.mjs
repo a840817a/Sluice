@@ -1,0 +1,191 @@
+// What the dashboard decides: when to poll and what a failure means, which
+// cards a filter shows, and what the summary tiles say. Nothing here touches
+// the DOM; main.js supplies the fetch and applies what these return.
+
+import * as fmt from './format.mjs';
+
+/** How often the channel list is refreshed while the tab is visible. */
+export const POLL_INTERVAL = 2000;
+
+/** Bound a stalled response, including a body that never finishes arriving. */
+export const POLL_TIMEOUT = 10000;
+
+/** Delay after the first failed poll, before backoff starts widening it. */
+export const POLL_ERROR_INTERVAL = 5000;
+
+/**
+ * Ceiling for the retry backoff. It also bounds how long a recovered gateway
+ * keeps showing an outage notice, which is why it is not larger: this is a
+ * single admin page, so retrying every 15s costs nothing, while a longer ceiling
+ * would leave a stale error on screen well after everything was working again.
+ * Returning to the tab retries immediately regardless.
+ */
+export const POLL_ERROR_MAX = 15000;
+
+/** Retry delay after n consecutive failures: 5s, 10s, then 15s forever. */
+export function retryDelay(n) {
+  return Math.min(POLL_ERROR_INTERVAL * 2 ** (n - 1), POLL_ERROR_MAX);
+}
+
+/** Why a poll failed, in a few words: the cause, without what happens next. */
+export function pollReason(err, timedOut) {
+  if (timedOut) return '取得頻道狀態逾時';
+  if (err instanceof TypeError) return '無法連線到 gateway（可能正在重啟或已停止）';
+  if (err.status === 401) return '登入已失效，正在前往登入頁…';
+  // A proxy in front of the gateway answers with a bare status and no JSON
+  // body, which api.js reports as just "HTTP 502".
+  if (/^HTTP \d+$/.test(err.message)) return `gateway 回應異常（${err.message}）`;
+  return `無法取得頻道狀態：${err.message}`;
+}
+
+/**
+ * Turns a failed poll into something an operator can act on. A dropped
+ * connection surfaces as the browser's bare "Failed to fetch", which says
+ * nothing about which end is at fault.
+ */
+export function pollErrorText(err, timedOut) {
+  const reason = pollReason(err, timedOut);
+  return err && err.status === 401 ? reason : `${reason}，將持續重試…`;
+}
+
+/**
+ * The poll loop. `fetch(signal)` resolves to what `render` draws; `onHealth`
+ * hears whether the last poll got through.
+ *
+ * The loop is a chain of timeouts rather than an interval: at a 2-second
+ * cadence a slow response would otherwise let requests pile up on top of each
+ * other. Each poll also aborts the one before it, so a delayed response can
+ * never land after a newer one and show stale numbers.
+ *
+ * An outage is announced once, on the transition from healthy to failing, and
+ * left on screen until it recovers; re-announcing every retry made the message
+ * re-trigger every few seconds and never settle. Before anything has loaded
+ * the empty list says it instead, so `onOutage` gets kind 'load-failed' with
+ * the bare reason; after, kind 'toast' with text that says it keeps retrying.
+ * `onRecover` fires on the first success after a failure.
+ */
+export function createPoller({ fetch, render, onOutage, onRecover, onHealth, isHidden = () => false, clock = globalThis }) {
+  let timer = null;
+  let inFlight = null;
+  let stopped = false;
+  let failures = 0;
+  let loadedOnce = false;
+
+  function schedule(delay) {
+    if (timer) clock.clearTimeout(timer);
+    if (stopped) return;
+    timer = clock.setTimeout(poll, delay);
+  }
+
+  async function poll() {
+    if (stopped) return;
+
+    // Nothing is visible, so nothing needs refreshing. The caller resumes
+    // immediately with now() when the tab comes back.
+    if (isHidden()) {
+      schedule(POLL_INTERVAL);
+      return;
+    }
+
+    if (inFlight) inFlight.abort();
+    const controller = new AbortController();
+    inFlight = controller;
+    let timedOut = false;
+    const deadline = clock.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, POLL_TIMEOUT);
+
+    try {
+      const data = await fetch(controller.signal);
+      if (controller.signal.aborted) return;
+      // Recovered: drop the outage notice as soon as one poll gets through, so
+      // the operator does not have to wonder whether it is still current.
+      if (failures > 0) {
+        failures = 0;
+        onRecover();
+      }
+      loadedOnce = true;
+      render(data);
+      onHealth(true);
+      schedule(POLL_INTERVAL);
+    } catch (err) {
+      if (inFlight !== controller) return; // superseded by a newer poll
+      if (err.name === 'AbortError' && !timedOut) return;
+      failures++;
+      if (failures === 1) {
+        if (loadedOnce) onOutage('toast', pollErrorText(err, timedOut));
+        else onOutage('load-failed', pollReason(err, timedOut));
+      }
+      onHealth(false);
+      schedule(retryDelay(failures));
+    } finally {
+      clock.clearTimeout(deadline);
+      if (inFlight === controller) inFlight = null;
+    }
+  }
+
+  return {
+    start: poll,
+    /** Stops polling and aborts the request in flight. */
+    stop() {
+      stopped = true;
+      if (timer) clock.clearTimeout(timer);
+      if (inFlight) inFlight.abort();
+    },
+    /** Polls at once, resetting the cadence. Used after a mutating action. */
+    now: () => schedule(0),
+  };
+}
+
+/** A chip's name → the card mode it shows. 'all' and 'degraded' are not modes. */
+export const FILTER_MODE = {
+  live: 'live',
+  ingesting: 'static_ingesting',
+  vod: 'vod',
+  stopped: 'stopped',
+};
+
+/**
+ * Whether a card passes the active chip and the search box. `card` is what
+ * cards.js wrote on it as data attributes; `query` is already trimmed and
+ * lower-cased.
+ */
+export function matchesFilter({ mode, degraded, search }, filter, query) {
+  let ok = true;
+  if (filter === 'degraded') ok = degraded;
+  else if (filter !== 'all') ok = mode === FILTER_MODE[filter];
+  if (ok && query) ok = (search || '').includes(query);
+  return ok;
+}
+
+/**
+ * The filter after a click. A chip selects its own filter; the 需要處理 tile
+ * (`clicked` is 'tile') toggles between the 異常 filter and all channels.
+ */
+export function nextFilter(current, clicked) {
+  if (clicked !== 'tile') return clicked;
+  return current === 'degraded' ? 'all' : 'degraded';
+}
+
+/**
+ * What the four tiles and the filter-chip counts say, from one poll's summary.
+ * `hot` marks a value that deserves colour: it is true only above zero, since
+ * a red 0 would say "act on this" about nothing. Chip counts are keyed
+ * 'count.<chip>'; the throughput text is the number, a space, and its unit.
+ */
+export function summaryView(s) {
+  const rate = s.bytesPerSec > 0 ? fmt.bytes(s.bytesPerSec) : '—';
+  const [num, unit] = rate === '—' ? ['—', ''] : rate.split(' ');
+  const view = {
+    total: { text: fmt.int(s.total), hot: false },
+    running: { text: fmt.int(s.running), hot: s.running > 0 },
+    degraded: { text: fmt.int(s.degraded), hot: s.degraded > 0 },
+    degradedNames: { text: s.degradedNames.join('、'), hot: false },
+    throughput: { text: unit ? `${num} ${unit}/s` : num, hot: false },
+    stored: { text: s.segments ? `${fmt.int(s.segments)} 段 · ${fmt.bytes(s.bytes)}` : '', hot: false },
+  };
+  const counts = { all: s.total, live: s.live, ingesting: s.ingesting, vod: s.vod, degraded: s.degraded, stopped: s.stopped };
+  for (const [key, n] of Object.entries(counts)) view[`count.${key}`] = { text: fmt.int(n), hot: n > 0 };
+  return view;
+}
