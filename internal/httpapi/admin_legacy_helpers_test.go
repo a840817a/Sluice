@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -126,18 +125,4 @@ func executeRequest(handler http.HandlerFunc, method, path string, routeParams m
 	w := httptest.NewRecorder()
 	handler(w, req)
 	return w
-}
-
-// periodRouter serves the gateway's public routes for a manager.
-func periodRouter(t *testing.T, cfg config.Config, mgr *ch.Manager) http.Handler {
-	t.Helper()
-	return NewRouter(cfg, NewServer(cfg, mgr), NewAdminServer(context.Background(), mgr), UI{})
-}
-
-func get(t *testing.T, h http.Handler, path string) (int, []byte) {
-	t.Helper()
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-	body, _ := io.ReadAll(rec.Body)
-	return rec.Code, body
 }
