@@ -251,53 +251,59 @@ export function includedText(t) {
 // ── API errors ──────────────────────────────────────────────────────────────
 
 /**
- * The admin API's validation errors, as text an operator can read and the form
- * field each one is about. The server's strings are a documented contract
- * (internal/channel/validate.go: clients key on prefixes such as "source_url: "),
- * so matching on them is stable. content_keys[i] counts keys from 0, not text
- * lines (blank lines are dropped before sending), hence 「第 N 組」. The add-keys
- * endpoint prefixes the same per-key errors with "invalid content keys: ".
+ * The admin API's errors as text an operator can read, keyed by the error
+ * body's field and code (`field/code`), or by code alone for an error about no
+ * field. A function takes the body's item: the 1-based position in the list
+ * the field holds, which for content_keys counts keys as sent (blank lines are
+ * dropped first), hence 「第 N 組」. content_keys/required and
+ * content_keys/not_applicable come both from a create and from add-keys, so
+ * their text fits either.
  */
-const API_ERRORS = [
-  [/^source_url: .*must use http or https/, 'source_url', () => '來源 URL 必須以 http:// 或 https:// 開頭。'],
-  [/^source_url: .*must include a host/, 'source_url', () => '來源 URL 缺少主機名稱。'],
-  [/^source_url: /, 'source_url', () => '來源 URL 的格式不正確。'],
-  [/^source_type must be/, 'source_type', () => '來源類型只能是 DASH 或 HLS。'],
-  [/^key_mode cannot be changed/, 'key_mode', () => '加密內容處理在頻道建立後就不能更改。'],
-  [/^key_mode /, 'key_mode', () => '加密內容處理的選項不正確。'],
-  [/^content_keys are only allowed/, 'content_keys', () => '只有 DASH 來源選擇「入庫時解密」時，才能填 content key。'],
-  [/^content_keys: .*at least one key/, 'content_keys', () => '入庫時解密至少需要一組 content key。'],
-  [/^(?:invalid content keys: )?content_keys\[(\d+)\]: duplicate KID/, 'content_keys', m => `第 ${+m[1] + 1} 組 key 的 KID 和前面重複。`],
-  [/^(?:invalid content keys: )?content_keys\[(\d+)\]: /, 'content_keys', m => `第 ${+m[1] + 1} 組 key 格式不正確：每行一組 kid:key，各 32 位十六進位。`],
-  [/^invalid content keys: no keys given/, 'content_keys', () => '請輸入至少一組 kid:key。'],
-  [/^invalid content keys/, 'content_keys', () => '格式不正確：每行一組 kid:key，各 32 位十六進位。'],
-  [/^content key already exists: KID (\S+)/, 'content_keys', m => `KID ${m[1]} 已經有 key，已存在的 KID 不能更改。`],
-  [/^content keys can only be added/, 'content_keys', () => '只有 DASH 來源選擇「入庫時解密」的頻道才能補 key。'],
-  [/^invalid channel configuration: key_mode and content_keys are fixed/, 'source_type',
-    () => '入庫時解密的頻道不能改來源類型：加密設定和 key 在建立時就固定了。要換來源類型，請刪除頻道後重新建立。'],
-  [/^invalid channel configuration/, null, () => '這個修改會讓頻道設定前後矛盾，沒有儲存。'],
-  [/^an export is queued or running/, null, () => '這個頻道有匯出正在排隊或進行中；需要重啟的修改要等匯出結束才能儲存。'],
-  [/^(channel )?id must match/, null, () => '頻道 ID 只能用英數字、- 和 _，最多 64 個字。'],
-  [/^channel already exists/, null, () => '已經有相同 ID 的頻道。'],
-  [/^channel not found/, null, () => '找不到這個頻道，可能已經被刪除。'],
-];
+const ERROR_TEXT = {
+  'source_url/invalid_url': '來源 URL 的格式不正確。',
+  'source_url/unsupported_scheme': '來源 URL 必須以 http:// 或 https:// 開頭。',
+  'source_url/missing_host': '來源 URL 缺少主機名稱。',
+  'source_type/invalid_value': '來源類型只能是 DASH 或 HLS。',
+  'source_type/strands_keys': '入庫時解密的頻道不能改來源類型：加密設定和 key 在建立時就固定了。要換來源類型，請刪除頻道後重新建立。',
+  'key_mode/invalid_value': '加密內容處理的選項不正確。',
+  'key_mode/fixed_at_creation': '加密內容處理在頻道建立後就不能更改。',
+  'content_keys/not_applicable': '只有 DASH 來源選擇「入庫時解密」的頻道才能使用 content key。',
+  'content_keys/required': '請輸入至少一組 content key（每行一組 kid:key）。',
+  'content_keys/malformed_key': it => `第 ${it} 組 key 格式不正確：每行一組 kid:key，各 32 位十六進位。`,
+  'content_keys/duplicate_kid': it => `第 ${it} 組 key 的 KID 和前面重複。`,
+  'content_keys/key_exists': it => `第 ${it} 組 key 的 KID 已經有 key，已存在的 KID 不能更改。`,
+  'id/invalid_channel_id': '頻道 ID 只能用英數字、- 和 _，最多 64 個字。',
+  channel_not_found: '找不到這個頻道，可能已經被刪除。',
+  channel_exists: '已經有相同 ID 的頻道。',
+  channel_not_running: '這個頻道沒有在執行。',
+  wrong_mode: '頻道目前的狀態不能做這個操作，請重新整理後再試。',
+  purge_incomplete: '頻道已刪除，但部分資料沒能從磁碟移除。',
+  export_active: '這個頻道有匯出正在排隊或進行中；需要重啟的修改要等匯出結束才能儲存。',
+  export_not_found: '找不到這個匯出，可能已經被刪除。',
+  export_running: '匯出正在排隊或進行中，請先取消。',
+  export_not_active: '這個匯出已經結束，沒有可以取消的工作。',
+  export_no_file: '這個匯出沒有產生檔案。',
+  export_runner_closed: 'gateway 正在關閉，無法處理匯出。',
+};
 
 /**
  * An action's failure, for a form band or the toast: { text, field, detail }.
  *
  * text is always Chinese and starts with what failed (lead), e.g.
- * 「重啟失敗：找不到這個頻道…」. field is the form control the error is about,
- * or null. detail is the server's own words when this page cannot translate
- * them, shown on a second, smaller line rather than run into the sentence,
- * so nothing is hidden and the main line stays readable.
+ * 「重啟失敗：找不到這個頻道…」. field is the form control the error is about
+ * (the body's field), or null. detail is the server's own words when this
+ * page has no text for the error, shown on a second, smaller line rather than
+ * run into the sentence, so nothing is hidden and the main line stays readable.
  */
 export function failureText(lead, err) {
-  const msg = String((err && err.message) || '').trim();
-  for (const [re, field, text] of API_ERRORS) {
-    const m = msg.match(re);
-    if (m) return { text: lead ? `${lead}：${text(m)}` : text(m), field, detail: '' };
+  const e = err || {};
+  const field = e.field || null;
+  const known = ERROR_TEXT[`${e.field}/${e.code}`] || ERROR_TEXT[e.code];
+  if (known) {
+    const text = typeof known === 'function' ? known(e.item) : known;
+    return { text: lead ? `${lead}：${text}` : text, field, detail: '' };
   }
-  return { text: lead ? `${lead}。` : '操作失敗。', field: null, detail: msg };
+  return { text: lead ? `${lead}。` : '操作失敗。', field, detail: String(e.message || '').trim() };
 }
 
 /**

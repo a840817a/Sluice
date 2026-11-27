@@ -294,9 +294,9 @@ test('add-keys form posts the lines and shows the server error on the card', asy
   const first = h.ctx.submitKeys(form);
   assert.deepEqual(plain(h.calls[0].args), ['ch1', ['k1:v1', 'k2:v2']]);
   assert.equal(form.button.disabled, true);
-  h.calls[0].reject(new Error('content key already exists: KID 00')); await first;
+  h.calls[0].reject(Object.assign(new Error('content key already exists: KID 00'), { code: 'key_exists', field: 'content_keys', item: 1 })); await first;
   assert.equal(box.hidden, false);
-  assert.equal(box.textContent, '補 key 失敗：KID 00 已經有 key，已存在的 KID 不能更改。', 'the server error, in words');
+  assert.equal(box.textContent, '補 key 失敗：第 1 組 key 的 KID 已經有 key，已存在的 KID 不能更改。', 'the server error, in words');
   assert.equal(area.value, 'k1:v1\nk2:v2', 'a rejected request keeps the text');
   assert.equal(form.button.disabled, false);
 
@@ -737,47 +737,45 @@ test('every failure code the Go side defines reads as text, not as the raw code'
   assert.equal(ctx.exportErrorText({ code: 'brand_new' }), '未知錯誤（brand_new）');
 });
 
-test('API validation errors read as Chinese and name their form field', () => {
+test('API errors read as Chinese by field and code, and name their form field', () => {
   const ctx = vm.createContext({});
   vm.runInContext(source('format'), ctx);
-  const go = ['channel/errors.go', 'channel/validate.go', 'channel/intake.go', 'channel/content_keys.go', 'channel/config_update.go', 'channel/export.go', 'cenc/key.go']
-    .map(f => fs.readFileSync(`${__dirname}/../${f}`, 'utf8')).join('\n');
-  // Each row: a message exactly as the server words it, the phrase in the Go
-  // source it comes from (so a reworded server string fails here first), and
-  // the field and text the page shows.
   const rows = [
-    ['source_url: source_url must use http or https scheme', 'must use http or https scheme', 'source_url', '來源 URL 必須以 http:// 或 https:// 開頭。'],
-    ['source_url: source_url must include a host', 'must include a host', 'source_url', '來源 URL 缺少主機名稱。'],
-    ['source_url: invalid URL: parse "::": missing protocol scheme', 'invalid URL', 'source_url', '來源 URL 的格式不正確。'],
-    ['source_type must be "dash" or "hls"', 'source_type must be', 'source_type', '來源類型只能是 DASH 或 HLS。'],
-    ['key_mode must be "passthrough" or "decrypt"', 'key_mode must be', 'key_mode', '加密內容處理的選項不正確。'],
-    ['key_mode cannot be changed after the channel is created; delete it', 'key_mode cannot be changed', 'key_mode', '加密內容處理在頻道建立後就不能更改。'],
-    ['content_keys are only allowed for a dash source with key_mode decrypt', 'content_keys are only allowed', 'content_keys', '只有 DASH 來源選擇「入庫時解密」時，才能填 content key。'],
-    ['content_keys: a dash source with key_mode decrypt needs at least one key', 'needs at least one key', 'content_keys', '入庫時解密至少需要一組 content key。'],
-    ['content_keys[2]: duplicate KID 0123', 'duplicate KID', 'content_keys', '第 3 組 key 的 KID 和前面重複。'],
-    ['content_keys[0]: content key must be kid:key', 'content key must be kid:key', 'content_keys', '第 1 組 key 格式不正確：每行一組 kid:key，各 32 位十六進位。'],
-    // The add-keys endpoint wraps the same per-key errors (content_keys.go).
-    ['invalid content keys: content_keys[1]: duplicate KID 0123', 'invalid content keys', 'content_keys', '第 2 組 key 的 KID 和前面重複。'],
-    ['invalid content keys: content_keys[0]: content key kid: want 32 hex digits, got 4 characters', 'want 32 hex digits', 'content_keys', '第 1 組 key 格式不正確：每行一組 kid:key，各 32 位十六進位。'],
-    // An edit that would strand a decrypt channel's keys (config_update.go).
-    ['invalid channel configuration: key_mode and content_keys are fixed when the channel is created, so to change the source type of a channel in decrypt mode, delete the channel and create it again (content_keys are only allowed for a dash source with key_mode decrypt)',
-      'key_mode and content_keys are fixed', 'source_type', '入庫時解密的頻道不能改來源類型：加密設定和 key 在建立時就固定了。要換來源類型，請刪除頻道後重新建立。'],
-    ['invalid content keys: no keys given', 'no keys given', 'content_keys', '請輸入至少一組 kid:key。'],
-    ['content key already exists: KID 00ff', 'content key already exists', 'content_keys', 'KID 00ff 已經有 key，已存在的 KID 不能更改。'],
-    ['channel already exists', 'channel already exists', null, '已經有相同 ID 的頻道。'],
-    // An edit that needs a restart is refused while an Export runs (export.go).
-    ['an export is queued or running for this channel', 'an export is queued or running', null, '這個頻道有匯出正在排隊或進行中；需要重啟的修改要等匯出結束才能儲存。'],
-    ['channel not found', 'channel not found', null, '找不到這個頻道，可能已經被刪除。'],
+    [{ code: 'unsupported_scheme', field: 'source_url' }, 'source_url', '來源 URL 必須以 http:// 或 https:// 開頭。'],
+    [{ code: 'invalid_value', field: 'source_type' }, 'source_type', '來源類型只能是 DASH 或 HLS。'],
+    [{ code: 'invalid_value', field: 'key_mode' }, 'key_mode', '加密內容處理的選項不正確。'],
+    [{ code: 'malformed_key', field: 'content_keys', item: 1 }, 'content_keys', '第 1 組 key 格式不正確：每行一組 kid:key，各 32 位十六進位。'],
+    [{ code: 'duplicate_kid', field: 'content_keys', item: 3 }, 'content_keys', '第 3 組 key 的 KID 和前面重複。'],
+    [{ code: 'strands_keys', field: 'source_type' }, 'source_type', '入庫時解密的頻道不能改來源類型：加密設定和 key 在建立時就固定了。要換來源類型，請刪除頻道後重新建立。'],
+    [{ code: 'channel_exists' }, null, '已經有相同 ID 的頻道。'],
   ];
-  for (const [msg, phrase, field, text] of rows) {
-    assert.ok(go.includes(phrase), `the Go source no longer says "${phrase}"`);
-    assert.deepEqual(plain(ctx.failureText('', { message: msg })), { text, field, detail: '' }, msg);
+  for (const [err, field, text] of rows) {
+    assert.deepEqual(plain(ctx.failureText('', { message: 'server words', ...err })), { text, field, detail: '' }, JSON.stringify(err));
   }
-  assert.deepEqual(plain(ctx.failureText('重啟失敗', { message: 'disk on fire' })),
+  assert.deepEqual(plain(ctx.failureText('重啟失敗', { message: 'disk on fire', code: 'internal_error' })),
     { text: '重啟失敗。', field: null, detail: 'disk on fire' },
     'an unknown error: what failed in Chinese, and the server words kept as detail');
-  assert.equal(ctx.failureText('重啟失敗', { message: 'channel not found' }).text, '重啟失敗：找不到這個頻道，可能已經被刪除。');
+  assert.equal(ctx.failureText('', { message: 'm', code: 'invalid_value', field: 'title' }).detail, 'm',
+    'a code is translated only for the field it was written for');
+  assert.equal(ctx.failureText('重啟失敗', { message: 'channel not found', code: 'channel_not_found' }).text, '重啟失敗：找不到這個頻道，可能已經被刪除。');
   assert.deepEqual(plain(ctx.failureText('', {})), { text: '操作失敗。', field: null, detail: '' });
+});
+
+test('every admin error code the Go side defines reads as text', () => {
+  const ctx = vm.createContext({});
+  vm.runInContext(source('format'), ctx);
+  const dir = `${__dirname}/../channel`;
+  const files = fs.readdirSync(dir).filter(f => f.endsWith('.go') && !f.endsWith('_test.go')).map(f => `${dir}/${f}`)
+    .concat(`${__dirname}/../export/runner.go`);
+  const errs = files.flatMap(f => [...fs.readFileSync(f, 'utf8')
+    .matchAll(/errkind\.(?:New\(errkind\.\w+, "([a-z_]+)"|Field\(errkind\.\w+, "([a-z_]+)", "([a-z_]+)")/g)]
+    .map(m => ({ code: m[1] || m[2], field: m[3], item: 1 })));
+  assert.ok(errs.length >= 20, `found only ${errs.length} errors`);
+  for (const err of errs) {
+    const f = ctx.failureText('', { message: 'server words', ...err });
+    assert.equal(f.detail, '', `${err.field || ''}/${err.code} has no text`);
+    assert.equal(f.field, err.field || null);
+  }
 });
 
 test('a failed create shows its error under the field it names, and names the field by the buttons', async () => {
@@ -803,7 +801,7 @@ test('a failed create shows its error under the field it names, and names the fi
   h.ctx.openAdd();
 
   const first = h.submit('addForm');
-  h.calls[0].reject(new Error('source_url: source_url must use http or https scheme')); await first;
+  h.calls[0].reject(Object.assign(new Error('source_url: source_url must use http or https scheme'), { code: 'unsupported_scheme', field: 'source_url' })); await first;
   assert.equal(notes.length, 1);
   assert.equal(notes[0].textContent, '來源 URL 必須以 http:// 或 https:// 開頭。', 'the message sits under the field');
   assert.deepEqual(described, [notes[0].id], 'and the field is described by it');
@@ -1022,7 +1020,7 @@ test('a field error on a radio group goes after its segmented box', async () => 
   const described = [];
   const radio = checked => ({ checked, disabled: false, closest: () => box, focus() {}, setAttribute: (k, v) => k === 'aria-describedby' && described.push(v) });
   form.elements.source_type = [radio(true), radio(false)];
-  h.ctx.showFormError(form, new Error('invalid channel configuration: key_mode and content_keys are fixed when'), '無法儲存');
+  h.ctx.showFormError(form, Object.assign(new Error('invalid channel configuration: key_mode and content_keys are fixed when'), { code: 'strands_keys', field: 'source_type' }), '無法儲存');
   assert.equal(placed.length, 1);
   assert.equal(placed[0][0], 'afterend', 'under the whole group, not inside it');
   assert.match(placed[0][1].textContent, /^入庫時解密的頻道不能改來源類型/);
