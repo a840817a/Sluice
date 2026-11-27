@@ -53,3 +53,14 @@ func runningStatus(m *Manager, id string) (ChannelStatus, bool) {
 	c, ok := m.Channel(id)
 	return c.Status, ok && c.Status.Running
 }
+
+// holdMedia takes rt's media gate as a conversion mid-swap would, and
+// returns what releases it.
+func holdMedia(t *testing.T, rt *channelRuntime) (release func()) {
+	t.Helper()
+	release, err := rt.media.hold(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return release
+}

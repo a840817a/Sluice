@@ -89,8 +89,8 @@ func (t *vodTransition) publish(finalMPD *imdp.ParsedMPD) vodOutcome {
 
 	// A conversion of stored media waits until the artifacts are written, so
 	// the rebuild and every artifact see each AdaptationSet whole.
-	rt.mediaMu.Lock()
-	defer rt.mediaMu.Unlock()
+	release, _ := rt.media.hold(context.Background())
+	defer release()
 
 	// Every exit below records this attempt's warnings.
 	warnings := m.vod.checkpointMedia(rt)

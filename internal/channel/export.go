@@ -5,8 +5,6 @@ package channel
 
 import (
 	"context"
-	"sync"
-	"time"
 
 	"github.com/a840817a/sluice/internal/export"
 )
@@ -125,29 +123,10 @@ func (m *Manager) holdForExport(ctx context.Context, job export.Job, run func(co
 	defer cancel()
 	defer context.AfterFunc(ctx, cancel)()
 
-	if err := lockMedia(jobCtx, &rt.mediaMu); err != nil {
+	release, err := rt.media.hold(jobCtx)
+	if err != nil {
 		return err
 	}
-	defer rt.mediaMu.Unlock()
+	defer release()
 	return run(jobCtx, m.exportView(rt))
-}
-
-// lockMedia takes mu, giving up when ctx ends. sync.Mutex has no cancellable
-// Lock, and whoever holds it (a conversion, or another VOD step) may run for
-// a long time.
-func lockMedia(ctx context.Context, mu *sync.Mutex) error {
-	t := time.NewTicker(20 * time.Millisecond)
-	defer t.Stop()
-	for !mu.TryLock() {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-t.C:
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		mu.Unlock()
-		return err
-	}
-	return nil
 }
