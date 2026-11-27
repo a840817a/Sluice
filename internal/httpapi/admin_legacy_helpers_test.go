@@ -41,6 +41,7 @@ func newTestAdminServerIn(t *testing.T) (*AdminServer, string) {
 	}, store)
 	admin := NewAdminServer(context.Background(), mgr)
 	adminStores.Store(admin, store)
+	managerStores.Store(mgr, store)
 	return admin, dir
 }
 

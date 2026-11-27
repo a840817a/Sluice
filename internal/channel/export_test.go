@@ -640,7 +640,7 @@ func TestRecreatedChannelDoesNotInheritAfterRecreateAndRestart(t *testing.T) {
 	if err := m2.RecoverExports(); err != nil {
 		t.Fatal(err)
 	}
-	if !m2.HasChannel("c") {
+	if !m2.hasChannel("c") {
 		t.Fatal("the re-created channel must be configured after the restart")
 	}
 	if info, _ := m2.Channel("c"); info.Status.Export != nil {

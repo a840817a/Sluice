@@ -18,9 +18,6 @@ var (
 	ErrKeyModeImmutable = errkind.Field(errkind.Invalid, "fixed_at_creation", "key_mode", 0,
 		"key_mode cannot be changed after the channel is created; "+
 			"to use another key_mode, delete the channel and create it again")
-	// ErrInvalidConfig: an edit would leave the channel's stored settings
-	// inconsistent.
-	ErrInvalidConfig = errkind.New(errkind.Invalid, "invalid_config", "invalid channel configuration")
 	// ErrPurgeIncomplete: the channel was deleted, but some of its data could not
 	// be removed from disk.
 	ErrPurgeIncomplete = errkind.New(errkind.Internal, "purge_incomplete", "channel deleted, but its data could not be fully removed")

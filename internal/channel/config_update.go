@@ -128,6 +128,8 @@ func (m *Manager) RestoreToLive(ctx context.Context, id string) error {
 
 // UpdateConfig commits an operator edit and applies it without interruption
 // when possible. It is the sole owner of the persist/apply/restart protocol.
+// requested is what the operator sent; intake judges it against the stored
+// config, so an unknown channel is ErrChannelNotFound whatever it says.
 func (m *Manager) UpdateConfig(ctx context.Context, id string, requested Config) (UpdateResult, error) {
 	defer m.lockOperation(id)()
 
@@ -135,15 +137,9 @@ func (m *Manager) UpdateConfig(ctx context.Context, id string, requested Config)
 	if !ok {
 		return UpdateResult{}, ErrChannelNotFound
 	}
-	if requested.KeyMode != "" && requested.KeyMode != stored.canonicalKeyMode() {
-		return UpdateResult{}, ErrKeyModeImmutable
-	}
-	// What would be stored must still be consistent: a source_type edit can
-	// strand content keys on a channel that no longer takes them.
-	if err := mergedOperatorConfig(requested, stored, false).validateContentKeys(); err != nil {
-		return UpdateResult{}, fmt.Errorf("%w: key_mode and content_keys are fixed when the channel is created, "+
-			"so to change the source type of a channel in decrypt mode, delete the channel and create it again (%w)",
-			ErrInvalidConfig, err)
+	requested, err := intakeEdit(requested, stored)
+	if err != nil {
+		return UpdateResult{}, err
 	}
 
 	m.mu.RLock()
@@ -191,10 +187,15 @@ func (m *Manager) UpdateConfig(ctx context.Context, id string, requested Config)
 }
 
 // Create persists and starts a new channel as one lifecycle operation. The
-// ID must satisfy ValidChannelID.
-func (m *Manager) Create(ctx context.Context, id string, cfg Config) error {
+// ID must satisfy ValidChannelID. req is what the operator sent: intake fills
+// in the defaults and ignores the fields the gateway owns.
+func (m *Manager) Create(ctx context.Context, id string, req Config) error {
 	if !ValidChannelID(id) {
 		return ErrInvalidChannelID
+	}
+	cfg, err := intakeCreate(req)
+	if err != nil {
+		return err
 	}
 	defer m.lockOperation(id)()
 	if _, ok := m.store.Get(id); ok {

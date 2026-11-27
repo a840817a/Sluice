@@ -35,16 +35,6 @@ func validateOperatorFields(c Config) error {
 	return validateKeyMode(c.KeyMode)
 }
 
-// ValidateForAdmin lets the admin handlers keep validating requests until the
-// channel's intake does it for them: create runs validateCreate, an edit
-// validateOperatorFields.
-func ValidateForAdmin(c Config, create bool) error {
-	if create {
-		return validateCreate(c)
-	}
-	return validateOperatorFields(c)
-}
-
 // validateContentKeys checks how key_mode, source_type and content_keys fit
 // together: keys belong to DASH channels in decrypt mode, which need at least
 // one, and each KID may appear once.

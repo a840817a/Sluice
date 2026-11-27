@@ -34,9 +34,9 @@ func (m *Manager) Channels() map[string]ChannelInfo {
 	return out
 }
 
-// HasChannel reports whether a channel with this ID is configured, running or
+// hasChannel reports whether a channel with this ID is configured, running or
 // not, without building its status.
-func (m *Manager) HasChannel(id string) bool {
+func (m *Manager) hasChannel(id string) bool {
 	_, ok := m.store.Get(id)
 	return ok
 }
