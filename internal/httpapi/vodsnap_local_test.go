@@ -48,7 +48,7 @@ func TestVODTransitionWritesResolvableLocalManifest(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("no local manifest at %s after 30s (channel mode %v)", localPath, mgr.Get("localsnap").Mode())
+			t.Fatalf("no local manifest at %s after 30s (channel mode %v)", localPath, mgr.Get("localsnap").Serving().Mode)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

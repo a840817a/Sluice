@@ -43,7 +43,7 @@ func (s *Server) handleSegment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Look up Published path in the index (VOD mode uses full-history index).
-	if path := rt.ActiveIndex().PublishedSegmentPath(periodID, repID, segNo); path != "" {
+	if path := rt.SegmentPath(periodID, repID, segNo); path != "" {
 		serveFile(w, r, path, segmentContentType(path))
 		return
 	}
@@ -70,7 +70,7 @@ func (s *Server) handleInit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if path := rt.ActiveIndex().InitPath(periodID, repID); path != "" {
+	if path := rt.InitPath(periodID, repID); path != "" {
 		serveFile(w, r, path, "video/mp4")
 		return
 	}

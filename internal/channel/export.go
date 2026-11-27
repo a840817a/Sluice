@@ -12,7 +12,7 @@ import (
 )
 
 // exportView describes rt (nil: a channel that is not running) to Inspect.
-func (m *Manager) exportView(rt *Runtime) export.View {
+func (m *Manager) exportView(rt *channelRuntime) export.View {
 	v := export.View{Free: m.exports.Free}
 	if rt == nil {
 		return v
@@ -62,7 +62,7 @@ func (m *Manager) PreflightExport(id string, sel export.Selection) (export.Prefl
 	if !m.hasChannel(id) {
 		return export.Preflight{}, ErrChannelNotFound
 	}
-	return export.Inspect(m.exportView(m.Get(id)), sel), nil
+	return export.Inspect(m.exportView(m.running(id)), sel), nil
 }
 
 // StartExport queues an Export of channel id. The check and the queueing
@@ -73,7 +73,7 @@ func (m *Manager) StartExport(id string, sel export.Selection) (export.Job, erro
 	if !m.hasChannel(id) {
 		return export.Job{}, ErrChannelNotFound
 	}
-	return m.exports.Start(id, m.exportView(m.Get(id)), sel)
+	return m.exports.Start(id, m.exportView(m.running(id)), sel)
 }
 
 // Exports is the runner of every channel's Exports. Exports outlive their

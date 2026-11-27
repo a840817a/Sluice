@@ -29,7 +29,7 @@ func TestStartFailsWhenStagingUnrecoverable(t *testing.T) {
 		SourceURL: "http://127.0.0.1:1/manifest.mpd", KeyMode: KeyModeDecrypt,
 		ContentKeys: []string{"10101010101010101010101010101010:00112233445566778899aabbccddeeff"}, Enabled: true,
 	})
-	if err == nil || rt != nil || m.Get("c") != nil {
+	if err == nil || rt != nil || m.running("c") != nil {
 		m.StopAll()
 		t.Fatalf("start = %v, %v; want an error and no running channel", rt, err)
 	}

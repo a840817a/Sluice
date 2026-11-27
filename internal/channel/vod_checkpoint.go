@@ -22,7 +22,7 @@ import (
 // It does not observe cancellation. It is local disk work inside publication,
 // and publication, once started, completes: Stop joins it rather than leaving
 // a half-committed VOD behind.
-func (v vodAsset) checkpointMedia(rt *Runtime) []string {
+func (v vodAsset) checkpointMedia(rt *channelRuntime) []string {
 	if _, err := os.Stat(store.PeriodsDir(v.dataDir, rt.ID)); err != nil {
 		if os.IsNotExist(err) {
 			return nil // no media was ever stored for this channel
@@ -36,7 +36,7 @@ func (v vodAsset) checkpointMedia(rt *Runtime) []string {
 		// many-representation HLS asset quadratic at precisely the point it
 		// is trying to finish.
 		knownByDir := make(map[string][]store.SegmentMeta)
-		rt.Index.ForEachRep(func(_ index.RepRef, rep *index.RepresentationState) {
+		rt.liveIndex.ForEachRep(func(_ index.RepRef, rep *index.RepresentationState) {
 			for _, seg := range rep.Held() {
 				dir := filepath.Dir(seg.Path)
 				knownByDir[dir] = append(knownByDir[dir], index.RecordOf(seg))

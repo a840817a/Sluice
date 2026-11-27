@@ -11,7 +11,7 @@ import (
 //
 // It is a value, not a handle. It carries no live objects — no watcher, no key
 // cache, no broker — and performs no I/O. Callers that need those keep reaching
-// for them on the Runtime; what belongs here is state that can be copied and
+// for them on the channelRuntime; what belongs here is state that can be copied and
 // then reasoned about without worrying that it moved underneath.
 //
 // This is a different thing from index.Snapshot, which freezes the *contents*
@@ -52,14 +52,14 @@ func (s Serving) IsStaticIngesting() bool { return s.Mode == ModeStaticIngesting
 //
 // It does no I/O and takes no index snapshot, so that no caller has a reason
 // to reach past it. It does build the Tracks, which copies the channel's
-// track lists; a caller that needs only the config reads Runtime.Config.
-func (rt *Runtime) Serving() Serving {
+// track lists; a caller that needs only the config reads channelRuntime.Config.
+func (rt *channelRuntime) Serving() Serving {
 	mode := rt.Mode()
 
 	// Resolved from the mode read above rather than by calling ActiveIndex,
 	// which would load the mode a second time and reopen the very window this
 	// type exists to close.
-	ci := rt.Index
+	ci := rt.liveIndex
 	if mode == ModeVOD {
 		if vod := rt.VODIndex(); vod != nil {
 			ci = vod
@@ -71,7 +71,7 @@ func (rt *Runtime) Serving() Serving {
 
 // servingAs reads the channel as Serving does, but in the given mode and
 // serving from ci.
-func (rt *Runtime) servingAs(mode ChannelMode, ci *index.ChannelIndex) Serving {
+func (rt *channelRuntime) servingAs(mode ChannelMode, ci *index.ChannelIndex) Serving {
 	cfg := rt.Config()
 	parsed := rt.ParsedMPD()
 	return Serving{

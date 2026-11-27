@@ -49,7 +49,7 @@ func TestManagerStartIsIdempotent(t *testing.T) {
 	if rt1 != rt2 {
 		t.Error("starting the same channel twice produced two runtimes; Start must be idempotent")
 	}
-	if got := m.Get("ch1"); got != rt1 {
+	if got := m.running("ch1"); got != rt1 {
 		t.Error("Get returned a different runtime than Start")
 	}
 }
@@ -64,7 +64,7 @@ func TestManagerStopRemovesChannel(t *testing.T) {
 	if err := m.Stop("ch1"); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
-	if got := m.Get("ch1"); got != nil {
+	if got := m.running("ch1"); got != nil {
 		t.Error("Get returned a runtime after Stop")
 	}
 	if err := m.Stop("ch1"); err == nil {
@@ -127,7 +127,7 @@ func TestManagerStopAllClearsEveryChannel(t *testing.T) {
 		t.Errorf("Status reports %d channels after StopAll, want 0", len(got))
 	}
 	for _, id := range []string{"ch1", "ch2", "ch3"} {
-		if m.Get(id) != nil {
+		if m.running(id) != nil {
 			t.Errorf("%s still present after StopAll", id)
 		}
 	}
@@ -145,7 +145,7 @@ func TestManagerStartsWithAStore(t *testing.T) {
 	if _, err := m.startForTest(context.Background(), "ch1", deadChannel()); err != nil {
 		t.Fatalf("start with a store attached: %v", err)
 	}
-	if m.Get("ch1") == nil {
+	if m.running("ch1") == nil {
 		t.Error("channel not running after Start")
 	}
 }
@@ -178,7 +178,7 @@ func TestUpdateConfigHotUpdatesRunningChannel(t *testing.T) {
 	if result.Restarted || len(result.RestartFields) != 0 {
 		t.Fatalf("result = %+v, want hot update", result)
 	}
-	if got := m.Get("ch1"); got != rt {
+	if got := m.running("ch1"); got != rt {
 		t.Error("hot update replaced the runtime; the channel was restarted")
 	}
 	if got := rt.Config().Title; got != "renamed" {
@@ -216,7 +216,7 @@ func TestUpdateConfigRestartsFrozenFields(t *testing.T) {
 	if !result.Restarted || len(result.RestartFields) != 1 || result.RestartFields[0] != "source_url" {
 		t.Fatalf("result = %+v, want restarted [source_url]", result)
 	}
-	if got := m.Get("ch1"); got == rt || got.Config().SourceURL != next.SourceURL {
+	if got := m.running("ch1"); got == rt || got.Config().SourceURL != next.SourceURL {
 		t.Error("frozen edit was not applied by a replacement runtime")
 	}
 }
@@ -279,13 +279,13 @@ func TestStartEnabledStartsWhatTheStoreEnables(t *testing.T) {
 
 	m.StartEnabled(context.Background())
 
-	if m.Get("on") == nil {
+	if m.running("on") == nil {
 		t.Error("an enabled channel was not started")
 	}
-	if m.Get("off") != nil {
+	if m.running("off") != nil {
 		t.Error("a disabled channel was started")
 	}
-	if m.Get("../escape") != nil {
+	if m.running("../escape") != nil {
 		t.Error("a channel with an invalid ID was started")
 	}
 }

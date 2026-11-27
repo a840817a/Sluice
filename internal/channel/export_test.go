@@ -22,7 +22,7 @@ import (
 
 // bigVOD is a VOD channel "c" whose media is n Periods of the clear fixture:
 // enough that the file is written in several pieces.
-func bigVOD(t *testing.T, n int) (*Manager, *Runtime, string) {
+func bigVOD(t *testing.T, n int) (*Manager, *channelRuntime, string) {
 	t.Helper()
 	return vodChannel(t, "c", func(dataDir string) {
 		for i := 0; i < n; i++ {
@@ -169,8 +169,8 @@ func TestExportReadsTheVODIndexNotTheLiveOne(t *testing.T) {
 	}
 	// The live index holds a sliding window; give this one a window that has
 	// lost everything. Reading it would find no Representations at all.
-	rt.Index = index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})
-	if rt.ActiveIndex() == rt.Index {
+	rt.liveIndex = index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})
+	if rt.ActiveIndex() == rt.liveIndex {
 		t.Fatal("test setup: the VOD channel must serve its VOD index")
 	}
 	after, _ := m.PreflightExport("c", fullSel)
@@ -225,7 +225,7 @@ func TestExportBlocksRestoreRestartAndRestartingEdits(t *testing.T) {
 	if res, err := m.UpdateConfig(context.Background(), "c", hot); err != nil || res.Restarted {
 		t.Fatalf("hot edit = %+v %v", res, err)
 	}
-	if m.Get("c") != rt || rt.Mode() != ModeVOD {
+	if m.running("c") != rt || rt.Mode() != ModeVOD {
 		t.Fatal("the channel must have been left alone")
 	}
 

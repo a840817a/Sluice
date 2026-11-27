@@ -46,7 +46,7 @@ func TestServingResolvesIndex(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			rt := &Runtime{ID: "c", Index: live}
+			rt := newRuntime("c", Config{}, &ingestPipeline{index: live})
 			driveMode(t, rt, tc.mode)
 			if tc.vodIndex != nil {
 				rt.vodIndex.Store(tc.vodIndex)
@@ -74,7 +74,7 @@ func TestServingModePredicates(t *testing.T) {
 	}
 
 	for _, tc := range tests {
-		rt := &Runtime{Index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})}
+		rt := newRuntime("", Config{}, &ingestPipeline{index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})})
 		driveMode(t, rt, tc.mode)
 		sv := rt.Serving()
 
@@ -92,7 +92,7 @@ func TestServingModePredicates(t *testing.T) {
 // configuration that asked for it.
 func TestServingCapabilities(t *testing.T) {
 	t.Run("dash source serves dash and no keys", func(t *testing.T) {
-		rt := &Runtime{Index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})}
+		rt := newRuntime("", Config{}, &ingestPipeline{index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})})
 		sv := rt.Serving()
 
 		if sv.IsHLSSource {
@@ -109,7 +109,7 @@ func TestServingCapabilities(t *testing.T) {
 	t.Run("mpeg-ts hls source cannot serve dash", func(t *testing.T) {
 		// A zero Watcher has not discovered fMP4 segments, which is exactly the
 		// MPEG-TS case: serving it as DASH would require remuxing.
-		rt := &Runtime{Index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), hls: &hlsingest.Watcher{}}
+		rt := newRuntime("", Config{}, &ingestPipeline{index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), hls: &hlsingest.Watcher{}})
 		sv := rt.Serving()
 
 		if !sv.IsHLSSource {
@@ -127,7 +127,7 @@ func TestServingCapabilities(t *testing.T) {
 // Serving is a value: reading it must not leave the caller holding something
 // that changes when the channel does.
 func TestServingIsASnapshot(t *testing.T) {
-	rt := &Runtime{ID: "c", Index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})}
+	rt := newRuntime("c", Config{}, &ingestPipeline{index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})})
 	rt.setConfig(Config{Title: "before"})
 	rt.setStaticIngestStart(time.Unix(100, 0))
 

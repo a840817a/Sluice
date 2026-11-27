@@ -21,7 +21,7 @@ type ChannelInfo struct {
 
 // channelInfo is the ChannelInfo of a configured channel: rt's, or a stopped
 // one when rt is nil.
-func (m *Manager) channelInfo(id string, cfg Config, rt *Runtime) ChannelInfo {
+func (m *Manager) channelInfo(id string, cfg Config, rt *channelRuntime) ChannelInfo {
 	st := channelStatus(id, cfg, rt)
 	st.Export = m.latestExport(id)
 	// The defaults are filled in for the reader only: a config stored before
@@ -37,7 +37,7 @@ func (m *Manager) channelInfo(id string, cfg Config, rt *Runtime) ChannelInfo {
 func (m *Manager) Channels() map[string]ChannelInfo {
 	stored := m.store.List()
 	m.mu.RLock()
-	running := make(map[string]*Runtime, len(m.runtimes))
+	running := make(map[string]*channelRuntime, len(m.runtimes))
 	for id, rt := range m.runtimes {
 		running[id] = rt
 	}
@@ -66,12 +66,12 @@ func (m *Manager) Channel(id string) (ChannelInfo, bool) {
 	if !ok {
 		return ChannelInfo{}, false
 	}
-	return m.channelInfo(id, cfg, m.Get(id)), true
+	return m.channelInfo(id, cfg, m.running(id)), true
 }
 
 // channelStatus is the status of a configured channel: rt's, or a stopped one
 // when rt is nil.
-func channelStatus(id string, cfg Config, rt *Runtime) ChannelStatus {
+func channelStatus(id string, cfg Config, rt *channelRuntime) ChannelStatus {
 	if rt == nil {
 		return ChannelStatus{ID: id, SourceURL: cfg.SourceURL, Running: false}
 	}
@@ -140,14 +140,14 @@ func storedSegments(ci *index.ChannelIndex) uint64 {
 
 // sourceStatus reports what the channel's source knows about the origin
 // ending, or nil when it knows nothing yet.
-func sourceStatus(rt *Runtime) *SourceStatus {
+func sourceStatus(rt *channelRuntime) *SourceStatus {
 	if rt.Source == nil {
 		return nil
 	}
 	return rt.Source.Status()
 }
 
-func buildStatus(rt *Runtime) ChannelStatus {
+func buildStatus(rt *channelRuntime) ChannelStatus {
 	// One read for the whole status: the reported mode and the index the counts
 	// come from must describe the same instant, or an operator sees "live" over
 	// full-history numbers during a transition.

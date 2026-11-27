@@ -97,7 +97,7 @@ func TestRestoreToLiveClearsIsVOD(t *testing.T) {
 	if saved.IsVOD {
 		t.Error("is_vod is still set after a 200 response")
 	}
-	if rt := admin.manager.Get("ch"); rt == nil || rt.Mode() != ch.ModeLive {
+	if rt := admin.manager.Get("ch"); rt == nil || rt.Serving().Mode != ch.ModeLive {
 		t.Error("channel is not running in live mode after a restore")
 	}
 }

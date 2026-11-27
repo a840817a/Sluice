@@ -69,11 +69,7 @@ func byPeriod(s ChannelStatus) map[string]PeriodStats {
 }
 
 func TestBuildStatusCountsEveryPeriodAndRepresentation(t *testing.T) {
-	rt := &Runtime{
-		ID:    "ch1",
-		Index: statusIndex(t),
-	}
-	rt.setConfig(Config{SourceURL: "http://example.com/live.mpd"})
+	rt := newRuntime("ch1", Config{SourceURL: "http://example.com/live.mpd"}, &ingestPipeline{index: statusIndex(t)})
 
 	s := buildStatus(rt)
 
@@ -112,7 +108,7 @@ func TestBuildStatusModeStrings(t *testing.T) {
 		{ModeVOD, "vod"},
 		{ModeStaticIngesting, "static_ingesting"},
 	} {
-		rt := &Runtime{ID: "ch1", Index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})}
+		rt := newRuntime("ch1", Config{}, &ingestPipeline{index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})})
 		driveMode(t, rt, tc.mode)
 		if got := buildStatus(rt).Mode; got != tc.want {
 			t.Errorf("mode %d: got %q, want %q", tc.mode, got, tc.want)
@@ -132,7 +128,7 @@ func TestBuildStatusUsesVODIndexOnlyInVODMode(t *testing.T) {
 		indextest.Publish(t, vod, indextest.Segs(vodRef, seg(i))...)
 	}
 
-	rt := &Runtime{ID: "ch1", Index: live}
+	rt := newRuntime("ch1", Config{}, &ingestPipeline{index: live})
 	rt.vodIndex.Store(vod)
 
 	// Still live: the VOD index exists but must be ignored.
@@ -158,7 +154,7 @@ func TestBuildStatusVODModeWithoutVODIndex(t *testing.T) {
 	live := index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})
 	indextest.Publish(t, live, indextest.Segs(index.RepRef{PeriodID: "p0", ASID: "0", RepID: "v0", MediaType: index.MediaVideo}, seg(1))...)
 
-	rt := &Runtime{ID: "ch1", Index: live}
+	rt := newRuntime("ch1", Config{}, &ingestPipeline{index: live})
 	driveMode(t, rt, ModeVOD)
 
 	if p := byPeriod(buildStatus(rt))["p0"]; p.Published != 1 {
@@ -174,7 +170,7 @@ func TestBuildStatusIncludesPeriodsWithNoAdaptationSets(t *testing.T) {
 	indextest.Publish(t, ci, indextest.Segs(index.RepRef{PeriodID: "p0", ASID: "0", RepID: "v0", MediaType: index.MediaVideo}, seg(1))...)
 	ci.Period("p-empty") // created, never populated
 
-	got := byPeriod(buildStatus(&Runtime{ID: "ch1", Index: ci}))
+	got := byPeriod(buildStatus(newRuntime("ch1", Config{}, &ingestPipeline{index: ci})))
 	if len(got) != 2 {
 		t.Fatalf("got %d periods, want 2: %v", len(got), got)
 	}
@@ -186,7 +182,7 @@ func TestBuildStatusIncludesPeriodsWithNoAdaptationSets(t *testing.T) {
 }
 
 func TestBuildStatusEmptyIndex(t *testing.T) {
-	s := buildStatus(&Runtime{ID: "ch1", Index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})})
+	s := buildStatus(newRuntime("ch1", Config{}, &ingestPipeline{index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})}))
 	if len(s.Periods) != 0 {
 		t.Errorf("got %d periods for an empty index, want 0", len(s.Periods))
 	}
@@ -209,9 +205,9 @@ func TestManagerChannelsListsEveryConfiguredChannel(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rt1 := &Runtime{ID: "ch1", Index: statusIndex(t)}
+	rt1 := newRuntime("ch1", Config{}, &ingestPipeline{index: statusIndex(t)})
 	rt1.setConfig(Config{SourceURL: "u1"})
-	rt2 := &Runtime{ID: "ch2", Index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})}
+	rt2 := newRuntime("ch2", Config{}, &ingestPipeline{index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})})
 	rt2.setConfig(Config{SourceURL: "u2"})
 
 	m.mu.Lock()

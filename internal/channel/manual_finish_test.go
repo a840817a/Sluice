@@ -19,7 +19,7 @@ import (
 
 // The source advertises three segments, but no fetch can finish until release.
 // This fixes the cutover instant independently of scheduling and disk speed.
-func gatedFinishChannel(t *testing.T, finished bool) (*Manager, *Runtime, *Store, <-chan struct{}, func(), *atomic.Int32) {
+func gatedFinishChannel(t *testing.T, finished bool) (*Manager, *channelRuntime, *Store, <-chan struct{}, func(), *atomic.Int32) {
 	t.Helper()
 	gate := make(chan struct{})
 	var once sync.Once
@@ -153,7 +153,7 @@ func TestStopInterruptsManualVODDrain(t *testing.T) {
 	}
 }
 
-func failedVODRebuild(t *testing.T) (*Manager, *Runtime, *Store, string) {
+func failedVODRebuild(t *testing.T) (*Manager, *channelRuntime, *Store, string) {
 	t.Helper()
 	m := managerForTransition(t)
 	t.Cleanup(m.StopAll)
@@ -200,7 +200,7 @@ func TestVODRebuildFailureCanBeRecoveredByRestart(t *testing.T) {
 	if err := m.Restart(context.Background(), rt.ID); err != nil {
 		t.Fatal(err)
 	}
-	if next := m.Get(rt.ID); next == nil || next == rt || next.Mode() != ModeLive {
+	if next := m.running(rt.ID); next == nil || next == rt || next.Mode() != ModeLive {
 		t.Fatal("Restart did not recover the failed transition")
 	}
 }
@@ -227,7 +227,7 @@ func TestVODRebuildFailureCanBeRetried(t *testing.T) {
 		t.Fatalf("retry rejected: %v", err)
 	}
 	rt.wg.Wait()
-	if m.Get(rt.ID) != rt || rt.Mode() != ModeVOD || rt.VODIndex() == nil {
+	if m.running(rt.ID) != rt || rt.Mode() != ModeVOD || rt.VODIndex() == nil {
 		t.Fatal("retry did not publish VOD on the existing runtime")
 	}
 	select {

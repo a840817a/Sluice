@@ -56,7 +56,7 @@ func TestVODConfigFailureCompletesWithWarning(t *testing.T) {
 	}
 }
 
-func waitMode(t *testing.T, rt *Runtime, want ChannelMode) {
+func waitMode(t *testing.T, rt *channelRuntime, want ChannelMode) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {

@@ -132,7 +132,7 @@ func TestDASHVODKeepsPeriodsTheLastMPDDoesNotList(t *testing.T) {
 			select {
 			case <-done:
 			case <-time.After(20 * time.Second):
-				t.Fatalf("VOD transition did not finish (mode %v)", h1.mgr.Get(id).Mode())
+				t.Fatalf("VOD transition did not finish (mode %v)", h1.mgr.Get(id).Serving().Mode)
 			}
 			if info, _ := h1.mgr.Channel(id); len(info.Status.VODWarnings) > 0 {
 				t.Errorf("vod_warnings = %q, want none", info.Status.VODWarnings)

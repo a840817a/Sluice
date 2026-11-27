@@ -96,7 +96,7 @@ func managerWithStore(t *testing.T) (*Manager, *Store, string) {
 }
 
 // waitForMode blocks until the channel reaches mode, or fails the test.
-func waitForMode(t *testing.T, rt *Runtime, want ChannelMode, within time.Duration) {
+func waitForMode(t *testing.T, rt *channelRuntime, want ChannelMode, within time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(within)
 	for time.Now().Before(deadline) {
@@ -222,7 +222,7 @@ func TestRestoreToLiveSuppressesImmediateRetransition(t *testing.T) {
 		t.Error("is_vod is still set after a restore; a gateway restart would come back as VOD")
 	}
 
-	rt = m.Get("ch")
+	rt = m.running("ch")
 	if rt == nil {
 		t.Fatal("channel is not running after a restore")
 	}

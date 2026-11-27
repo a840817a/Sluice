@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-func managerForConfigUpdate(t *testing.T, id string, cfg Config) (*Manager, *Store, *Runtime) {
+func managerForConfigUpdate(t *testing.T, id string, cfg Config) (*Manager, *Store, *channelRuntime) {
 	t.Helper()
 	gwCfg := configForTest(t)
 	store, err := NewStore(filepath.Join(gwCfg.Store.DataDir, "channels.json"))
@@ -86,7 +86,7 @@ func TestUpdateConfigRestartJoinsPendingVODTransition(t *testing.T) {
 	if !ok || !saved.IsVOD {
 		t.Fatalf("stored config = %+v, want transition's IsVOD", saved)
 	}
-	got := m.Get("ch")
+	got := m.running("ch")
 	if got == nil {
 		t.Fatal("replacement runtime missing")
 	}
@@ -97,7 +97,7 @@ func TestUpdateConfigRestartJoinsPendingVODTransition(t *testing.T) {
 
 // completeVODWhenStopped makes rt finish a VOD transition only once Stop
 // cancels it, so the transition commits while Stop is joining it.
-func completeVODWhenStopped(t *testing.T, m *Manager, rt *Runtime) {
+func completeVODWhenStopped(t *testing.T, m *Manager, rt *channelRuntime) {
 	t.Helper()
 	seedVODSource(t, rt)
 	stopping := make(chan struct{})
@@ -146,7 +146,7 @@ func TestRestartAdoptsVODCompletedDuringStop(t *testing.T) {
 	if err := m.Restart(context.Background(), "ch"); err != nil {
 		t.Fatal(err)
 	}
-	got := m.Get("ch")
+	got := m.running("ch")
 	if got == nil || got == rt {
 		t.Fatal("Restart did not replace the runtime")
 	}

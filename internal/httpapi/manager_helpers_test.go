@@ -31,7 +31,7 @@ var managerStores sync.Map
 // createChannel creates and starts a channel, and returns its runtime. Create
 // makes every new channel live, so a VOD channel (cfg.IsVOD) is written to the
 // store and started from there, as the fixture's withStoredChannel does.
-func createChannel(mgr *ch.Manager, ctx context.Context, id string, cfg ch.Config) (*ch.Runtime, error) {
+func createChannel(mgr *ch.Manager, ctx context.Context, id string, cfg ch.Config) (*ch.Handle, error) {
 	if !cfg.IsVOD {
 		if err := mgr.Create(ctx, id, cfg); err != nil {
 			return nil, err

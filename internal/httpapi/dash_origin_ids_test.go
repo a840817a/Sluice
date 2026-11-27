@@ -47,10 +47,10 @@ func TestDASHOriginIDsStayPlayableAndContained(t *testing.T) {
 			// The static source ingests fully and enters VOD, which rebuilds
 			// the index from the directories on disk.
 			deadline := time.Now().Add(15 * time.Second)
-			for mgr.Get("d").Mode() != ch.ModeVOD && time.Now().Before(deadline) {
+			for mgr.Get("d").Serving().Mode != ch.ModeVOD && time.Now().Before(deadline) {
 				time.Sleep(50 * time.Millisecond)
 			}
-			if got := mgr.Get("d").Mode(); got != ch.ModeVOD {
+			if got := mgr.Get("d").Serving().Mode; got != ch.ModeVOD {
 				t.Fatalf("mode = %s, want vod", got)
 			}
 
@@ -114,10 +114,10 @@ func testDASHRepresentationIDsAreServed(t *testing.T, v1, a0 string) {
 	h := periodRouter(t, cfg, mgr)
 
 	deadline := time.Now().Add(15 * time.Second)
-	for mgr.Get("d").Mode() != ch.ModeVOD && time.Now().Before(deadline) {
+	for mgr.Get("d").Serving().Mode != ch.ModeVOD && time.Now().Before(deadline) {
 		time.Sleep(50 * time.Millisecond)
 	}
-	if got := mgr.Get("d").Mode(); got != ch.ModeVOD {
+	if got := mgr.Get("d").Serving().Mode; got != ch.ModeVOD {
 		t.Fatalf("mode = %s, want vod", got)
 	}
 

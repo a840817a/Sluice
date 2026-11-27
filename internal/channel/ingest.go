@@ -157,8 +157,9 @@ func newIngestPipeline(gwCfg gocfg.Config, id string, cfg Config, decrypt *dashd
 // Both feed the same broker, processor, store and index; only discovery and the
 // publish rule differ.
 //
-// It fills in the pipeline rather than a Runtime, so a Runtime is built once,
-// complete, instead of being mutated into shape after construction.
+// It fills in the pipeline rather than a channelRuntime, so a channelRuntime
+// is built once, complete, instead of being mutated into shape after
+// construction.
 func (p *ingestPipeline) attachSource(id string, cfg Config, chGwCfg gocfg.Config) {
 	if !cfg.IsHLS() {
 		w := dashingest.NewWatcher(chGwCfg, id, p.origin, p.index, p.broker)
@@ -333,7 +334,7 @@ func (c *channelIngest) Join(ctx context.Context) bool {
 //
 // Every goroutine is counted in rt.wg, which is what lets Stop join them rather
 // than merely cancel them — see Stop for why that matters.
-func (m *Manager) launchIngest(sourceCtx, poolCtx, processorCtx context.Context, rt *Runtime, cfg Config, pl *ingestPipeline, ingest *channelIngest) {
+func (m *Manager) launchIngest(sourceCtx, poolCtx, processorCtx context.Context, rt *channelRuntime, cfg Config, pl *ingestPipeline, ingest *channelIngest) {
 	ingest.launch(&rt.wg,
 		func() { pl.pool.Run(poolCtx) },
 		func() { pl.processor.Run(processorCtx, pl.pool) },
@@ -362,7 +363,7 @@ const staticOriginPollInterval = time.Second
 // return and the pipeline to drain, because that is what says the work is done.
 // A channel whose auto-VOD is suppressed is left alone, matching the same
 // exemption in superviseSource.
-func (m *Manager) awaitStaticOrigin(ctx context.Context, rt *Runtime) {
+func (m *Manager) awaitStaticOrigin(ctx context.Context, rt *channelRuntime) {
 	if rt.Source == nil {
 		return
 	}
@@ -394,7 +395,7 @@ func staticIngestVisible(originFinished, autoVODAllowed bool) bool {
 
 // superviseSource runs the channel's source, restarting it with backoff until
 // the context is cancelled or ingestion completes.
-func (m *Manager) superviseSource(ctx context.Context, rt *Runtime, cfg Config) {
+func (m *Manager) superviseSource(ctx context.Context, rt *channelRuntime, cfg Config) {
 	backoff := 2 * time.Second
 	for {
 		err := rt.Source.Run(ctx)

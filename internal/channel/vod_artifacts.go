@@ -54,7 +54,7 @@ func (v vodAsset) path(channelID, file string) string {
 // by keyCheckpointTimeout. Its failures are warnings: the completed VOD is
 // served from the in-memory index either way, and only a later restart
 // depends on these files.
-func (v vodAsset) checkpointSource(rt *Runtime, snapshot index.Snapshot) []string {
+func (v vodAsset) checkpointSource(rt *channelRuntime, snapshot index.Snapshot) []string {
 	if rt.Source == nil {
 		return nil
 	}
@@ -88,7 +88,7 @@ type vodArtifacts struct {
 // The runtime has not been published as VOD yet, so it deliberately does not
 // consult rt.VODIndex: doing so would make durable artifacts depend on an
 // already-visible VOD state.
-func (v vodAsset) capture(rt *Runtime, candidate *index.ChannelIndex) (vodArtifacts, error) {
+func (v vodAsset) capture(rt *channelRuntime, candidate *index.ChannelIndex) (vodArtifacts, error) {
 	if candidate == nil {
 		return vodArtifacts{}, errors.New("missing VOD index")
 	}
@@ -203,11 +203,11 @@ func generateServedVODManifest(a vodArtifacts) ([]byte, error) {
 // transition saved, as the channel's description. It is what a restart in
 // VOD needs that the index rebuild does not, and an error means the channel
 // has nothing to describe its stored media from. An HLS channel needs none.
-func (v vodAsset) restoreOriginMPD(rt *Runtime) error {
+func (v vodAsset) restoreOriginMPD(rt *channelRuntime) error {
 	if rt.watcher == nil {
 		return nil
 	}
-	d, err := dashingest.RestoreDescription(v.dataDir, rt.ID, rt.Index)
+	d, err := dashingest.RestoreDescription(v.dataDir, rt.ID, rt.liveIndex)
 	if err != nil {
 		return err
 	}
@@ -218,7 +218,7 @@ func (v vodAsset) restoreOriginMPD(rt *Runtime) error {
 // restorePeriods puts every stored period back into the origin MPD
 // restoreOriginMPD read (dashingest.Description.VOD), once the runtime serves
 // its VOD index.
-func (v vodAsset) restorePeriods(rt *Runtime) {
+func (v vodAsset) restorePeriods(rt *channelRuntime) {
 	if rt.watcher == nil {
 		return
 	}

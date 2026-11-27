@@ -23,10 +23,10 @@ import (
 	"github.com/a840817a/sluice/internal/queue"
 )
 
-// Runtime holds the live state for one running channel.
-type Runtime struct {
-	ID    string
-	Index *index.ChannelIndex
+// channelRuntime holds the live state for one running channel.
+type channelRuntime struct {
+	ID        string
+	liveIndex *index.ChannelIndex
 	// watcher is the DASH ingest watcher; nil for HLS channels.
 	watcher *dashingest.Watcher
 	// hls is the HLS ingest watcher; nil for DASH channels.
@@ -102,12 +102,36 @@ type Runtime struct {
 	staticIngestStart atomic.Pointer[time.Time]          // set when a static origin is first detected
 }
 
+// newRuntime builds the runtime for a channel from its ingest pipeline. It
+// publishes nothing and starts no goroutine: start does both, under m.mu.
+// A channel started in VOD ingests nothing, so it gets no processor.
+func newRuntime(id string, cfg Config, pl *ingestPipeline) *channelRuntime {
+	rt := &channelRuntime{
+		ID:        id,
+		liveIndex: pl.index,
+		watcher:   pl.watcher,
+		hls:       pl.hls,
+		keys:      pl.keys,
+		decrypt:   pl.decrypt,
+		Source:    pl.source,
+		Progress:  pl.progress,
+		Broker:    pl.broker,
+		headers:   pl.headers,
+		vodDone:   make(chan struct{}),
+	}
+	if !cfg.IsVOD {
+		rt.processor = pl.processor
+	}
+	rt.setConfig(cfg)
+	return rt
+}
+
 // Config returns the channel's current configuration.
 //
 // It returns a copy by value: callers that read several fields should take one
 // snapshot rather than calling this repeatedly, so a concurrent hot update
 // cannot leave them mixing fields from two different configurations.
-func (rt *Runtime) Config() Config {
+func (rt *channelRuntime) Config() Config {
 	if c := rt.cfg.Load(); c != nil {
 		return cloneConfig(*c)
 	}
@@ -116,58 +140,58 @@ func (rt *Runtime) Config() Config {
 
 // setConfig replaces the channel's configuration. It stores a copy so the
 // caller cannot mutate what readers see afterwards.
-func (rt *Runtime) setConfig(cfg Config) {
+func (rt *channelRuntime) setConfig(cfg Config) {
 	stored := cloneConfig(cfg)
 	rt.cfg.Store(&stored)
 }
 
 // Mode returns the current channel mode.
-func (rt *Runtime) Mode() ChannelMode { return rt.modes.Mode() }
+func (rt *channelRuntime) Mode() ChannelMode { return rt.modes.Mode() }
 
 // VODIndex returns the full-history index built during the VOD transition, or
 // nil if the channel has not completed one.
-func (rt *Runtime) VODIndex() *index.ChannelIndex { return rt.vodIndex.Load() }
+func (rt *channelRuntime) VODIndex() *index.ChannelIndex { return rt.vodIndex.Load() }
 
 // ActiveIndex returns the index that currently describes what the channel can
 // serve: the full-history VOD index once a transition has completed, and the
 // live index otherwise.
 //
 // It is a method rather than a rule each caller reapplies because getting it
-// wrong is invisible — reading rt.Index directly on a transitioned channel
+// wrong is invisible — reading rt.liveIndex directly on a transitioned channel
 // silently serves the live window instead of the full asset. Note that
 // ModeStaticIngesting deliberately stays on the live index: segments are still
 // arriving, and the VOD index does not exist yet.
-func (rt *Runtime) ActiveIndex() *index.ChannelIndex {
+func (rt *channelRuntime) ActiveIndex() *index.ChannelIndex {
 	if rt.Mode() == ModeVOD {
 		if vod := rt.VODIndex(); vod != nil {
 			return vod
 		}
 	}
-	return rt.Index
+	return rt.liveIndex
 }
 
 // FinalDuration returns the mediaPresentationDuration announced by the origin
 // final MPD, or 0 when the origin did not announce one.
-func (rt *Runtime) FinalDuration() time.Duration {
+func (rt *channelRuntime) FinalDuration() time.Duration {
 	return time.Duration(rt.finalDuration.Load())
 }
 
 // StaticIngestStartTime returns when a static origin was first detected, or
 // the zero time if that has not happened.
-func (rt *Runtime) StaticIngestStartTime() time.Time {
+func (rt *channelRuntime) StaticIngestStartTime() time.Time {
 	if t := rt.staticIngestStart.Load(); t != nil {
 		return *t
 	}
 	return time.Time{}
 }
 
-func (rt *Runtime) setStaticIngestStart(t time.Time) { rt.staticIngestStart.Store(&t) }
+func (rt *channelRuntime) setStaticIngestStart(t time.Time) { rt.staticIngestStart.Store(&t) }
 
 // autoVODAllowed reports whether a clean source completion may transition this
 // channel to VOD, lifting the suppression a restore installed once the origin
 // has produced a segment this run. Progress.AddStored only counts segments the
 // index accepted as new, so its total growing is exactly "something new".
-func (rt *Runtime) autoVODAllowed() bool {
+func (rt *channelRuntime) autoVODAllowed() bool {
 	return rt.modes.AutoAllowed(rt.Progress.Snapshot().SegmentsStored)
 }
 
@@ -175,7 +199,7 @@ func (rt *Runtime) autoVODAllowed() bool {
 //
 // It reads the runtime that was actually built rather than the configuration
 // that asked for it.
-func (rt *Runtime) IsHLSSource() bool { return rt.hls != nil }
+func (rt *channelRuntime) IsHLSSource() bool { return rt.hls != nil }
 
 // ParsedMPD returns the most recently fetched origin MPD, or nil for HLS
 // channels, which have no MPD at all. Once the channel is VOD it is that MPD
@@ -186,7 +210,7 @@ func (rt *Runtime) IsHLSSource() bool { return rt.hls != nil }
 // (served). Every manifest, playlist and track list is built from what
 // this returns, so none of them signals protection for content stored clear
 // or lists a representation that has nothing stored.
-func (rt *Runtime) ParsedMPD() *imdp.ParsedMPD {
+func (rt *channelRuntime) ParsedMPD() *imdp.ParsedMPD {
 	if p := rt.vodMPD.Load(); p != nil {
 		return rt.served(p)
 	}
@@ -199,7 +223,7 @@ func (rt *Runtime) ParsedMPD() *imdp.ParsedMPD {
 // description returns a DASH channel's DASH description: the one a runtime
 // restored in VOD read back from disk, otherwise the one its watcher keeps.
 // It is nil for an HLS channel.
-func (rt *Runtime) description() *dashingest.Description {
+func (rt *channelRuntime) description() *dashingest.Description {
 	if d := rt.restoredDesc.Load(); d != nil {
 		return d
 	}
@@ -211,7 +235,7 @@ func (rt *Runtime) description() *dashingest.Description {
 
 // served is p as the channel serves it: p itself, unless the channel
 // decrypts, when its registry says what of p it serves.
-func (rt *Runtime) served(p *imdp.ParsedMPD) *imdp.ParsedMPD {
+func (rt *channelRuntime) served(p *imdp.ParsedMPD) *imdp.ParsedMPD {
 	if p == nil || rt.decrypt == nil {
 		return p
 	}
@@ -234,13 +258,13 @@ type Manager struct {
 	presentations    *presentation.Generator
 	// vod owns the files a VOD transition writes and a VOD restore reads.
 	vod      vodAsset
-	runtimes map[string]*Runtime
+	runtimes map[string]*channelRuntime
 	// store is where every channel's configuration lives. The manager is the
 	// only writer, and a channel runs only while it is in the store.
 	store      *Store
 	onVODReady func(channelID string) // optional; called after any successful VOD transition
 	// suppressVOD carries the "do not auto-transition" mark across the restart
-	// that RestoreToLive performs. It cannot live on the Runtime because that
+	// that RestoreToLive performs. It cannot live on the channelRuntime because that
 	// restart builds a new one; start consumes the entry and clears it.
 	suppressVOD map[string]bool
 	// exports queues and runs the Exports of every channel, one at a time.
@@ -256,7 +280,7 @@ func NewManager(gwCfg gocfg.Config, store *Store) *Manager {
 		presentations:  presentations,
 		vod:            vodAsset{dataDir: gwCfg.Store.DataDir, render: presentations},
 		store:          store,
-		runtimes:       make(map[string]*Runtime),
+		runtimes:       make(map[string]*channelRuntime),
 		suppressVOD:    make(map[string]bool),
 		operationLocks: make(map[string]*channelOperationLock),
 	}
@@ -306,7 +330,7 @@ func (m *Manager) StartEnabled(ctx context.Context) {
 // built before the runtime that publishes it, the runtime is registered before
 // ingest starts, and a VOD channel returns before any ingest goroutine is
 // launched at all. What each piece is made of lives in newIngestPipeline.
-func (m *Manager) start(parentCtx context.Context, id string, cfg Config) (*Runtime, error) {
+func (m *Manager) start(parentCtx context.Context, id string, cfg Config) (*channelRuntime, error) {
 	m.mu.RLock()
 	if rt, ok := m.runtimes[id]; ok {
 		m.mu.RUnlock()
@@ -347,23 +371,10 @@ func (m *Manager) start(parentCtx context.Context, id string, cfg Config) (*Runt
 	}
 	ingest := newChannelIngest(sourceCancel, poolCancel, pl.broker, parsedMPD)
 
-	rt := &Runtime{
-		ID:           id,
-		Index:        pl.index,
-		watcher:      pl.watcher,
-		hls:          pl.hls,
-		keys:         pl.keys,
-		decrypt:      pl.decrypt,
-		Source:       pl.source,
-		Progress:     pl.progress,
-		Broker:       pl.broker,
-		headers:      pl.headers,
-		cancel:       cancel,
-		lifecycleCtx: lifecycleCtx,
-		ingest:       ingest,
-		vodDone:      make(chan struct{}),
-	}
-	rt.setConfig(cfg)
+	rt := newRuntime(id, cfg, pl)
+	rt.cancel = cancel
+	rt.lifecycleCtx = lifecycleCtx
+	rt.ingest = ingest
 	initial := ModeLive
 	if cfg.IsVOD {
 		rt.restored = true
@@ -374,10 +385,6 @@ func (m *Manager) start(parentCtx context.Context, id string, cfg Config) (*Runt
 	// so "stored has grown past it" means a segment arrived during this run and
 	// not before it.
 	rt.modes.begin(initial, suppress, storedSegments(pl.index))
-
-	if !cfg.IsVOD {
-		rt.processor = pl.processor
-	}
 
 	m.mu.Lock()
 	m.runtimes[id] = rt
@@ -405,7 +412,7 @@ func (m *Manager) start(parentCtx context.Context, id string, cfg Config) (*Runt
 // starts in. A DASH channel whose saved origin MPD cannot be read has nothing
 // to describe its stored media from: it starts VOD failed, with the reason as
 // its VOD warning, for an operator to retry (ADR-0012).
-func (m *Manager) restoreVODState(rt *Runtime, id string) ChannelMode {
+func (m *Manager) restoreVODState(rt *channelRuntime, id string) ChannelMode {
 	if err := m.vod.restoreOriginMPD(rt); err != nil {
 		recordVODWarnings(rt, []string{"restore VOD: " + err.Error()})
 		slog.Warn("channel restored VOD failed", "id", id, "err", err)
@@ -414,7 +421,7 @@ func (m *Manager) restoreVODState(rt *Runtime, id string) ChannelMode {
 	// A restored VOD channel is complete by definition: nothing further will be
 	// ingested, and what is on disk is the whole asset. Saying so lets the card
 	// render "finished" rather than an empty progress bar.
-	rt.enterVOD(rt.Index, false)
+	rt.enterVOD(rt.liveIndex, false)
 
 	m.vod.restorePeriods(rt)
 
@@ -459,7 +466,7 @@ func (m *Manager) TransitionToVOD(id string) error {
 // while the already admitted work drains. The claim is the automatic side of
 // the manual/automatic race: a manual request can claim the
 // transition during this wait and thereby becomes the only one to run it.
-func (m *Manager) awaitStaticIngestComplete(rt *Runtime) {
+func (m *Manager) awaitStaticIngestComplete(rt *channelRuntime) {
 	ctx := lifecycleContext(rt)
 	if !rt.ingest.AwaitDrain(ctx) {
 		return
@@ -473,7 +480,7 @@ func (m *Manager) awaitStaticIngestComplete(rt *Runtime) {
 
 // lifecycleContext is the runtime's lifecycle context, or Background for a
 // runtime built without one.
-func lifecycleContext(rt *Runtime) context.Context {
+func lifecycleContext(rt *channelRuntime) context.Context {
 	if rt.lifecycleCtx == nil {
 		return context.Background()
 	}
@@ -521,17 +528,26 @@ func (m *Manager) stop(id string) error {
 // the runtime's goroutines are joined, since a VOD transition they ran may
 // still have needed a durable key checkpoint; a player's key request is not
 // one of them and can still be running.
-func (rt *Runtime) closeKeyStore() {
+func (rt *channelRuntime) closeKeyStore() {
 	if rt.keys != nil {
 		rt.keys.Close()
 	}
 }
 
-// Get returns the runtime for a channel, or nil if not running.
-func (m *Manager) Get(id string) *Runtime {
+// running returns the runtime for a channel, or nil if not running.
+func (m *Manager) running(id string) *channelRuntime {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.runtimes[id]
+}
+
+// Get returns a read-only handle on a channel, or nil if it is not running.
+func (m *Manager) Get(id string) *Handle {
+	rt := m.running(id)
+	if rt == nil {
+		return nil
+	}
+	return &Handle{rt: rt}
 }
 
 // StopAll stops every running channel and waits for all of them. Used on
@@ -553,7 +569,7 @@ func (m *Manager) StopAll() {
 	// here and ends on the runner's own context, so this cannot deadlock.
 	m.exports.Shutdown()
 	m.mu.Lock()
-	stopping := make(map[string]*Runtime, len(m.runtimes))
+	stopping := make(map[string]*channelRuntime, len(m.runtimes))
 	for id, rt := range m.runtimes {
 		stopping[id] = rt
 		delete(m.runtimes, id)

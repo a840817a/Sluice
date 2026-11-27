@@ -82,7 +82,7 @@ func (f *fakeIngest) Calls() []string {
 
 // claimedRuntime is a registered runtime with fake ingest, already claimed for
 // a manual transition, ready for a vodTransition to run.
-func claimedRuntime(t *testing.T) (*Manager, *Runtime, *fakeIngest) {
+func claimedRuntime(t *testing.T) (*Manager, *channelRuntime, *fakeIngest) {
 	t.Helper()
 	m := managerForTransition(t)
 	rt := registerRuntime(t, m, "c", ModeLive)
