@@ -13,6 +13,7 @@ import (
 	"time"
 
 	ch "github.com/a840817a/sluice/internal/channel"
+	"github.com/a840817a/sluice/internal/config"
 )
 
 // dashPeriodSummary is what a DASH manifest says about one period: where it
@@ -114,28 +115,22 @@ func TestDASHVODKeepsPeriodsTheLastMPDDoesNotList(t *testing.T) {
 
 			dataDir := t.TempDir()
 			const id = "periods"
-			h1 := boot(t, dataDir)
-			t.Cleanup(h1.mgr.StopAll)
-			if err := h1.store.Put(id, ch.Config{SourceURL: origin.URL + "/manifest.mpd", Enabled: true}); err != nil {
-				t.Fatal(err)
-			}
-			h1.start(t)
-			h1.waitForSegments(t, id, 5)
+			f := newFixture(t, withDataDir(dataDir),
+				withConfig(func(c *config.Config) {
+					c.Worker = config.WorkerConfig{FetchWorkers: 2, MaxRetriesStatic: 2}
+				}),
+				withStoredChannel(id, ch.Config{SourceURL: origin.URL + "/manifest.mpd", Enabled: true}))
+			const mediaPlaylist = "/v1/channels/" + id + "/media/v0.m3u8"
+			f.waitPlaylist(mediaPlaylist, 5)
 			switched.Store(true)
-			h1.waitForSegments(t, id, 13)
+			f.waitPlaylist(mediaPlaylist, 13)
 
-			done := make(chan struct{})
-			h1.mgr.SetOnVODReady(func(string) { close(done) })
-			if err := h1.mgr.TransitionToVOD(id); err != nil {
-				t.Fatal(err)
+			if w := f.admin(http.MethodPost, "/admin/api/channels/"+id+"/transition-to-vod", nil); w.Code != http.StatusAccepted {
+				t.Fatalf("transition: %d %s", w.Code, w.Body.String())
 			}
-			select {
-			case <-done:
-			case <-time.After(20 * time.Second):
-				t.Fatalf("VOD transition did not finish (mode %v)", h1.mgr.Get(id).Serving().Mode)
-			}
-			if info, _ := h1.mgr.Channel(id); len(info.Status.VODWarnings) > 0 {
-				t.Errorf("vod_warnings = %q, want none", info.Status.VODWarnings)
+			f.waitVODReady(id)
+			if warnings := f.status(id).VODWarnings; len(warnings) > 0 {
+				t.Errorf("vod_warnings = %q, want none", warnings)
 			}
 
 			check := func(what string, data []byte) {
@@ -156,8 +151,11 @@ func TestDASHVODKeepsPeriodsTheLastMPDDoesNotList(t *testing.T) {
 					t.Errorf("%s mediaPresentationDuration = %s, want PT26S", what, duration)
 				}
 			}
-			served := executeRequest(h1.srv.handleManifest, http.MethodGet, "/", map[string]string{"channelID": id})
-			check("served manifest", served.Body.Bytes())
+			code, served := f.get("/v1/channels/" + id + "/manifest.mpd")
+			if code != http.StatusOK {
+				t.Fatalf("served manifest: %d", code)
+			}
+			check("served manifest", served)
 			for _, file := range []string{"manifest.mpd", "local.mpd"} {
 				data, err := os.ReadFile(filepath.Join(dataDir, id, file))
 				if err != nil {
@@ -166,13 +164,13 @@ func TestDASHVODKeepsPeriodsTheLastMPDDoesNotList(t *testing.T) {
 				check(file, data)
 			}
 
-			h1.stop(id)
 			origin.Close()
-			h2 := boot(t, dataDir)
-			t.Cleanup(h2.mgr.StopAll)
-			h2.start(t)
-			restored := executeRequest(h2.srv.handleManifest, http.MethodGet, "/", map[string]string{"channelID": id})
-			check("manifest after restart", restored.Body.Bytes())
+			f = f.reboot()
+			code, restored := f.get("/v1/channels/" + id + "/manifest.mpd")
+			if code != http.StatusOK {
+				t.Fatalf("manifest after restart: %d", code)
+			}
+			check("manifest after restart", restored)
 		})
 	}
 }
