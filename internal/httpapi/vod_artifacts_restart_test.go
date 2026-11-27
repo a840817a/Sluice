@@ -6,9 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	ch "github.com/a840817a/sluice/internal/channel"
+	"github.com/a840817a/sluice/internal/config"
 )
 
 // Exercise the artifact lifecycle through real ingest and a fresh manager.
@@ -33,21 +33,13 @@ func TestDASHArtifactsSurviveRestartWithOriginOffline(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			h1 := boot(t, dataDir)
-			t.Cleanup(h1.mgr.StopAll)
-			done := make(chan struct{})
-			h1.mgr.SetOnVODReady(func(string) { close(done) })
-			if err := h1.store.Put(id, ch.Config{SourceURL: origin.URL + "/manifest.mpd", Enabled: true}); err != nil {
-				t.Fatal(err)
-			}
-			h1.start(t)
-			select {
-			case <-done:
-			case <-time.After(20 * time.Second):
-				t.Fatalf("VOD completion observer did not run (mode %v)", h1.mgr.Get(id).Serving().Mode)
-			}
-			info, _ := h1.mgr.Channel(id)
-			status := info.Status
+			f := newFixture(t, withDataDir(dataDir),
+				withConfig(func(c *config.Config) {
+					c.Worker = config.WorkerConfig{FetchWorkers: 2, MaxRetriesStatic: 2}
+				}),
+				withStoredChannel(id, ch.Config{SourceURL: origin.URL + "/manifest.mpd", Enabled: true}))
+			f.waitVODReady(id)
+			status := f.status(id)
 			if status.Mode != "vod" {
 				t.Fatalf("mode = %q, want vod", status.Mode)
 			}
@@ -55,7 +47,9 @@ func TestDASHArtifactsSurviveRestartWithOriginOffline(t *testing.T) {
 			if got := len(status.VODWarnings) > 0; got != wantWarning {
 				t.Fatalf("vod_warnings = %q, want warning: %v", status.VODWarnings, wantWarning)
 			}
-			h1.stop(id)
+			if err := f.mgr.Stop(id); err != nil {
+				t.Fatal(err)
+			}
 			for _, file := range []string{"manifest.mpd", "local.mpd", "origin.mpd"} {
 				if file == blocked {
 					continue
@@ -66,34 +60,28 @@ func TestDASHArtifactsSurviveRestartWithOriginOffline(t *testing.T) {
 				}
 			}
 			origin.Close()
-			h2 := boot(t, dataDir)
-			t.Cleanup(h2.mgr.StopAll)
-			h2.start(t)
+			f = f.reboot()
 			if blocked == "origin.mpd" {
-				if mode := h2.mgr.Get(id).Serving().Mode; mode != ch.ModeVODFailed {
+				if mode := f.status(id).Mode; mode != ch.ModeVODFailed.String() {
 					t.Fatalf("mode after a restart without the origin MPD = %v, want VOD failed", mode)
 				}
 				return
 			}
-			w := executeRequest(h2.srv.handleManifest, http.MethodGet,
-				"/v1/channels/"+id+"/manifest.mpd", map[string]string{"channelID": id})
-			if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `type="static"`) {
-				t.Fatalf("manifest after offline restart: %d %s", w.Code, w.Body.String())
+			code, body := f.get("/v1/channels/" + id + "/manifest.mpd")
+			if code != http.StatusOK || !strings.Contains(string(body), `type="static"`) {
+				t.Fatalf("manifest after offline restart: %d %s", code, body)
 			}
-			if h2.mgr.Get(id).Serving().ParsedMPD == nil {
+			if f.mgr.Get(id).Serving().ParsedMPD == nil {
 				t.Fatal("saved origin MPD was not restored")
 			}
-			init := executeRequest(h2.srv.handleInit, http.MethodGet,
-				"/v1/channels/"+id+"/init/0/v0.mp4", map[string]string{"channelID": id, "periodID": "0", "initFile": "v0.mp4"})
-			if init.Code != http.StatusOK || init.Body.Len() == 0 {
-				t.Fatalf("init unavailable after restart: %d", init.Code)
+			code, body = f.get("/v1/channels/" + id + "/init/0/v0.mp4")
+			if code != http.StatusOK || len(body) == 0 {
+				t.Fatalf("init unavailable after restart: %d", code)
 			}
 			for _, file := range []string{"1.m4s", "2.m4s", "3.m4s"} {
-				w := executeRequest(h2.srv.handleSegment, http.MethodGet,
-					"/v1/channels/"+id+"/segments/0/v0/"+file,
-					map[string]string{"channelID": id, "periodID": "0", "repID": "v0", "segFile": file})
-				if w.Code != http.StatusOK || w.Body.Len() == 0 {
-					t.Fatalf("segment %s unavailable after restart: %d", file, w.Code)
+				code, body := f.get("/v1/channels/" + id + "/segments/0/v0/" + file)
+				if code != http.StatusOK || len(body) == 0 {
+					t.Fatalf("segment %s unavailable after restart: %d", file, code)
 				}
 			}
 		})
@@ -109,26 +97,19 @@ func TestHLSArtifactFailureDoesNotPublishMaster(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dataDir, id, "local_1.m3u8"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	h := boot(t, dataDir)
-	t.Cleanup(h.mgr.StopAll)
-	done := make(chan struct{})
-	h.mgr.SetOnVODReady(func(string) { close(done) })
-	if err := h.store.Put(id, ch.Config{SourceType: ch.SourceHLS, SourceURL: origin.URL + "/master.m3u8", Enabled: true}); err != nil {
-		t.Fatal(err)
-	}
-	h.start(t)
-	select {
-	case <-done:
-	case <-time.After(20 * time.Second):
-		t.Fatal("VOD completion observer did not run")
-	}
+	f := newFixture(t, withDataDir(dataDir),
+		withConfig(func(c *config.Config) {
+			c.Worker = config.WorkerConfig{FetchWorkers: 2, MaxRetriesStatic: 2}
+		}),
+		withStoredChannel(id, ch.Config{SourceType: ch.SourceHLS, SourceURL: origin.URL + "/master.m3u8", Enabled: true}))
+	f.waitVODReady(id)
 	if data, err := os.ReadFile(filepath.Join(dataDir, id, "local_0.m3u8")); err != nil || len(data) == 0 {
 		t.Fatalf("first rendition was not written: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dataDir, id, "local.m3u8")); !os.IsNotExist(err) {
 		t.Fatalf("master published despite incomplete media playlists: %v", err)
 	}
-	if code, body := h.playlist(t, id); code != http.StatusOK || !strings.Contains(body, "#EXT-X-ENDLIST") {
+	if code, body := f.get("/v1/channels/" + id + "/media/v0.m3u8"); code != http.StatusOK || !strings.Contains(string(body), "#EXT-X-ENDLIST") {
 		t.Fatalf("optional artifact failure broke serving: %d %s", code, body)
 	}
 }
@@ -142,20 +123,15 @@ func TestRestoredDASHVODWithoutOriginMPDIsVODFailed(t *testing.T) {
 	origin := startClearDASHOrigin(t)
 	dataDir := t.TempDir()
 	const id = "nompd"
-	h1 := boot(t, dataDir)
-	t.Cleanup(h1.mgr.StopAll)
-	done := make(chan struct{})
-	h1.mgr.SetOnVODReady(func(string) { close(done) })
-	if err := h1.store.Put(id, ch.Config{SourceURL: origin.URL + "/manifest.mpd", Enabled: true}); err != nil {
+	f := newFixture(t, withDataDir(dataDir),
+		withConfig(func(c *config.Config) {
+			c.Worker = config.WorkerConfig{FetchWorkers: 2, MaxRetriesStatic: 2}
+		}),
+		withStoredChannel(id, ch.Config{SourceURL: origin.URL + "/manifest.mpd", Enabled: true}))
+	f.waitVODReady(id)
+	if err := f.mgr.Stop(id); err != nil {
 		t.Fatal(err)
 	}
-	h1.start(t)
-	select {
-	case <-done:
-	case <-time.After(20 * time.Second):
-		t.Fatalf("VOD completion observer did not run (mode %v)", h1.mgr.Get(id).Serving().Mode)
-	}
-	h1.stop(id)
 	origin.Close()
 
 	upstream := filepath.Join(dataDir, id, "origin.mpd")
@@ -176,41 +152,34 @@ func TestRestoredDASHVODWithoutOriginMPDIsVODFailed(t *testing.T) {
 		}
 	}
 
-	h2 := boot(t, dataDir)
-	t.Cleanup(h2.mgr.StopAll)
-	h2.start(t)
-	status := func() ch.ChannelStatus {
-		info, _ := h2.mgr.Channel(id)
-		return info.Status
-	}
+	f = f.reboot()
 	failedForUpstream := func() bool {
-		s := status()
+		s := f.status(id)
 		return s.Mode == "vod_failed" && len(s.VODWarnings) == 1 && strings.Contains(s.VODWarnings[0], "origin.mpd")
 	}
 	if !failedForUpstream() {
-		t.Fatalf("after restart: mode %q, vod_warnings %q; want vod_failed naming origin.mpd", status().Mode, status().VODWarnings)
+		t.Fatalf("after restart: mode %q, vod_warnings %q; want vod_failed naming origin.mpd", f.status(id).Mode, f.status(id).VODWarnings)
 	}
-	w := executeRequest(h2.srv.handleManifest, http.MethodGet,
-		"/v1/channels/"+id+"/manifest.mpd", map[string]string{"channelID": id})
-	if w.Code == http.StatusOK {
-		t.Fatalf("a VOD failed channel served a manifest:\n%s", w.Body.String())
+	if code, body := f.get("/v1/channels/" + id + "/manifest.mpd"); code == http.StatusOK {
+		t.Fatalf("a VOD failed channel served a manifest:\n%s", body)
 	}
 
-	if err := h2.mgr.TransitionToVOD(id); err != nil {
-		t.Fatalf("retry refused: %v", err)
+	retry := func() {
+		t.Helper()
+		if w := f.admin(http.MethodPost, "/admin/api/channels/"+id+"/transition-to-vod", nil); w.Code != http.StatusAccepted {
+			t.Fatalf("retry refused: %d %s", w.Code, w.Body.String())
+		}
 	}
-	waitFor(t, "the retry without the MPD to fail", func() bool { return failedForUpstream() })
+	retry()
+	waitFor(t, "the retry without the MPD to fail", failedForUpstream)
 
 	if err := os.WriteFile(upstream, saved, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := h2.mgr.TransitionToVOD(id); err != nil {
-		t.Fatalf("retry refused: %v", err)
-	}
-	waitFor(t, "the retry with the MPD back to complete", func() bool { return status().Mode == "vod" })
-	w = executeRequest(h2.srv.handleManifest, http.MethodGet,
-		"/v1/channels/"+id+"/manifest.mpd", map[string]string{"channelID": id})
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `type="static"`) {
-		t.Fatalf("manifest after a successful retry: %d %s", w.Code, w.Body.String())
+	retry()
+	f.waitMode(id, "vod")
+	code, body := f.get("/v1/channels/" + id + "/manifest.mpd")
+	if code != http.StatusOK || !strings.Contains(string(body), `type="static"`) {
+		t.Fatalf("manifest after a successful retry: %d %s", code, body)
 	}
 }

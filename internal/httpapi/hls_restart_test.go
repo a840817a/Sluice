@@ -1,80 +1,11 @@
 package httpapi
 
 import (
-	"context"
 	"fmt"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"testing"
-	"time"
-
-	ch "github.com/a840817a/sluice/internal/channel"
-	"github.com/a840817a/sluice/internal/config"
 )
-
-// restartHarness keeps the settings that must stay identical across a restart.
-type restartHarness struct {
-	cfg   config.Config
-	store *ch.Store
-	mgr   *ch.Manager
-	srv   *Server
-}
-
-// boot starts a gateway against dataDir, as a process start would.
-func boot(t *testing.T, dataDir string) *restartHarness {
-	t.Helper()
-	cfg := config.Config{
-		Server: config.ServerConfig{BaseURL: "http://gw.test"},
-		Store:  config.StoreConfig{DataDir: dataDir},
-		Worker: config.WorkerConfig{FetchWorkers: 2, MaxRetriesStatic: 2},
-		Window: config.WindowConfig{Depth: time.Hour},
-	}
-	store, err := ch.NewStore(filepath.Join(dataDir, "channels.json"))
-	if err != nil {
-		t.Fatalf("open channel store: %v", err)
-	}
-	mgr := ch.NewManager(cfg, store)
-	return &restartHarness{cfg: cfg, store: store, mgr: mgr, srv: NewServer(cfg, mgr)}
-}
-
-// start launches every channel the store knows about, as startup does, and
-// fails the test if one of them did not come up.
-func (h *restartHarness) start(t *testing.T) {
-	t.Helper()
-	h.mgr.StartEnabled(context.Background())
-	for id, cfg := range h.store.List() {
-		if cfg.Enabled && h.mgr.Get(id) == nil {
-			t.Fatalf("channel %s did not start", id)
-		}
-	}
-}
-
-func (h *restartHarness) stop(id string) { _ = h.mgr.Stop(id) }
-
-func (h *restartHarness) playlist(t *testing.T, id string) (int, string) {
-	t.Helper()
-	w := executeRequest(h.srv.handleMediaPlaylist, http.MethodGet,
-		"/v1/channels/"+id+"/media/v0.m3u8",
-		map[string]string{"channelID": id, "playlist": "v0.m3u8"})
-	return w.Code, w.Body.String()
-}
-
-func (h *restartHarness) waitForSegments(t *testing.T, id string, want int) string {
-	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
-	var body string
-	for time.Now().Before(deadline) {
-		code, b := h.playlist(t, id)
-		body = b
-		if code == http.StatusOK && strings.Count(body, "#EXTINF:") >= want {
-			return body
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	t.Fatalf("timed out waiting for %d segments on %s:\n%s", want, id, body)
-	return ""
-}
 
 // TestHLSVODSurvivesRestartWithOriginOffline is the Phase 3 acceptance test.
 //
