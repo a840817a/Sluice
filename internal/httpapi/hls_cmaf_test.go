@@ -1,17 +1,12 @@
 package httpapi
 
 import (
-	"context"
 	"encoding/binary"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
-
-	ch "github.com/a840817a/sluice/internal/channel"
-	"github.com/a840817a/sluice/internal/config"
 )
 
 // mp4box wraps payload in an ISO-BMFF box header (size + fourcc).
@@ -101,58 +96,17 @@ func startCMAFOriginOpts(t *testing.T, segCount int, endList bool, discontinuity
 	return srv
 }
 
-func startCMAFChannel(t *testing.T, originURL string) *Server {
-	t.Helper()
-	cfg := config.Config{
-		Server: config.ServerConfig{BaseURL: "http://gw.test"},
-		Store:  config.StoreConfig{DataDir: t.TempDir()},
-		Worker: config.WorkerConfig{FetchWorkers: 2, MaxRetriesStatic: 2},
-		Window: config.WindowConfig{Depth: time.Hour},
-	}
-	mgr := newTestManager(t, cfg)
-	if _, err := createChannel(mgr, context.Background(), "cmaf", ch.Config{
-		SourceType: ch.SourceHLS,
-		SourceURL:  originURL + "/master.m3u8",
-		Enabled:    true,
-	}); err != nil {
-		t.Fatalf("start CMAF channel: %v", err)
-	}
-	t.Cleanup(func() { _ = mgr.Stop("cmaf") })
-	return NewServer(cfg, mgr)
-}
-
-func waitForCMAFPlaylist(t *testing.T, srv *Server, want int) string {
-	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
-	var body string
-	for time.Now().Before(deadline) {
-		w := executeRequest(srv.handleMediaPlaylist, http.MethodGet,
-			"/v1/channels/cmaf/media/v0.m3u8",
-			map[string]string{"channelID": "cmaf", "playlist": "v0.m3u8"})
-		body = w.Body.String()
-		if w.Code == http.StatusOK && strings.Count(body, "#EXTINF:") >= want {
-			return body
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	t.Fatalf("timed out waiting for %d CMAF segments:\n%s", want, body)
-	return ""
-}
-
 // TestCMAFDualOutput is the Phase 4 acceptance test: one CMAF channel serves a
 // DASH manifest and an HLS playlist from the very same files on disk.
 func TestCMAFDualOutput(t *testing.T) {
 	origin := startCMAFOrigin(t, 4, true)
-	srv := startCMAFChannel(t, origin.URL)
+	f := newFixture(t)
+	f.createChannel("cmaf", hlsChannelConfig(origin.URL))
 
 	// The source ends with EXT-X-ENDLIST, so wait for the channel to settle into
 	// VOD before asserting a static manifest.
-	hls := waitForCMAFPlaylist(t, srv, 4)
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) && !strings.Contains(hls, "#EXT-X-ENDLIST") {
-		time.Sleep(100 * time.Millisecond)
-		hls = waitForCMAFPlaylist(t, srv, 4)
-	}
+	f.waitVODReady("cmaf")
+	hls := f.waitPlaylist("/v1/channels/cmaf/media/v0.m3u8", 4)
 	if !strings.Contains(hls, "#EXT-X-ENDLIST") {
 		t.Fatalf("CMAF channel never reached VOD:\n%s", hls)
 	}
@@ -166,12 +120,11 @@ func TestCMAFDualOutput(t *testing.T) {
 	}
 
 	// --- DASH output from the same channel ---
-	dw := executeRequest(srv.handleManifest, http.MethodGet,
-		"/v1/channels/cmaf/manifest.mpd", map[string]string{"channelID": "cmaf"})
-	if dw.Code != http.StatusOK {
-		t.Fatalf("manifest.mpd for a CMAF channel: got %d, want 200:\n%s", dw.Code, dw.Body.String())
+	code, dashBody := f.get("/v1/channels/cmaf/manifest.mpd")
+	if code != http.StatusOK {
+		t.Fatalf("manifest.mpd for a CMAF channel: got %d, want 200:\n%s", code, dashBody)
 	}
-	mpd := dw.Body.String()
+	mpd := string(dashBody)
 	for _, want := range []string{
 		`type="static"`,
 		`mimeType="video/mp4"`,
@@ -189,23 +142,17 @@ func TestCMAFDualOutput(t *testing.T) {
 	// --- both outputs point at the same files on disk ---
 	// DASH uses zero-padded names ($Number%09d$), HLS uses bare numbers; both
 	// must resolve to the same stored segment.
-	padded := executeRequest(srv.handleSegment, http.MethodGet,
-		"/v1/channels/cmaf/segments/0/v0/000000000.m4s",
-		map[string]string{"channelID": "cmaf", "periodID": "0", "repID": "v0", "segFile": "000000000.m4s"})
-	bare := executeRequest(srv.handleSegment, http.MethodGet,
-		"/v1/channels/cmaf/segments/0/v0/0.m4s",
-		map[string]string{"channelID": "cmaf", "periodID": "0", "repID": "v0", "segFile": "0.m4s"})
-	if padded.Code != http.StatusOK || bare.Code != http.StatusOK {
-		t.Fatalf("segment fetch: padded=%d bare=%d", padded.Code, bare.Code)
+	paddedCode, padded := f.get("/v1/channels/cmaf/segments/0/v0/000000000.m4s")
+	bareCode, bare := f.get("/v1/channels/cmaf/segments/0/v0/0.m4s")
+	if paddedCode != http.StatusOK || bareCode != http.StatusOK {
+		t.Fatalf("segment fetch: padded=%d bare=%d", paddedCode, bareCode)
 	}
-	if !strings.EqualFold(padded.Body.String(), bare.Body.String()) {
+	if !strings.EqualFold(string(padded), string(bare)) {
 		t.Error("DASH and HLS segment URLs resolved to different bytes")
 	}
 	// The shared init segment must serve for both.
-	iw := executeRequest(srv.handleInit, http.MethodGet,
-		"/v1/channels/cmaf/init/0/v0.mp4", map[string]string{"channelID": "cmaf", "periodID": "0", "initFile": "v0.mp4"})
-	if iw.Code != http.StatusOK {
-		t.Errorf("init.mp4: got %d, want 200", iw.Code)
+	if code, _ := f.get("/v1/channels/cmaf/init/0/v0.mp4"); code != http.StatusOK {
+		t.Errorf("init.mp4: got %d, want 200", code)
 	}
 }
 
@@ -213,45 +160,25 @@ func TestCMAFDualOutput(t *testing.T) {
 // tfdt restores timing on restart, but the discontinuity flag lives only in the
 // sidecar. With the origin gone, the restored playlist must still carry it.
 func TestCMAFDiscontinuitySurvivesRestart(t *testing.T) {
-	dataDir := t.TempDir()
 	origin := startCMAFOriginOpts(t, 4, true, 2) // discontinuity before segment 2
 
-	h1 := boot(t, dataDir)
-	if err := h1.store.Put("cmaf", ch.Config{
-		SourceType: ch.SourceHLS,
-		SourceURL:  origin.URL + "/master.m3u8",
-		Enabled:    true,
-	}); err != nil {
-		t.Fatalf("store put: %v", err)
-	}
-	h1.start(t)
-
-	// Wait for VOD.
-	deadline := time.Now().Add(20 * time.Second)
-	var before string
-	for time.Now().Before(deadline) {
-		if _, b := h1.playlist(t, "cmaf"); strings.Contains(b, "#EXT-X-ENDLIST") {
-			before = b
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	if !strings.Contains(before, "#EXT-X-DISCONTINUITY") {
+	f := newFixture(t, withStoredChannel("cmaf", hlsChannelConfig(origin.URL)))
+	f.waitVODReady("cmaf")
+	_, body := f.get("/v1/channels/cmaf/media/v0.m3u8")
+	if before := string(body); !strings.Contains(before, "#EXT-X-DISCONTINUITY") {
 		t.Fatalf("discontinuity not present before restart:\n%s", before)
 	}
-	h1.stop("cmaf")
 	origin.Close()
 
 	// Restart with the origin gone: the discontinuity must be reconstructed
 	// from the sidecar, since a .m4s file carries no discontinuity marker.
-	h2 := boot(t, dataDir)
-	h2.start(t)
-	t.Cleanup(func() { h2.stop("cmaf") })
+	f = f.reboot()
 
-	code, after := h2.playlist(t, "cmaf")
+	code, body := f.get("/v1/channels/cmaf/media/v0.m3u8")
 	if code != http.StatusOK {
 		t.Fatalf("playlist after restart: got %d", code)
 	}
+	after := string(body)
 	if n := strings.Count(after, "#EXTINF:"); n != 4 {
 		t.Fatalf("after restart %d segments, want 4:\n%s", n, after)
 	}
@@ -259,9 +186,7 @@ func TestCMAFDiscontinuitySurvivesRestart(t *testing.T) {
 		t.Errorf("discontinuity lost across restart (sidecar not consulted for fMP4):\n%s", after)
 	}
 	// The DASH output must also come back from the same rebuilt index.
-	dw := executeRequest(h2.srv.handleManifest, http.MethodGet,
-		"/v1/channels/cmaf/manifest.mpd", map[string]string{"channelID": "cmaf"})
-	if dw.Code != http.StatusOK {
-		t.Errorf("manifest.mpd after restart: got %d", dw.Code)
+	if code, _ := f.get("/v1/channels/cmaf/manifest.mpd"); code != http.StatusOK {
+		t.Errorf("manifest.mpd after restart: got %d", code)
 	}
 }
