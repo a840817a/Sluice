@@ -94,16 +94,17 @@ func (m *Manager) restartWithConfig(ctx context.Context, id string, requested Co
 // store.cleanup: on_expire, will start deleting what falls out. That is the
 // operator's call to make; the admin UI warns before asking for it.
 func (m *Manager) RestoreToLive(ctx context.Context, id string) error {
-	defer m.lockOperation(id)()
+	op, err := m.admit(id, opRestart)
+	if err != nil {
+		return err
+	}
+	defer op.end()
 	cfg, ok := m.store.Get(id)
 	if !ok {
 		return ErrChannelNotFound
 	}
 	if !cfg.IsVOD {
 		return fmt.Errorf("%w: channel %q is not VOD", ErrWrongMode, id)
-	}
-	if err := m.errIfExportActive(id); err != nil {
-		return err
 	}
 
 	next := cfg
@@ -131,13 +132,17 @@ func (m *Manager) RestoreToLive(ctx context.Context, id string) error {
 // requested is what the operator sent; intake judges it against the stored
 // config, so an unknown channel is ErrChannelNotFound whatever it says.
 func (m *Manager) UpdateConfig(ctx context.Context, id string, requested Config) (UpdateResult, error) {
-	defer m.lockOperation(id)()
+	op, err := m.admit(id, opEdit)
+	if err != nil {
+		return UpdateResult{}, err
+	}
+	defer op.end()
 
 	stored, ok := m.store.Get(id)
 	if !ok {
 		return UpdateResult{}, ErrChannelNotFound
 	}
-	requested, err := intakeEdit(requested, stored)
+	requested, err = intakeEdit(requested, stored)
 	if err != nil {
 		return UpdateResult{}, err
 	}
@@ -146,7 +151,7 @@ func (m *Manager) UpdateConfig(ctx context.Context, id string, requested Config)
 	rt, ok := m.runtimes[id]
 	m.mu.RUnlock()
 	if !ok {
-		if err := m.errIfExportActive(id); err != nil {
+		if err := op.escalate(opRestart); err != nil {
 			return UpdateResult{}, err
 		}
 		err := m.restartWithConfig(ctx, id, requested, false)
@@ -163,7 +168,7 @@ func (m *Manager) UpdateConfig(ctx context.Context, id string, requested Config)
 	blockers := restartRequired(rt.Config(), next, rt.Mode())
 	if len(blockers) > 0 {
 		rt.configMu.Unlock()
-		if err := m.errIfExportActive(id); err != nil {
+		if err := op.escalate(opRestart); err != nil {
 			return UpdateResult{}, err
 		}
 		err := m.restartWithConfig(ctx, id, requested, false)
@@ -197,7 +202,11 @@ func (m *Manager) Create(ctx context.Context, id string, req Config) error {
 	if err != nil {
 		return err
 	}
-	defer m.lockOperation(id)()
+	op, err := m.admit(id, opStart)
+	if err != nil {
+		return err
+	}
+	defer op.end()
 	if _, ok := m.store.Get(id); ok {
 		return ErrChannelExists
 	}
@@ -213,12 +222,13 @@ func (m *Manager) Create(ctx context.Context, id string, req Config) error {
 // Restart stops and starts a channel from the configuration current at the
 // end of Stop. That read includes any VOD transition Stop had to join.
 func (m *Manager) Restart(ctx context.Context, id string) error {
-	defer m.lockOperation(id)()
+	op, err := m.admit(id, opRestart)
+	if err != nil {
+		return err
+	}
+	defer op.end()
 	if _, ok := m.store.Get(id); !ok {
 		return ErrChannelNotFound
-	}
-	if err := m.errIfExportActive(id); err != nil {
-		return err
 	}
 	_ = m.stop(id)
 	cfg, ok := m.store.Get(id)
@@ -243,13 +253,16 @@ type DeleteOptions struct {
 // disk unless opts.PurgeData is set, and a channel created later under the
 // same ID resumes from whatever stayed.
 func (m *Manager) Delete(id string, opts DeleteOptions) error {
-	defer m.lockOperation(id)()
+	op, err := m.admit(id, opDelete)
+	if err != nil {
+		return err
+	}
+	defer op.end()
 	if _, ok := m.store.Get(id); !ok {
 		return ErrChannelNotFound
 	}
-	// Exports end with the channel; the files of finished ones stay as the
-	// snapshots they are. Stop joins the one that is running.
-	m.exports.CancelChannel(id)
+	// admit cancelled the channel's Exports; the files of finished ones stay
+	// as the snapshots they are. Stop joins the one that is running.
 	_ = m.stop(id)
 	if err := m.store.Delete(id); err != nil {
 		return fmt.Errorf("store error: %w", err)

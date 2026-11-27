@@ -312,9 +312,13 @@ func (m *Manager) StartEnabled(ctx context.Context) {
 			slog.Error("channel not started: invalid id in the channel store", "id", id)
 			continue
 		}
-		unlock := m.lockOperation(id)
-		_, err := m.start(ctx, id, cfg)
-		unlock()
+		op, err := m.admit(id, opStart)
+		if err != nil {
+			slog.Error("channel start refused", "id", id, "err", err)
+			continue
+		}
+		_, err = m.start(ctx, id, cfg)
+		op.end()
 		if err != nil {
 			slog.Error("channel start failed", "id", id, "err", err)
 		}
@@ -502,7 +506,11 @@ func lifecycleContext(rt *channelRuntime) context.Context {
 // The runtime is removed from the map first, so nothing new can find it while it
 // is winding down.
 func (m *Manager) Stop(id string) error {
-	defer m.lockOperation(id)()
+	op, err := m.admit(id, opStop)
+	if err != nil {
+		return err
+	}
+	defer op.end()
 	return m.stop(id)
 }
 

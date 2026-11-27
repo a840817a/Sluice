@@ -69,7 +69,11 @@ func (m *Manager) PreflightExport(id string, sel export.Selection) (export.Prefl
 // happen under the channel's operation lock, so a restore to live or a
 // restart cannot slip in between them.
 func (m *Manager) StartExport(id string, sel export.Selection) (export.Job, error) {
-	defer m.lockOperation(id)()
+	op, err := m.admit(id, opExport)
+	if err != nil {
+		return export.Job{}, err
+	}
+	defer op.end()
 	if !m.hasChannel(id) {
 		return export.Job{}, ErrChannelNotFound
 	}
@@ -95,15 +99,6 @@ func (m *Manager) latestExport(id string) *export.Job {
 	return nil
 }
 
-// errIfExportActive is the guard of every operation that would restart or
-// restore the channel. id's operation lock must be held.
-func (m *Manager) errIfExportActive(id string) error {
-	if m.exports.Busy(id) {
-		return ErrExportActive
-	}
-	return nil
-}
-
 // holdForExport is the export.Hold of the Manager: it runs one Export job
 // with the channel's media held. It mirrors TransitionToVOD: it is counted
 // in rt.wg and its context is a child of the runtime's lifecycle context,
@@ -112,8 +107,8 @@ func (m *Manager) errIfExportActive(id string) error {
 // A channel that is not running has nothing to hold; run's Inspect refuses
 // it.
 //
-// It never takes the operation lock: StartExport and the guards hold that
-// lock for short checks, while this runs for hours.
+// It never takes the operation lock: StartExport and the operations it
+// conflicts with hold that lock for short checks, while this runs for hours.
 func (m *Manager) holdForExport(ctx context.Context, job export.Job, run func(context.Context, export.View) error) error {
 	m.mu.RLock()
 	rt := m.runtimes[job.ChannelID]

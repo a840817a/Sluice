@@ -22,7 +22,11 @@ import (
 // VOD, tries them again only when ingest runs again: a restart before the VOD
 // transition, or a restore to live after it.
 func (m *Manager) AddContentKeys(ctx context.Context, id string, keys []string) ([]string, error) {
-	defer m.lockOperation(id)()
+	op, err := m.admit(id, opEdit)
+	if err != nil {
+		return nil, err
+	}
+	defer op.end()
 
 	cfg, ok := m.store.Get(id)
 	if !ok {
