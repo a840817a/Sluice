@@ -2,7 +2,7 @@ package channel
 
 import "testing"
 
-// Config.Validate is shared by the admin API's create and update handlers,
+// validateCreate is shared by the admin API's create and update handlers,
 // and its error strings reach clients verbatim. httpapi's own tests only ever
 // print response bodies inside failure messages, so without this the text —
 // including the "source_url: " prefix clients key on — is free to drift.
@@ -38,7 +38,7 @@ func TestConfigValidate(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := tc.cfg.Validate()
+			err := validateCreate(tc.cfg)
 			if tc.wantErr == "" {
 				if err != nil {
 					t.Fatalf("unexpected error: %v", err)

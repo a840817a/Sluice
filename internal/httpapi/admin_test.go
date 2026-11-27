@@ -154,33 +154,6 @@ func TestHandleRestartChannel_NotFound(t *testing.T) {
 	}
 }
 
-func TestHandleCreateChannel_InvalidChannelID(t *testing.T) {
-	f := newFixture(t)
-	w := f.admin(http.MethodPost, "/admin/api/channels",
-		map[string]interface{}{"id": "bad id!", "source_url": "http://example.com/stream.mpd"})
-	if w.Code != http.StatusBadRequest {
-		t.Errorf("expected 400 for invalid channel ID, got %d: %s", w.Code, w.Body.String())
-	}
-}
-
-func TestHandleCreateChannel_InvalidURLScheme(t *testing.T) {
-	f := newFixture(t)
-	w := f.admin(http.MethodPost, "/admin/api/channels",
-		map[string]interface{}{"id": "testch", "source_url": "file:///etc/passwd"})
-	if w.Code != http.StatusBadRequest {
-		t.Errorf("expected 400 for file:// scheme, got %d: %s", w.Code, w.Body.String())
-	}
-}
-
-func TestHandleCreateChannel_EmptyURL(t *testing.T) {
-	f := newFixture(t)
-	w := f.admin(http.MethodPost, "/admin/api/channels",
-		map[string]interface{}{"id": "testch", "source_url": ""})
-	if w.Code != http.StatusBadRequest {
-		t.Errorf("expected 400 for empty source_url, got %d: %s", w.Code, w.Body.String())
-	}
-}
-
 func TestHandleCreateChannel_DuplicateID(t *testing.T) {
 	f := storedFixture(t, "dup", ch.Config{SourceURL: "http://example.com/a.mpd", Enabled: true})
 
@@ -435,5 +408,41 @@ func TestAdminTransitionToVODAcceptsARunningChannel(t *testing.T) {
 	}
 	if got["id"] != "live" || got["status"] != "transitioning" {
 		t.Errorf("body = %v, want the channel id and a transitioning status", got)
+	}
+}
+
+// A rejected config names the field at fault and a code the admin UI reads,
+// and an edit of an unknown channel is a 404 whatever its body says.
+func TestAdminFieldErrorBody(t *testing.T) {
+	f := newFixture(t)
+	body := func(w *httptest.ResponseRecorder) errorBody {
+		t.Helper()
+		var got errorBody
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatalf("decode %q: %v", w.Body.String(), err)
+		}
+		return got
+	}
+
+	w := f.admin(http.MethodPost, "/admin/api/channels",
+		map[string]any{"id": "bad", "source_url": "file:///etc/passwd"})
+	if got := body(w); w.Code != http.StatusBadRequest || got.Field != "source_url" || got.Code != "unsupported_scheme" {
+		t.Errorf("create with a file URL = %d %+v, want 400 source_url/unsupported_scheme", w.Code, got)
+	}
+
+	f.createChannel("c", liveChannel())
+	w = f.admin(http.MethodPut, "/admin/api/channels/c", map[string]any{"source_url": "ftp://example.com/a.m3u8"})
+	if got := body(w); w.Code != http.StatusBadRequest || got.Field != "source_url" || got.Code != "unsupported_scheme" {
+		t.Errorf("edit with an ftp URL = %d %+v, want 400 source_url/unsupported_scheme", w.Code, got)
+	}
+
+	for name, b := range map[string]string{
+		"bad scheme":   `{"source_url":"file:///etc/passwd"}`,
+		"invalid JSON": `{`,
+	} {
+		w := f.admin(http.MethodPut, "/admin/api/channels/ghost", strings.NewReader(b))
+		if got := body(w); w.Code != http.StatusNotFound || got.Code != "channel_not_found" {
+			t.Errorf("edit of an unknown channel with %s = %d %+v, want 404 channel_not_found", name, w.Code, got)
+		}
 	}
 }

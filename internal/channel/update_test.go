@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"context"
 	"slices"
 	"testing"
 )
@@ -56,16 +57,16 @@ func TestRestartRequired(t *testing.T) {
 			next := base()
 			tc.mutate(&next)
 
-			if got := RestartRequired(old, next, ModeLive); !slices.Equal(got, tc.live) {
+			if got := restartRequired(old, next, ModeLive); !slices.Equal(got, tc.live) {
 				t.Errorf("live: got %v, want %v", got, tc.live)
 			}
-			if got := RestartRequired(old, next, ModeVOD); !slices.Equal(got, tc.vod) {
+			if got := restartRequired(old, next, ModeVOD); !slices.Equal(got, tc.vod) {
 				t.Errorf("vod: got %v, want %v", got, tc.vod)
 			}
 			// Transitioning and static-ingesting still have ingest goroutines
 			// running, so they must be as conservative as live.
 			for _, m := range []ChannelMode{ModeTransitioning, ModeStaticIngesting} {
-				if got := RestartRequired(old, next, m); !slices.Equal(got, tc.live) {
+				if got := restartRequired(old, next, m); !slices.Equal(got, tc.live) {
 					t.Errorf("mode %d: got %v, want %v (same as live)", m, got, tc.live)
 				}
 			}
@@ -75,7 +76,7 @@ func TestRestartRequired(t *testing.T) {
 
 func TestRestartRequiredNoChange(t *testing.T) {
 	for _, m := range []ChannelMode{ModeLive, ModeVOD, ModeTransitioning, ModeStaticIngesting} {
-		if got := RestartRequired(base(), base(), m); len(got) != 0 {
+		if got := restartRequired(base(), base(), m); len(got) != 0 {
 			t.Errorf("mode %d: identical configs reported %v", m, got)
 		}
 	}
@@ -89,7 +90,7 @@ func TestRestartRequiredTreatsNilBoolAsEnabled(t *testing.T) {
 	old.EnableWidevine = nil
 	next := base() // BoolPtr(true) for both
 
-	if got := RestartRequired(old, next, ModeLive); len(got) != 0 {
+	if got := restartRequired(old, next, ModeLive); len(got) != 0 {
 		t.Errorf("nil→true reported %v, want no restart", got)
 	}
 	if !old.PlayReadyEnabled() || !next.PlayReadyEnabled() {
@@ -108,18 +109,18 @@ func TestRestartRequiredTreatsEmptyAsDefault(t *testing.T) {
 	submitted := base()
 	submitted.SourceType = SourceDASH
 
-	if got := RestartRequired(stored, submitted, ModeLive); len(got) != 0 {
+	if got := restartRequired(stored, submitted, ModeLive); len(got) != 0 {
 		t.Errorf("empty→explicit default reported %v, want no restart", got)
 	}
 	// The reverse direction matters too: the store may hold the explicit value
 	// while an API client omits the field entirely.
-	if got := RestartRequired(submitted, stored, ModeLive); len(got) != 0 {
+	if got := restartRequired(submitted, stored, ModeLive); len(got) != 0 {
 		t.Errorf("explicit default→empty reported %v, want no restart", got)
 	}
 	// A genuine change must still be caught.
 	real := base()
 	real.SourceType = SourceHLS
-	if got := RestartRequired(stored, real, ModeLive); len(got) != 1 || got[0] != "source_type" {
+	if got := restartRequired(stored, real, ModeLive); len(got) != 1 || got[0] != "source_type" {
 		t.Errorf("dash→hls reported %v, want [source_type]", got)
 	}
 }
@@ -137,11 +138,44 @@ func TestVODBlockersAreSubsetOfLive(t *testing.T) {
 	for i, mutate := range mutations {
 		old, next := base(), base()
 		mutate(&next)
-		live := RestartRequired(old, next, ModeLive)
-		for _, f := range RestartRequired(old, next, ModeVOD) {
+		live := restartRequired(old, next, ModeLive)
+		for _, f := range restartRequired(old, next, ModeVOD) {
 			if !slices.Contains(live, f) {
 				t.Errorf("mutation %d: %q restarts in VOD but not in live", i, f)
 			}
 		}
+	}
+}
+
+// The fields an operator's edit would restart a channel for follow its mode,
+// and never include is_vod, which only the gateway sets. A running channel's
+// ChannelInfo carries them; a stopped one, which any edit starts, does not.
+func TestRestartFieldsFollowMode(t *testing.T) {
+	live := []string{"source_type", "source_url", "keep_all_segments"}
+	for _, m := range []ChannelMode{ModeLive, ModeStaticIngesting, ModeTransitioning, ModeVODFailed} {
+		if got := restartFields(m); !slices.Equal(got, live) {
+			t.Errorf("restartFields(%v) = %v, want %v", m, got, live)
+		}
+	}
+	if got := restartFields(ModeVOD); !slices.Equal(got, []string{"source_type"}) {
+		t.Errorf("restartFields(VOD) = %v, want [source_type]", got)
+	}
+
+	m := newTestManager(t, configForTest(t))
+	t.Cleanup(m.StopAll)
+	if _, err := m.startForTest(context.Background(), "c", deadChannel()); err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := m.Channel("c"); !slices.Equal(info.RestartFields, live) {
+		t.Errorf("running channel's RestartFields = %v, want %v", info.RestartFields, live)
+	}
+	if got := m.Channels()["c"].RestartFields; !slices.Equal(got, live) {
+		t.Errorf("Channels()[c].RestartFields = %v, want %v", got, live)
+	}
+	if err := m.Stop("c"); err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := m.Channel("c"); info.RestartFields != nil {
+		t.Errorf("stopped channel's RestartFields = %v, want none", info.RestartFields)
 	}
 }

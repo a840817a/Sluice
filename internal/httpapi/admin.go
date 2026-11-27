@@ -46,11 +46,6 @@ func (a *AdminServer) handleCreateChannel(w http.ResponseWriter, r *http.Request
 	if req.ID == "" {
 		req.ID = uuid.New().String()
 	}
-	if err := req.Config.Validate(); err != nil {
-		writeError(w, errkind.New(errkind.Invalid, "invalid_request", err.Error()))
-		return
-	}
-	req.Config.Enabled = true
 	if err := a.manager.Create(a.ctx, req.ID, req.Config); err != nil {
 		writeError(w, err)
 		return
@@ -72,32 +67,25 @@ type updateResponse struct {
 // handleUpdateChannel replaces the config for an existing channel.
 //
 // Most edits are applied to the running channel in place. Only fields that Start
-// freezes into long-lived state (see channel.RestartRequired) force a stop and
+// freezes into long-lived state (see channel.restartRequired) force a stop and
 // start, because restarting re-scans segments from disk and resets the HLS media
 // sequence.
 //
 // PUT /admin/api/channels/{channelID}
 func (a *AdminServer) handleUpdateChannel(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "channelID")
-	// An unknown channel is a 404 whatever the body says. UpdateConfig checks
-	// again under its operation lock, so a delete racing this request still
-	// ends in 404 rather than recreating the channel.
-	if !a.manager.HasChannel(id) {
-		writeError(w, ch.ErrChannelNotFound)
-		return
-	}
 	var cfg ch.Config
 	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+		// An unknown channel is a 404 whatever the body says. A body that
+		// decodes reaches UpdateConfig, which looks the channel up before
+		// judging it; one that does not is judged here.
+		if _, ok := a.manager.Channel(id); !ok {
+			writeError(w, ch.ErrChannelNotFound)
+			return
+		}
 		writeError(w, errkind.New(errkind.Invalid, "invalid_request", "invalid JSON: "+err.Error()))
 		return
 	}
-	// An edit never changes content keys; whatever was sent is ignored.
-	cfg.ContentKeys = nil
-	if err := cfg.ValidateUpdate(); err != nil {
-		writeError(w, errkind.New(errkind.Invalid, "invalid_request", err.Error()))
-		return
-	}
-
 	result, err := a.manager.UpdateConfig(a.ctx, id, cfg)
 	if err != nil {
 		writeError(w, err)
@@ -116,10 +104,6 @@ func (a *AdminServer) handleUpdateChannel(w http.ResponseWriter, r *http.Request
 // POST /admin/api/channels/{channelID}/keys
 func (a *AdminServer) handleAddKeys(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "channelID")
-	if !a.manager.HasChannel(id) {
-		writeError(w, ch.ErrChannelNotFound)
-		return
-	}
 	var req struct {
 		ContentKeys []string `json:"content_keys"`
 	}

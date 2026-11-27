@@ -93,27 +93,6 @@ func HeaderMap(hs []Header) map[string]string {
 // IsHLS reports whether this channel ingests from an HLS source.
 func (c Config) IsHLS() bool { return c.SourceType == SourceHLS }
 
-// canonicalSourceType resolves the empty value to its documented default, so a
-// config stored before HLS support compares equal to one that names "dash"
-// explicitly. The admin UI always submits an explicit value, which would
-// otherwise read as an edit — and cost a needless restart — on the first save
-// of any older channel.
-func (c Config) canonicalSourceType() string {
-	if c.SourceType == "" {
-		return SourceDASH
-	}
-	return c.SourceType
-}
-
-// canonicalKeyMode resolves the empty value to its documented default, for
-// the same reason as canonicalSourceType.
-func (c Config) canonicalKeyMode() string {
-	if c.KeyMode == "" {
-		return KeyModePassthrough
-	}
-	return c.KeyMode
-}
-
 // DecryptOnIngest reports whether encrypted segments should be decrypted
 // before being stored. Defaults to false (passthrough) so segments keep their
 // origin protection unless the operator opts out of it.
@@ -122,7 +101,7 @@ func (c Config) DecryptOnIngest() bool { return c.KeyMode == KeyModeDecrypt }
 // IsDASHDecrypt reports whether c is a DASH source in decrypt mode, the only
 // kind of channel that takes content keys.
 func (c Config) IsDASHDecrypt() bool {
-	return c.canonicalSourceType() == SourceDASH && c.canonicalKeyMode() == KeyModeDecrypt
+	return !c.IsHLS() && c.DecryptOnIngest()
 }
 
 // ContentKeyIDs lists the KIDs (lower-case hex) of the stored content keys, in

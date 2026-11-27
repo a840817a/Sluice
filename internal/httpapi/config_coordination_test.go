@@ -145,6 +145,8 @@ func TestConfigEditPersistenceFailureKeepsCommittedSettings(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// What Create committed, with the defaults intake filled in.
+			committed, _ := storeOf(t, admin).Get("edit")
 			failConfigPersistence(t, dir)
 			next := before
 			next.Title = "must not become visible"
@@ -158,11 +160,11 @@ func TestConfigEditPersistenceFailureKeepsCommittedSettings(t *testing.T) {
 				t.Fatalf("failed persistence status=%d: %s", response.Code, response.Body.String())
 			}
 			saved, ok := storeOf(t, admin).Get("edit")
-			if !ok || !reflect.DeepEqual(saved, before) {
+			if !ok || !reflect.DeepEqual(saved, committed) {
 				t.Fatalf("failed edit changed stored settings: %+v", saved)
 			}
 			current := admin.manager.Get("edit")
-			if current == nil || !reflect.DeepEqual(current.Config(), before) {
+			if current == nil || !reflect.DeepEqual(current.Config(), committed) {
 				t.Fatal("failed edit did not retain/restore committed runtime settings")
 			}
 			if !restart && current != rt {
@@ -222,6 +224,8 @@ func TestFailedConfigEditDoesNotUndoAnotherCommittedEdit(t *testing.T) {
 	if success.Code != http.StatusOK {
 		t.Fatalf("newer edit failed: %s", success.Body.String())
 	}
+	// What the newer edit committed, with the defaults intake filled in.
+	committed, _ := storeOf(t, admin).Get("edit")
 	failConfigPersistence(t, dir)
 	resume()
 	select {
@@ -233,7 +237,7 @@ func TestFailedConfigEditDoesNotUndoAnotherCommittedEdit(t *testing.T) {
 		t.Fatalf("older edit should fail persistence: %d %s", response.Code, response.Body.String())
 	}
 	saved, _ := storeOf(t, admin).Get("edit")
-	if !reflect.DeepEqual(saved, newer) || !reflect.DeepEqual(rt.Config(), newer) {
+	if !reflect.DeepEqual(saved, committed) || !reflect.DeepEqual(rt.Config(), committed) {
 		t.Fatalf("failed edit undid newer commit: stored=%+v runtime=%+v", saved, rt.Config())
 	}
 }

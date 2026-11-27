@@ -24,7 +24,7 @@ func (m *Manager) exportView(rt *Runtime) export.View {
 	v.VOD = sv.Mode == ModeVOD && v.Index != nil
 	v.DocOrder = sv.PeriodDocOrder()
 	v.IsHLS = rt.IsHLSSource()
-	v.DecryptMode = !v.IsHLS && sv.Config.canonicalKeyMode() == KeyModeDecrypt
+	v.DecryptMode = !v.IsHLS && sv.Config.DecryptOnIngest()
 	if rt.decrypt != nil {
 		v.Keys = rt.decrypt.Key
 	}
@@ -59,7 +59,7 @@ func (m *Manager) exportView(rt *Runtime) export.View {
 // It changes nothing and takes no lock, so it is advisory; StartExport and
 // the job check again.
 func (m *Manager) PreflightExport(id string, sel export.Selection) (export.Preflight, error) {
-	if !m.HasChannel(id) {
+	if !m.hasChannel(id) {
 		return export.Preflight{}, ErrChannelNotFound
 	}
 	return export.Inspect(m.exportView(m.Get(id)), sel), nil
@@ -70,7 +70,7 @@ func (m *Manager) PreflightExport(id string, sel export.Selection) (export.Prefl
 // restart cannot slip in between them.
 func (m *Manager) StartExport(id string, sel export.Selection) (export.Job, error) {
 	defer m.lockOperation(id)()
-	if !m.HasChannel(id) {
+	if !m.hasChannel(id) {
 		return export.Job{}, ErrChannelNotFound
 	}
 	return m.exports.Start(id, m.exportView(m.Get(id)), sel)
@@ -85,7 +85,7 @@ func (m *Manager) Exports() *export.Runner { return m.exports }
 // before any channel starts. Recover files every Export under its channel
 // ID; those of a channel deleted before this start must not become the
 // latest of a new one.
-func (m *Manager) RecoverExports() error { return m.exports.Recover(m.HasChannel) }
+func (m *Manager) RecoverExports() error { return m.exports.Recover(m.hasChannel) }
 
 // latestExport is the channel's newest Export in any state, read from memory.
 func (m *Manager) latestExport(id string) *export.Job {

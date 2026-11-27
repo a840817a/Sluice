@@ -20,9 +20,18 @@ const cards = new Map();
  *  from a serialised copy stashed in the DOM. */
 const configs = new Map();
 
+/** id → the fields an edit would restart the channel to apply, as of the last
+ *  poll (the server's restart_fields; none while the channel is stopped). */
+const restartFields = new Map();
+
 /** Returns the last-seen config for a channel, or null. */
 export function configFor(id) {
   return configs.get(id) || null;
+}
+
+/** Returns the fields an edit of a channel would restart it to apply. */
+export function restartFieldsFor(id) {
+  return restartFields.get(id) || [];
 }
 
 // ── patch helpers ───────────────────────────────────────────────────────────
@@ -441,7 +450,11 @@ export function renderCards(container, data) {
   const ids = Object.keys(data).sort();
 
   configs.clear();
-  ids.forEach(id => configs.set(id, data[id].config || {}));
+  restartFields.clear();
+  ids.forEach(id => {
+    configs.set(id, data[id].config || {});
+    restartFields.set(id, data[id].restart_fields || []);
+  });
 
   if (!ids.length) {
     cards.forEach(card => card.root.remove());

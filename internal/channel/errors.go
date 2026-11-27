@@ -12,26 +12,17 @@ var (
 	// ErrChannelExists: a channel already has that ID.
 	ErrChannelExists = errkind.New(errkind.Conflict, "channel_exists", "channel already exists")
 	// ErrInvalidChannelID: the ID does not match validChannelID.
-	ErrInvalidChannelID = errkind.New(errkind.Invalid, "invalid_channel_id", "channel id must match [a-zA-Z0-9_-]{1,64}")
+	ErrInvalidChannelID = errkind.Field(errkind.Invalid, "invalid_channel_id", "id", 0, "channel id must match [a-zA-Z0-9_-]{1,64}")
 	// ErrKeyModeImmutable: an edit asked for a key_mode other than the one the
 	// channel was created with.
-	ErrKeyModeImmutable = errkind.New(errkind.Invalid, "key_mode_immutable",
+	ErrKeyModeImmutable = errkind.Field(errkind.Invalid, "fixed_at_creation", "key_mode", 0,
 		"key_mode cannot be changed after the channel is created; "+
 			"to use another key_mode, delete the channel and create it again")
-	// ErrInvalidConfig: an edit would leave the channel's stored settings
-	// inconsistent.
-	ErrInvalidConfig = errkind.New(errkind.Invalid, "invalid_config", "invalid channel configuration")
 	// ErrPurgeIncomplete: the channel was deleted, but some of its data could not
 	// be removed from disk.
 	ErrPurgeIncomplete = errkind.New(errkind.Internal, "purge_incomplete", "channel deleted, but its data could not be fully removed")
 	// ErrKeysNotApplicable: the channel is not a DASH source in decrypt mode.
-	ErrKeysNotApplicable = errkind.New(errkind.Invalid, "keys_not_applicable", "content keys can only be added to a dash channel with key_mode decrypt")
-	// ErrInvalidContentKeys: the request's keys are empty, malformed or repeat
-	// a KID.
-	ErrInvalidContentKeys = errkind.New(errkind.Invalid, "invalid_content_keys", "invalid content keys")
-	// ErrContentKeyExists: the channel already stores a key for one of the KIDs.
-	// Keys are only ever added, never replaced.
-	ErrContentKeyExists = errkind.New(errkind.Conflict, "content_key_exists", "content key already exists")
+	ErrKeysNotApplicable = errkind.Field(errkind.Invalid, "not_applicable", "content_keys", 0, "content keys can only be added to a dash channel with key_mode decrypt")
 	// ErrExportActive: an Export is queued or running for the channel, so it
 	// cannot be restarted, restored to live, or edited in a way that restarts it.
 	ErrExportActive = errkind.New(errkind.Conflict, "export_active", "an export is queued or running for this channel")
