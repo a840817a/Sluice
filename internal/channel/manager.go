@@ -37,10 +37,9 @@ type channelRuntime struct {
 	// processor stores the channel's media while it ingests; nil for a
 	// channel started in VOD, which ingests nothing.
 	processor *pipeline.Processor
-	// mediaMu is held by whoever rewrites stored media while the processor
-	// is not running: the VOD transition from its rebuild to its local artifacts,
-	// and the final phase of a conversion (exclusiveMedia).
-	mediaMu sync.Mutex
+	// media is how anything else gets exclusive use of the stored media; see
+	// mediaGate.
+	media *mediaGate
 	// keys caches AES-128 content keys for HLS channels; nil for DASH channels.
 	// Other packages reach what these three know through Source, Serving's
 	// Tracks and ResolveKey, never directly.
@@ -122,6 +121,7 @@ func newRuntime(id string, cfg Config, pl *ingestPipeline) *channelRuntime {
 	if !cfg.IsVOD {
 		rt.processor = pl.processor
 	}
+	rt.media = newMediaGate(rt.processor)
 	rt.setConfig(cfg)
 	return rt
 }

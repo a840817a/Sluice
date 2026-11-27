@@ -241,19 +241,19 @@ func TestExportBlocksRestoreRestartAndRestartingEdits(t *testing.T) {
 func TestExportWaitsForAConversionThenWritesAndAConversionWaitsForTheExport(t *testing.T) {
 	t.Run("export waits for a conversion", func(t *testing.T) {
 		m, rt, _ := bigVOD(t, 1)
-		rt.mediaMu.Lock() // a conversion swapping directories
+		unlock := holdMedia(t, rt) // a conversion swapping directories
 		job, err := m.StartExport("c", fullSel)
 		if err != nil {
-			rt.mediaMu.Unlock()
+			unlock()
 			t.Fatal(err)
 		}
 		waitJob(t, m, job.ID, export.StateRunning)
 		time.Sleep(150 * time.Millisecond)
 		if j, _ := m.exports.Get(job.ID); j.State != export.StateRunning || (j.Progress != nil && j.Progress.TotalBytes != 0) {
-			rt.mediaMu.Unlock()
+			unlock()
 			t.Fatalf("the export must wait for the media lock: %+v", j)
 		}
-		rt.mediaMu.Unlock()
+		unlock()
 		if j := waitJob(t, m, job.ID, export.StateCompleted, export.StateFailed); j.State != export.StateCompleted {
 			t.Fatalf("job = %+v %+v", j, j.Error)
 		}
@@ -269,7 +269,7 @@ func TestExportWaitsForAConversionThenWritesAndAConversionWaitsForTheExport(t *t
 		swapped := make(chan struct{})
 		go func() {
 			defer close(swapped)
-			_ = rt.exclusiveMedia(context.Background(), func() error {
+			_ = rt.media.exclusive(context.Background(), func() error {
 				j, _ := m.exports.Get(job.ID)
 				swappedAfterExport.Store(j.State == export.StateCompleted)
 				return nil
@@ -298,9 +298,9 @@ func TestExportDoesNotDeadlockDeleteOrStopAll(t *testing.T) {
 				t.Cleanup(g.open)
 				var unlock func()
 				if holder == "converter holds the lock" {
-					rt.mediaMu.Lock()
+					release := holdMedia(t, rt)
 					var once sync.Once
-					unlock = func() { once.Do(rt.mediaMu.Unlock) }
+					unlock = func() { once.Do(release) }
 					t.Cleanup(unlock)
 				}
 				job, err := m.StartExport("c", fullSel)
@@ -315,7 +315,7 @@ func TestExportDoesNotDeadlockDeleteOrStopAll(t *testing.T) {
 					// wait group here, so only the export is joined by Stop.
 					go func() {
 						defer close(convDone)
-						_ = rt.exclusiveMedia(lifecycleContext(rt), func() error { ran.Store(true); return nil })
+						_ = rt.media.exclusive(lifecycleContext(rt), func() error { ran.Store(true); return nil })
 					}()
 				} else {
 					// The lock is held by someone who is not joined by Stop
@@ -388,10 +388,10 @@ func TestExportDoesNotDeadlockDeleteOrStopAll(t *testing.T) {
 
 func TestExportInspectsAgainOnceItHoldsTheMedia(t *testing.T) {
 	m, rt, dataDir := bigVOD(t, 2)
-	rt.mediaMu.Lock() // a conversion is rewriting the media
+	unlock := holdMedia(t, rt) // a conversion is rewriting the media
 	job, err := m.StartExport("c", fullSel)
 	if err != nil {
-		rt.mediaMu.Unlock()
+		unlock()
 		t.Fatal(err)
 	}
 	waitJob(t, m, job.ID, export.StateRunning)
@@ -399,10 +399,10 @@ func TestExportInspectsAgainOnceItHoldsTheMedia(t *testing.T) {
 	// admitted the job is out of date.
 	seg := exportLoc(dataDir, "c", "p00", clearReps[0]).SegmentPath(2, store.ExtFMP4)
 	if err := os.Remove(seg); err != nil {
-		rt.mediaMu.Unlock()
+		unlock()
 		t.Fatal(err)
 	}
-	rt.mediaMu.Unlock()
+	unlock()
 	j := waitJob(t, m, job.ID, export.StateFailed, export.StateCompleted)
 	if j.State != export.StateFailed || j.Error == nil || j.Error.Code != export.CodeHoles || len(j.Error.Reasons) == 0 {
 		t.Fatalf("job = %+v %+v", j, j.Error)

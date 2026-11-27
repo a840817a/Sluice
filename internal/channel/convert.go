@@ -5,11 +5,9 @@ package channel
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 
 	"github.com/a840817a/sluice/internal/dashdecrypt"
-	"github.com/a840817a/sluice/internal/pipeline"
 )
 
 // launchConversions starts rt's converter, if rt decrypts. Like every
@@ -23,7 +21,7 @@ func (m *Manager) launchConversions(ctx context.Context, rt *channelRuntime) {
 	rt.wg.Add(1)
 	go func() {
 		defer rt.wg.Done()
-		rt.decrypt.RunConverter(ctx, rt.listedReps, rt.exclusiveMedia, func(_ dashdecrypt.ASKey, err error) {
+		rt.decrypt.RunConverter(ctx, rt.listedReps, rt.media.exclusive, func(_ dashdecrypt.ASKey, err error) {
 			if err == nil {
 				m.afterConversion(rt)
 			}
@@ -58,31 +56,12 @@ func (rt *channelRuntime) listedReps(as dashdecrypt.ASKey) ([]string, bool) {
 	return ids, true
 }
 
-// exclusiveMedia runs fn while nothing else writes rt's stored media: on the
-// processor's goroutine while it ingests, and otherwise under mediaMu, which
-// keeps it apart from the VOD transition. The processor stops for good when
-// the VOD transition joins it, and a runtime started in VOD never runs one.
-func (rt *channelRuntime) exclusiveMedia(ctx context.Context, fn func() error) error {
-	if rt.processor != nil {
-		err := rt.processor.Exclusive(ctx, fn)
-		if !errors.Is(err, pipeline.ErrStopped) || ctx.Err() != nil {
-			return err
-		}
-	}
-	rt.mediaMu.Lock()
-	defer rt.mediaMu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return fn()
-}
-
 // afterConversion rewrites what a VOD channel saved from its manifest, now
 // that an AdaptationSet it describes is clear. What is served follows on its
 // own: ParsedMPD strips the ContentProtection by the registry's generation.
 func (m *Manager) afterConversion(rt *channelRuntime) {
-	rt.mediaMu.Lock()
-	defer rt.mediaMu.Unlock()
+	release, _ := rt.media.hold(context.Background())
+	defer release()
 	if rt.Mode() != ModeVOD || rt.ParsedMPD() == nil {
 		// A VOD transition still to come saves the manifest.
 		return
