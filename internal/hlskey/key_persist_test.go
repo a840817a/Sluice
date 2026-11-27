@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestPersistedKeySurvivesKeyServerDeath(t *testing.T) {
@@ -210,5 +211,79 @@ func TestCheckpointRequiresKeyStoreOnlyWhenKeysAreRequired(t *testing.T) {
 	err := c.Checkpoint(context.Background(), []string{srv.URL + "/key.bin"})
 	if err == nil || !strings.Contains(err.Error(), "store path is not configured") {
 		t.Errorf("Checkpoint with a required key and no store path = %v, want the missing store path reported", err)
+	}
+}
+
+// A player cancelling its request must not fail someone else's wait on the
+// same key. Get shares one fetch between callers, and the fetch runs under the
+// first caller's context; a caller that was only waiting has to start its own
+// fetch when that context ends, rather than inherit its cancellation.
+func TestCheckpointSurvivesACancelledSharedFetch(t *testing.T) {
+	var hits int32
+	arrived := make(chan struct{})
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&hits, 1) == 1 {
+			close(arrived)
+			<-release
+			return
+		}
+		_, _ = w.Write(testKey())
+	}))
+	defer srv.Close()
+	defer close(release)
+
+	c := NewCache(nil, nil, filepath.Join(t.TempDir(), "keys.json"))
+	uri := srv.URL + "/key.bin"
+
+	playerCtx, cancelPlayer := context.WithCancel(context.Background())
+	defer cancelPlayer()
+	playerDone := make(chan error, 1)
+	go func() { _, err := c.Get(playerCtx, uri); playerDone <- err }()
+	<-arrived
+
+	checkpointDone := make(chan error, 1)
+	go func() { checkpointDone <- c.Checkpoint(context.Background(), []string{uri}) }()
+	time.Sleep(50 * time.Millisecond)
+	cancelPlayer()
+
+	if err := <-playerDone; err == nil {
+		t.Error("the cancelled player's Get succeeded")
+	}
+	select {
+	case err := <-checkpointDone:
+		if err != nil {
+			t.Fatalf("Checkpoint: %v, want nil: it never cancelled anything", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Checkpoint did not return")
+	}
+	if n := atomic.LoadInt32(&hits); n != 2 {
+		t.Errorf("key server hits = %d, want 2 (the waiter fetches for itself)", n)
+	}
+}
+
+// ADR-0004: when one required key cannot be fetched the transition still
+// completes, so the keys that were fetched must reach disk.
+func TestCheckpointPersistsTheKeysItGot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "keys.json")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/bad.bin") {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(testKey())
+	}))
+	defer srv.Close()
+
+	bad, good := srv.URL+"/bad.bin", srv.URL+"/good.bin"
+	c := NewCache(nil, nil, path)
+	if err := c.Checkpoint(context.Background(), []string{bad, good}); err == nil {
+		t.Fatal("Checkpoint succeeded although one key is a 404")
+	}
+
+	reloaded := NewCache(nil, nil, path)
+	if _, err := reloaded.Cached(good); err != nil {
+		t.Errorf("the key that was fetched was not persisted: %v", err)
 	}
 }
