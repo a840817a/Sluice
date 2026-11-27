@@ -287,3 +287,33 @@ func TestCheckpointPersistsTheKeysItGot(t *testing.T) {
 		t.Errorf("the key that was fetched was not persisted: %v", err)
 	}
 }
+
+// With nothing fetched there is nothing to persist: the store file is neither
+// created nor rewritten.
+func TestCheckpointWritesNothingWhenEveryKeyFails(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	uris := []string{srv.URL + "/a.bin", srv.URL + "/b.bin"}
+
+	absent := filepath.Join(t.TempDir(), "keys.json")
+	c := NewCache(nil, nil, absent)
+	if err := c.Checkpoint(context.Background(), uris); err == nil {
+		t.Fatal("Checkpoint succeeded although every key is a 404")
+	}
+	if _, err := os.Stat(absent); !os.IsNotExist(err) {
+		t.Errorf("store file after all-failed Checkpoint: stat err %v, want not exist", err)
+	}
+
+	existing := filepath.Join(t.TempDir(), "keys.json")
+	const old = `{"http://elsewhere/k":"00112233445566778899aabbccddeeff"}`
+	if err := os.WriteFile(existing, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c = NewCache(nil, nil, existing)
+	if err := c.Checkpoint(context.Background(), uris); err == nil {
+		t.Fatal("Checkpoint succeeded although every key is a 404")
+	}
+	if got, _ := os.ReadFile(existing); string(got) != old {
+		t.Errorf("store file rewritten: %s", got)
+	}
+}

@@ -278,15 +278,21 @@ func (c *Cache) Checkpoint(ctx context.Context, requiredURIs []string) error {
 		return errors.New("HLS key store path is not configured")
 	}
 	// Every key is attempted and whatever was fetched is written, even when
-	// some failed (ADR-0004): a partial key store beats none.
+	// some failed (ADR-0004): a partial key store beats none. When none was
+	// fetched there is nothing to write, and the store file is left alone.
 	var errs []error
+	got := 0
 	for _, uri := range requiredURIs {
 		if _, err := c.Get(ctx, uri); err != nil {
 			errs = append(errs, fmt.Errorf("fetch required HLS key %q: %w", uri, err))
+			continue
 		}
+		got++
 	}
-	if err := c.writeStore(true); err != nil {
-		errs = append(errs, fmt.Errorf("durably write HLS key store: %w", err))
+	if got > 0 {
+		if err := c.writeStore(true); err != nil {
+			errs = append(errs, fmt.Errorf("durably write HLS key store: %w", err))
+		}
 	}
 	return errors.Join(errs...)
 }
