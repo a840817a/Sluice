@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	ch "github.com/a840817a/sluice/internal/channel"
 )
@@ -29,20 +28,9 @@ func startEmptyLiveHLSOrigin(t *testing.T) *httptest.Server {
 	return origin
 }
 
-func waitForHLSDiscovery(t *testing.T, rt *ch.Handle) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for !rt.Serving().Tracks.Ready {
-		if time.Now().After(deadline) {
-			t.Fatal("HLS source never completed discovery")
-		}
-		time.Sleep(time.Millisecond)
-	}
-}
-
 func TestAdminVODRetryAfterRebuildFailure(t *testing.T) {
-	admin, dir := newTestAdminServerIn(t)
-	t.Cleanup(admin.manager.StopAll)
+	dir := t.TempDir()
+	f := newFixture(t, withDataDir(dir))
 	// A reachable, empty live HLS source lets the manual transition checkpoint
 	// valid source state without admitting any segment work. The `periods`
 	// blocker below is therefore the only reason the first attempt fails.
@@ -54,40 +42,31 @@ func TestAdminVODRetryAfterRebuildFailure(t *testing.T) {
 	if err := os.WriteFile(blocker, []byte("not a directory"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	w := adminExec(admin, http.MethodPost, "/admin/api/channels", map[string]any{
+	w := f.admin(http.MethodPost, "/admin/api/channels", map[string]any{
 		"id": "retry", "source_url": origin.URL + "/master.m3u8", "source_type": "hls",
-	}, nil)
+	})
 	if w.Code != http.StatusCreated {
 		t.Fatalf("create: %d %s", w.Code, w.Body.String())
 	}
-	rt := admin.manager.Get("retry")
-	waitForHLSDiscovery(t, rt)
+	f.waitStatus("retry", "HLS discovery", func(s ch.ChannelStatus) bool {
+		return s.Source != nil && s.Source.PollTargets > 0
+	})
+	started := startedAt(f, "retry")
 	transition := func() {
 		t.Helper()
-		w := adminCall(admin.handleTransitionToVOD, http.MethodPost,
-			"/admin/api/channels/retry/transition-to-vod", map[string]string{"channelID": "retry"})
+		w := f.admin(http.MethodPost, "/admin/api/channels/retry/transition-to-vod", nil)
 		if w.Code != http.StatusAccepted {
 			t.Fatalf("transition: %d %s", w.Code, w.Body.String())
 		}
 	}
-	waitMode := func(want ch.ChannelMode) {
-		t.Helper()
-		deadline := time.Now().Add(5 * time.Second)
-		for rt.Serving().Mode != want {
-			if time.Now().After(deadline) {
-				t.Fatalf("mode = %v, want %v", rt.Serving().Mode, want)
-			}
-			time.Sleep(time.Millisecond)
-		}
-	}
 	transition()
-	waitMode(ch.ModeVODFailed)
+	f.waitMode("retry", ch.ModeVODFailed.String())
 	if err := os.Remove(blocker); err != nil {
 		t.Fatal(err)
 	}
 	transition() // Previously returned HTTP 400 for the stuck transitioning mode.
-	waitMode(ch.ModeVOD)
-	if *admin.manager.Get("retry") != *rt {
+	f.waitMode("retry", ch.ModeVOD.String())
+	if got := startedAt(f, "retry"); !got.Equal(started) {
 		t.Fatal("retry replaced the runtime instead of rebuilding the stopped ingest")
 	}
 }
