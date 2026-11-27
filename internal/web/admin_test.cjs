@@ -1,9 +1,19 @@
 // Run with: node --test internal/web/admin_test.cjs
-const { test } = require('node:test');
+const { before, test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const source = name => fs.readFileSync(`${__dirname}/static/admin/js/${name}.js`, 'utf8')
+// The modules tests import natively, loaded once before any test runs.
+let fmt, cardViewModule, cardView, channelForm;
+before(async () => {
+  fmt = await import('./static/admin/js/format.mjs');
+  cardViewModule = await import('./static/admin/js/card-view.mjs');
+  ({ cardView } = cardViewModule);
+  channelForm = await import('./static/admin/js/channel-form.mjs');
+});
+// What cardView writes to each ref of channel c, titled T.
+const view = status => cardView('c', { title: 'T' }, status).refs;
+const source = file => fs.readFileSync(`${__dirname}/static/admin/js/${file}`, 'utf8')
   .replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
 // Values built inside the vm context have another realm's prototypes.
 const plain = v => JSON.parse(JSON.stringify(v));
@@ -12,42 +22,109 @@ const deferred = () => {
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
 };
-function formsHarness({ FormData } = {}) {
-  const nodes = new Map(), calls = [], messages = [];
-  function node(id) {
-    if (!nodes.has(id)) {
-      const classes = new Set();
-      const fields = new Proxy({}, { get: (target, key) => target[key] ||= { value: '', checked: false } });
-      nodes.set(id, {
-        elements: fields, listeners: {}, button: { disabled: false }, resets: 0,
-        classList: { add: x => classes.add(x), remove: x => classes.delete(x), contains: x => classes.has(x) },
-        addEventListener(type, fn) { this.listeners[type] = fn; },
-        querySelector(selector) { return selector.includes('submit') ? this.button : null; },
-        querySelectorAll() { return []; }, replaceChildren() {},
-        reset() { this.resets++; }, setAttribute() {}, removeAttribute() {},
-      });
+// Runs a page script that touches the DOM in vm, on the given document and
+// globals. Each of its imports is bound, under the name its import line
+// declares, from imports[path]: a namespace imported natively or a fake. An
+// import the test gives no module or name for is an error.
+const IMPORT = /^import ([^;]+?) from '([^']+)';\n/gm;
+function domHarness(file, { document, imports = {}, ...globals } = {}) {
+  const text = fs.readFileSync(`${__dirname}/static/admin/js/${file}`, 'utf8');
+  const ctx = vm.createContext({ document, ...globals });
+  for (const [, what, from] of text.matchAll(IMPORT)) {
+    const ns = imports[from];
+    if (!ns) throw new Error(`${file} imports ${from}, which the test does not give`);
+    if (what.startsWith('* as ')) { ctx[what.slice(5)] = ns; continue; }
+    for (const name of what.replace(/[{}]/g, '').split(',').map(n => n.trim()).filter(Boolean)) {
+      if (!(name in ns)) throw new Error(`${file} imports ${name} from ${from}, which the test does not give`);
+      ctx[name] = ns[name];
     }
-    return nodes.get(id);
   }
-  function request(...args) { const d = deferred(); calls.push({ ...d, args }); return d.promise; }
-  const ctx = vm.createContext({
-    document: { getElementById: node, createElement: tag => fakeEl(tag) },
-    FormData: FormData || class { entries() { return [['title', 'draft']]; } },
-    api: { createChannel: request, updateChannel: request, addKeys: request }, configFor: () => ({}), restartFieldsFor: () => [],
-    confirmAction: async () => true,
-  });
-  vm.runInContext('var fmt = globalThis;', ctx);
-  vm.runInContext(source('format'), ctx);
-  vm.runInContext(source('forms'), ctx);
-  // Template mounting is unrelated to request ownership; keep real form handlers.
-  vm.runInContext('mountFields = () => {}; bindVisibility = () => {};', ctx);
-  ctx.configure({ message: (...args) => messages.push(args), changed() {} });
-  ctx.initAddForm(); ctx.initEditModal();
-  return { ctx, node, nodes, calls, messages, submit: id => node(id).listeners.submit({ preventDefault() {} }) };
+  vm.runInContext(text.replace(IMPORT, '').replace(/^export /gm, ''), ctx);
+  return ctx;
 }
 
+// forms.js, initialised, on a fake document that holds just the elements it
+// looks up by id; channel-form.mjs and format.mjs are the real modules.
+function formsDom({ FormData } = {}) {
+  const nodes = new Map(), calls = [], messages = [];
+  const add = (id, props = {}) => {
+    const el = Object.assign(fakeEl(), { id, querySelector: () => null }, props);
+    nodes.set(id, el);
+    return el;
+  };
+  const fields = ['title', 'source_type', 'key_mode', 'source_url', 'enable_playready', 'playready_license_url',
+    'enable_widevine', 'widevine_license_url', 'forward_client_ip', 'keep_all_segments'];
+  const form = (id, extra = []) => {
+    const f = add(id, { button: { disabled: false }, resets: 0, querySelectorAll: () => [], removeAttribute() {} });
+    f.elements = Object.fromEntries([...fields, ...extra].map(name => [name, { value: '', checked: false, disabled: false }]));
+    f.querySelector = sel => (sel.includes('submit') ? f.button : sel === '[data-fields]' ? { prepend() {} } : null);
+    f.reset = () => { f.resets++; };
+    return f;
+  };
+  form('addForm', ['content_keys']);
+  form('editForm'); // an edit has no key input
+  form('deleteForm');
+  ['openAdd', 'addOverlay', 'editOverlay', 'editTitle', 'editRestartNote', 'deleteOverlay', 'deleteTitle',
+    'deletePurge', 'deletePurgeWarning', 'deleteSubmit', 'addKeysField'].forEach(id => add(id));
+  for (const prefix of ['add', 'edit']) {
+    ['SourceType', 'KeyMode', 'SourceURL', 'DrmSection', 'KeyModeDesc', 'FetchHeaders', 'LicenseHeaders']
+      .forEach(name => add(`${prefix}${name}`));
+  }
+  const fragment = { querySelectorAll: () => [], querySelector: () => ({ hidden: true, remove() {} }) };
+  add('channelFieldsTpl', { content: { cloneNode: () => fragment } });
+  const document = { getElementById: id => nodes.get(id) || null, createElement: fakeEl, addEventListener() {}, activeElement: null };
+  const cards = domHarness('cards.js', { document, imports: { './card-view.mjs': cardViewModule, './format.mjs': fmt } });
+  const request = (...args) => { const d = deferred(); calls.push({ ...d, args }); return d.promise; };
+  const ctx = domHarness('forms.js', {
+    document,
+    FormData: FormData || class { entries() { return [['title', 'draft']]; } },
+    imports: {
+      './api.js': { createChannel: request, updateChannel: request, addKeys: request },
+      './cards.js': { configFor: () => ({}), restartFieldsFor: () => [], fillError: cards.fillError },
+      './channel-form.mjs': channelForm,
+      './dialog.js': { confirmAction: async () => true },
+      './format.mjs': fmt,
+    },
+  });
+  ctx.configure({ message: (...args) => messages.push(args), changed() {} });
+  ctx.initForms();
+  return { ctx, node: id => nodes.get(id), calls, messages, submit: id => nodes.get(id).listeners.submit({ preventDefault() {} }) };
+}
+
+test('busy while in flight', async () => {
+  const session = new channelForm.FormSession();
+  session.open();
+  const d = deferred();
+  const first = session.submit(() => d.promise);
+  assert.equal(session.busy, true);
+  let ran = false;
+  assert.deepEqual(await session.submit(() => { ran = true; }), { status: 'busy' });
+  assert.equal(ran, false, 'a submit while one is in flight runs nothing');
+  d.resolve('saved');
+  assert.deepEqual(await first, { status: 'ok', value: 'saved', current: true });
+  assert.equal(session.busy, false);
+  const failure = new Error('offline');
+  assert.deepEqual(await session.submit(() => Promise.reject(failure)), { status: 'error', error: failure, current: true });
+  assert.equal(session.busy, false, 'a failure frees the session too');
+});
+
+test('current is false after close/open', async () => {
+  const reopenings = { close: s => s.close(), 'close, open': s => { s.close(); s.open(); }, open: s => s.open() };
+  for (const [name, reopen] of Object.entries(reopenings)) {
+    for (const settle of ['resolve', 'reject']) {
+      const session = new channelForm.FormSession();
+      session.open();
+      const d = deferred();
+      const pending = session.submit(() => d.promise);
+      reopen(session);
+      d[settle](new Error('late'));
+      assert.equal((await pending).current, false, `${name}, then ${settle}`);
+    }
+  }
+});
+
 test('add submission is single-flight and can retry after failure', async () => {
-  const h = formsHarness(); h.ctx.openAdd();
+  const h = formsDom(); h.ctx.openAdd();
   const pending = h.submit('addForm');
   h.submit('addForm');
   assert.equal(h.calls.length, 1);
@@ -61,7 +138,7 @@ test('add submission is single-flight and can retry after failure', async () => 
 });
 
 for (const nextID of ['b', 'a']) test(`saving A cannot close a new edit session for ${nextID}`, async () => {
-  const h = formsHarness(); h.ctx.openEdit('a');
+  const h = formsDom(); h.ctx.openEdit('a');
   const pending = h.submit('editForm');
   h.ctx.closeEdit(); h.ctx.openEdit(nextID);
   h.calls[0].resolve({ restarted: false }); await pending;
@@ -72,7 +149,7 @@ for (const nextID of ['b', 'a']) test(`saving A cannot close a new edit session 
 });
 
 test('old create response does not reset or close a reopened add drawer', async () => {
-  const h = formsHarness(); h.ctx.openAdd();
+  const h = formsDom(); h.ctx.openAdd();
   const pending = h.submit('addForm');
   h.ctx.closeAdd(); h.ctx.openAdd();
   h.calls[0].resolve({ id: 'created' }); await pending;
@@ -93,7 +170,7 @@ function pollHarness() {
     setTimeout(fn, delay) { timers.set(++next, { fn, delay }); return next; },
     clearTimeout(id) { timers.delete(id); }, renderCards() {}, summarize: () => ({}),
   });
-  vm.runInContext(source('main').split('// ── boot')[0], ctx);
+  vm.runInContext(source('main.js').split('// ── boot')[0], ctx);
   ctx.setGateway = ok => gateway.push(ok);
   ctx.showMsg = text => messages.push(text);
   ctx.clearMsg = () => {};
@@ -133,7 +210,7 @@ test('superseding a poll is silent and clears its deadline', async () => {
 });
 
 test('the delete dialog starts on its safe choice and hands focus back on close', () => {
-  const h = formsHarness();
+  const h = formsDom();
   const focused = [];
   const cancel = { focus: () => focused.push('cancel') };
   const trigger = { isConnected: true, focus: () => focused.push('trigger') };
@@ -157,7 +234,7 @@ test('the 需要處理 tile toggles the 異常 filter and stays in step with the
   const tile = fakeEl('button'), search = fakeEl('input');
   const nodes = { filters: chips, degradedTile: tile, search };
   const ctx = vm.createContext({ document: { hidden: false, getElementById: id => nodes[id] }, forms: {}, exportsUI: {} });
-  vm.runInContext(source('main').split('// ── boot')[0], ctx);
+  vm.runInContext(source('main.js').split('// ── boot')[0], ctx);
   let applied = 0;
   ctx.applyFilter = () => { applied++; };
   ctx.initFilters();
@@ -180,17 +257,11 @@ test('the 需要處理 tile toggles the 異常 filter and stays in step with the
 });
 
 test('field visibility follows source type and key mode', () => {
-  const h = formsHarness();
   const show = (type, mode) => {
-    // Radio groups, read through the form as RadioNodeList values.
-    h.node('addForm').elements.source_type.value = type; h.node('addForm').elements.key_mode.value = mode;
-    h.ctx.applyVisibility('add');
-    return {
-      keys: !h.node('addKeysField').hidden, drm: !h.node('addDrmSection').hidden,
-      placeholder: h.node('addSourceURL').placeholder,
-    };
+    const v = channelForm.fieldVisibility({ source_type: type, key_mode: mode });
+    return { keys: v['keys-field'], drm: v['drm-section'], placeholder: channelForm.sourceURLPlaceholder(type) };
   };
-  assert.deepEqual(plain(show('dash', 'decrypt')), { keys: true, drm: true, placeholder: 'https://cdn.example.com/stream.mpd' });
+  assert.deepEqual(show('dash', 'decrypt'), { keys: true, drm: true, placeholder: 'https://cdn.example.com/stream.mpd' });
   assert.equal(show('dash', 'passthrough').keys, false);
   const hls = show('hls', 'decrypt');
   assert.equal(hls.keys, false); assert.equal(hls.drm, false);
@@ -198,61 +269,31 @@ test('field visibility follows source type and key mode', () => {
   assert.equal(show('dash', 'passthrough').drm, true);
 });
 
-// licenceHarness submits the add or edit form with every DRM field filled
-// in and one licence header row, and returns the request body.
-function licenceHarness() {
-  const drm = ['enable_playready', 'playready_license_url', 'enable_widevine', 'widevine_license_url', 'forward_client_ip'];
-  const h = formsHarness({
-    // As a browser's: every enabled field, a checkbox only when checked.
-    FormData: class {
-      constructor(form) { this.form = form; }
-      entries() {
-        return Object.entries(this.form.elements)
-          .filter(([, el]) => !el.disabled && (el.type !== 'checkbox' || el.checked))
-          .map(([name, el]) => [name, el.type === 'checkbox' ? 'on' : el.value]);
-      }
-    },
-  });
-  const licenceRow = { querySelector: sel => ({ value: sel === '.hdr-name' ? 'X-Licence' : 'secret' }) };
-  const send = async (prefix, type) => {
-    const f = h.node(`${prefix}Form`).elements;
-    // The source select the visibility rules read is the form's own field.
-    h.nodes.set(`${prefix}SourceType`, f.source_type);
-    h.node(`${prefix}DrmSection`).querySelectorAll = () => drm.map(name => f[name]);
-    h.node(`${prefix}LicenseHeaders`).querySelectorAll = () => [licenceRow];
-    f.source_url.value = 'https://origin.example/x';
-    f.playready_license_url.value = 'https://pr.example'; f.widevine_license_url.value = 'https://wv.example';
-    ['enable_playready', 'enable_widevine', 'forward_client_ip'].forEach(name => { f[name].type = 'checkbox'; f[name].checked = true; });
-    if (prefix === 'add') {
-      f.source_type.value = type; h.ctx.applyVisibility('add'); h.ctx.openAdd();
-    } else {
-      // As the server reports it: with its defaults filled in.
-      h.ctx.configFor = () => ({ source_type: type, forward_client_ip: true, enable_playready: true, enable_widevine: true,
-        playready_license_url: 'https://pr.example', widevine_license_url: 'https://wv.example' });
-      h.ctx.openEdit('c');
-    }
-    const pending = h.submit(`${prefix}Form`);
-    const call = h.calls[h.calls.length - 1];
-    call.resolve({ id: 'c' }); await pending;
-    return plain(prefix === 'add' ? call.args[0] : call.args[1]);
-  };
-  return { drm, send };
+// What the add or edit form submits with every DRM field filled in and one
+// licence header row, as the request body.
+const licenceFields = ['enable_playready', 'playready_license_url', 'enable_widevine', 'widevine_license_url', 'forward_client_ip'];
+function licenceBody(prefix, type) {
+  return channelForm.channelBody({
+    source_type: type, source_url: 'https://origin.example/x',
+    playready_license_url: 'https://pr.example', widevine_license_url: 'https://wv.example',
+    enable_playready: true, enable_widevine: true, forward_client_ip: true, keep_all_segments: true,
+    fetch_headers: [], license_headers: [{ name: 'X-Licence', value: 'secret' }],
+  }, { keepEmptyHeaders: prefix === 'edit' });
 }
 
-test('an HLS source submits no licence fields or headers', async () => {
-  const { drm, send } = licenceHarness();
+test('an HLS source submits no licence fields or headers', () => {
   for (const prefix of ['add', 'edit']) {
-    const hls = await send(prefix, 'hls');
-    for (const name of [...drm, 'license_headers']) assert.equal(name in hls, false, `${prefix}: HLS sent ${name}`);
-    const dash = await send(prefix, 'dash');
+    const hls = licenceBody(prefix, 'hls');
+    for (const name of [...licenceFields, 'license_headers']) assert.equal(name in hls, false, `${prefix}: HLS sent ${name}`);
+    const dash = licenceBody(prefix, 'dash');
     assert.equal(dash.playready_license_url, 'https://pr.example', `${prefix}: DASH after HLS lost its licence URL`);
     assert.deepEqual(dash.license_headers, [{ name: 'X-Licence', value: 'secret' }], `${prefix}: DASH after HLS lost its licence headers`);
   }
 });
 
-test('a DASH source submits every licence field and header', async () => {
+test('a DASH source submits every licence field and header', () => {
   for (const prefix of ['add', 'edit']) {
-    const dash = await licenceHarness().send(prefix, 'dash');
+    const dash = licenceBody(prefix, 'dash');
     assert.deepEqual({
       enable_playready: dash.enable_playready, enable_widevine: dash.enable_widevine,
       playready_license_url: dash.playready_license_url, widevine_license_url: dash.widevine_license_url,
@@ -265,25 +306,18 @@ test('a DASH source submits every licence field and header', async () => {
   }
 });
 
-test('create form sends content keys as a list, only for dash decrypt', async () => {
-  const h = formsHarness();
-  const f = h.node('addForm').elements;
-  const submit = async (type, mode, text) => {
-    f.source_type.value = type; f.key_mode.value = mode; f.content_keys.value = text;
-    h.ctx.openAdd();
-    const pending = h.submit('addForm');
-    const body = h.calls[h.calls.length - 1].args[0];
-    h.calls[h.calls.length - 1].resolve({ id: 'x' }); await pending;
-    return body;
-  };
-  assert.deepEqual(plain((await submit('dash', 'decrypt', ' k1:v1 \n\n k2:v2\n')).content_keys), ['k1:v1', 'k2:v2']);
-  assert.equal('content_keys' in await submit('dash', 'decrypt', ''), false);
-  assert.equal('content_keys' in await submit('dash', 'passthrough', 'k1:v1'), false);
-  assert.equal('content_keys' in await submit('hls', 'decrypt', 'k1:v1'), false);
+test('create form sends content keys as a list, only for dash decrypt', () => {
+  const submit = (type, mode, text) => channelForm.channelBody(
+    { source_type: type, key_mode: mode, content_keys: text, fetch_headers: [], license_headers: [] },
+    { keepEmptyHeaders: false });
+  assert.deepEqual(submit('dash', 'decrypt', ' k1:v1 \n\n k2:v2\n').content_keys, ['k1:v1', 'k2:v2']);
+  assert.equal('content_keys' in submit('dash', 'decrypt', ''), false);
+  assert.equal('content_keys' in submit('dash', 'passthrough', 'k1:v1'), false);
+  assert.equal('content_keys' in submit('hls', 'decrypt', 'k1:v1'), false);
 });
 
 test('add-keys form posts the lines and shows the server error on the card', async () => {
-  const h = formsHarness();
+  const h = formsDom();
   const box = { textContent: '', hidden: true };
   const area = { value: 'k1:v1\nk2:v2' };
   const form = {
@@ -312,35 +346,26 @@ test('add-keys form posts the lines and shows the server error on the card', asy
   assert.equal(box.hidden, false);
 });
 
-function progressHarness() {
-  const ctx = vm.createContext({ fmt: {}, playerURL: () => '' });
-  vm.runInContext(source('cards'), ctx);
-  const refs = new Proxy({}, {
-    get: (target, key) => target[key] ||= { textContent: '', hidden: false, className: '', classList: { toggle() {} } },
-  });
-  return { ctx, refs };
-}
-
 test('decrypt warnings show on the card in every mode, and only while running', () => {
-  const h = progressHarness();
+  let refs;
   const warnings = [
     { period: '', adaptation_set: '1', kind: 'missing_key', kids: ['2020'], message: 'no content key held for these KIDs' },
     { period: '', kind: 'key_unmatched', kids: ['3030'], message: 'no init segment of this channel uses these keys' },
   ];
-  h.ctx.renderProgress(h.refs, { running: true, mode: 'live', decrypt_warnings: warnings });
-  assert.equal(h.refs.decryptWarning.hidden, false);
-  assert.match(h.refs.decryptWarning.textContent, /missing_key \(Period —, AdaptationSet 1\): no content key held for these KIDs \[2020\]/);
-  assert.match(h.refs.decryptWarning.textContent, /key_unmatched: .*\[3030\]/);
-  assert.equal(h.refs.vodWarning.hidden, true, 'decrypt warnings are not VOD warnings');
+  refs = view({ running: true, mode: 'live', decrypt_warnings: warnings });
+  assert.equal(refs.decryptWarning.hidden, false);
+  assert.match(refs.decryptWarning.text, /missing_key \(Period —, AdaptationSet 1\): no content key held for these KIDs \[2020\]/);
+  assert.match(refs.decryptWarning.text, /key_unmatched: .*\[3030\]/);
+  assert.equal(refs.vodWarning.hidden, true, 'decrypt warnings are not VOD warnings');
 
-  h.ctx.renderProgress(h.refs, { running: true, mode: 'vod', decrypt_warnings: [warnings[0]] });
-  assert.equal(h.refs.decryptWarning.hidden, false);
-  assert.doesNotMatch(h.refs.decryptWarning.textContent, /key_unmatched/);
+  refs = view({ running: true, mode: 'vod', decrypt_warnings: [warnings[0]] });
+  assert.equal(refs.decryptWarning.hidden, false);
+  assert.doesNotMatch(refs.decryptWarning.text, /key_unmatched/);
 
-  h.ctx.renderProgress(h.refs, { running: true, mode: 'live' });
-  assert.equal(h.refs.decryptWarning.hidden, true);
-  h.ctx.renderProgress(h.refs, { running: false, decrypt_warnings: warnings });
-  assert.equal(h.refs.decryptWarning.hidden, true);
+  refs = view({ running: true, mode: 'live' });
+  assert.equal(refs.decryptWarning.hidden, true);
+  refs = view({ running: false, decrypt_warnings: warnings });
+  assert.equal(refs.decryptWarning.hidden, true);
 });
 
 // ── Export ──────────────────────────────────────────────────────────────────
@@ -405,14 +430,12 @@ function exportsHarness() {
       cancelExport: request('cancel'), deleteExport: request('delete'),
       exportFileURL: id => `/admin/api/exports/${id}/file`,
     },
-    configFor: id => ({ title: `<b>${id}</b>` }), confirmAction: async () => true,
+    configFor: id => ({ title: `<b>${id}</b>` }), confirmAction: async () => true, fmt,
   });
-  vm.runInContext('var fmt = globalThis;', ctx);
-  vm.runInContext(source('format'), ctx);
   const stubConfigFor = ctx.configFor;
-  vm.runInContext(source('cards'), ctx); // the patch helpers exports.js shares
+  vm.runInContext(source('cards.js'), ctx); // the patch helpers exports.js shares
   ctx.configFor = stubConfigFor;
-  vm.runInContext(source('exports'), ctx);
+  vm.runInContext(source('exports.js'), ctx);
   ctx.configure({ message: (...a) => messages.push(a), changed() {} });
   ctx.initExports();
   const change = () => node('exportForm').listeners.change();
@@ -625,55 +648,26 @@ test('deleting an Export asks first and cancel/delete report the server message'
 });
 
 test('the card shows Export only for a running VOD channel, and its progress as text', () => {
-  const ctx = vm.createContext({ playerURL: () => '' });
-  vm.runInContext('var fmt = globalThis;', ctx);
-  vm.runInContext(source('format'), ctx);
-  vm.runInContext(source('cards'), ctx);
-  const mk = () => new Proxy({}, { get: (t, k) => t[k] ||= Object.assign(fakeEl(), { dataset: {} }) });
-  const render = status => {
-    const refs = mk();
-    ctx.renderCard({ root: fakeEl(), refs, trackRows: new Map() }, 'c', { title: 'T' }, status);
-    return refs;
-  };
   const exports = refs => !refs.primaryBtn.hidden && refs.primaryBtn.attrs['data-action'] === 'export';
-  assert.equal(exports(render({ running: true, mode: 'vod', actions: ['export'] })), true);
-  assert.equal(exports(render({ running: true, mode: 'live', actions: ['restart'] })), false);
-  assert.equal(exports(render({ running: false, mode: 'vod', actions: ['restart'] })), false);
-  assert.equal(render({ running: true, mode: 'vod', actions: ['export'] }).exportBox.hidden, true);
+  assert.equal(exports(view({ running: true, mode: 'vod', actions: ['export'] })), true);
+  assert.equal(exports(view({ running: true, mode: 'live', actions: ['restart'] })), false);
+  assert.equal(exports(view({ running: false, mode: 'vod', actions: ['restart'] })), false);
+  assert.equal(view({ running: true, mode: 'vod', actions: ['export'] }).exportBox.hidden, true);
 
-  const running = render({ running: true, mode: 'vod', export: { state: 'running', progress: { done_bytes: 25, total_bytes: 100 } } });
+  const running = view({ running: true, mode: 'vod', export: { state: 'running', progress: { done_bytes: 25, total_bytes: 100 } } });
   assert.equal(running.exportBox.hidden, false);
-  assert.equal(running.exportLine.textContent, '匯出中 25% · 25 B / 100 B');
+  assert.equal(running.exportLine.text, '匯出中 25% · 25 B / 100 B');
   assert.equal(running.exportBar.hidden, false);
   assert.equal(running.exportBar.attrs.value, '25');
-  const queued = render({ running: true, mode: 'vod', export: { state: 'queued' } });
-  assert.equal(queued.exportLine.textContent, '匯出排隊中');
+  const queued = view({ running: true, mode: 'vod', export: { state: 'queued' } });
+  assert.equal(queued.exportLine.text, '匯出排隊中');
   assert.equal(queued.exportBar.hidden, true);
-  const failed = render({ running: true, mode: 'vod', export: { state: 'failed', error: { code: 'x', detail: '<img src=x>' } } });
-  assert.equal(failed.exportLine.textContent, '匯出失敗：未知錯誤（x）：<img src=x>');
-  assert.equal(render({ running: true, mode: 'vod', export: { state: 'completed', size_bytes: 2048 } }).exportLine.textContent, '匯出完成 · 2.0 KiB');
+  const failed = view({ running: true, mode: 'vod', export: { state: 'failed', error: { code: 'x', detail: '<img src=x>' } } });
+  assert.equal(failed.exportLine.text, '匯出失敗：未知錯誤（x）：<img src=x>');
+  assert.equal(view({ running: true, mode: 'vod', export: { state: 'completed', size_bytes: 2048 } }).exportLine.text, '匯出完成 · 2.0 KiB');
 });
 
-function cardHarness() {
-  const ctx = vm.createContext({ playerURL: () => '' });
-  vm.runInContext('var fmt = globalThis;', ctx);
-  vm.runInContext(source('format'), ctx);
-  vm.runInContext(source('cards'), ctx);
-  const el = () => {
-    const e = Object.assign(fakeEl(), { dataset: {} });
-    e.removeAttribute = k => { delete e.attrs[k]; };
-    return e;
-  };
-  const mk = () => new Proxy({}, { get: (t, k) => t[k] ||= el() });
-  return status => {
-    const refs = mk();
-    ctx.renderCard({ root: fakeEl(), refs, trackRows: new Map() }, 'c', { title: 'T' }, status);
-    return refs;
-  };
-}
-
 test('each state shows at most one headline action and keeps every other action in the menu', () => {
-  const render = cardHarness();
   const progress = { segments_stored: 1 };
   const err = { stage: 's', message: 'm' };
   // What the server offers in each state (channel/actions.go), written out.
@@ -698,8 +692,8 @@ test('each state shows at most one headline action and keeps every other action 
     [{ running: true, mode: 'live', progress: { ...progress, source_error: err }, actions: A() }, null, []],
   ];
   for (const [status, headline, menu] of cases) {
-    const refs = render(status);
-    const got = refs.primaryBtn.hidden ? null : `${refs.primaryBtn.attrs['data-action']} ${refs.primaryBtn.textContent}`;
+    const refs = view(status);
+    const got = refs.primaryBtn.hidden ? null : `${refs.primaryBtn.attrs['data-action']} ${refs.primaryBtn.text}`;
     const name = `${status.running ? status.mode : 'stopped'}${status.progress?.source_error ? ' degraded' : ''} [${status.actions}]`;
     assert.equal(got, headline, name);
     const shown = [['restart', refs.menuRestart], ['vod', refs.menuVod], ['restore', refs.menuRestore], ['export', refs.menuExport]]
@@ -709,55 +703,81 @@ test('each state shows at most one headline action and keeps every other action 
   }
 });
 
+test('every ref cardView writes exists in the card template', () => {
+  const html = fs.readFileSync(`${__dirname}/static/admin/index.html`, 'utf8');
+  const tpl = html.match(/<template id="channelCardTpl">([\s\S]*?)<\/template>/);
+  assert.ok(tpl, 'index.html has no channelCardTpl');
+  const inTemplate = new Set([...tpl[1].matchAll(/data-f="([^"]+)"/g)].map(m => m[1]));
+  const all = ['restart', 'transition_to_vod', 'restore_to_live', 'export', 'add_keys'];
+  const progress = {
+    segments_stored: 5, total_segments: 10, total_known: true, bytes_stored: 2048, segments_per_sec: 2,
+    bytes_per_sec: 100, eta_seconds: 60, queue_depth: 3, started_at: '2026-11-01T10:00:00Z',
+    segments_dropped: 1, segments_failed: 2, last_segment_error: { stage: 's', rep_id: 'v', seg_no: 4, message: 'm' },
+  };
+  const statuses = [
+    { running: false, mode: 'live', actions: ['restart'] },
+    { running: true, mode: 'live', actions: all },
+    { running: true, mode: 'live', progress, actions: all, source_status: { upstream_type: 'dynamic' } },
+    { running: true, mode: 'live', progress: { ...progress, source_error: { stage: 's', message: 'm' } }, actions: all },
+    { running: true, mode: 'static_ingesting', progress, actions: all, source_status: { poll_targets: 2, ended_targets: 1 } },
+    { running: true, mode: 'static_ingesting', progress: { ...progress, total_capped: true }, actions: all },
+    { running: true, mode: 'static_ingesting', progress: { ...progress, total_known: false }, actions: all },
+    { running: true, mode: 'transitioning', progress, actions: all },
+    { running: true, mode: 'vod', progress, actions: all, vod_warnings: ['w'], decrypt_warnings: [{ kind: 'k', message: 'm' }],
+      export: { state: 'running', progress: { done_bytes: 1, total_bytes: 4 } } },
+    { running: true, mode: 'vod', progress, actions: all, export: { state: 'running' } },
+    { running: true, mode: 'vod', progress, actions: all, export: { state: 'queued' } },
+    { running: true, mode: 'vod_failed', progress, actions: all, vod_warnings: ['w'] },
+  ];
+  const written = new Set(statuses.flatMap(status =>
+    Object.keys(cardView('c', { title: 'T', source_url: 'u', content_key_ids: ['k'] }, status).refs)));
+  assert.ok(written.size >= 40, `cardView wrote only ${written.size} refs`);
+  for (const name of written) assert.ok(inTemplate.has(name), `cardView writes ${name}, which the card template lacks`);
+});
+
 test('the content keys box follows the add_keys action', () => {
-  const render = cardHarness();
-  assert.equal(render({ running: true, mode: 'live', actions: ['restart', 'add_keys'] }).keysBox.hidden, false);
-  assert.equal(render({ running: true, mode: 'live', actions: ['restart'] }).keysBox.hidden, true);
+  assert.equal(view({ running: true, mode: 'live', actions: ['restart', 'add_keys'] }).keysBox.hidden, false);
+  assert.equal(view({ running: true, mode: 'live', actions: ['restart'] }).keysBox.hidden, true);
 });
 
 test('a live card leads with its rate; an ingest without a total keeps the cumulative count', () => {
-  const render = cardHarness();
   const p = { segments_stored: 48213, bytes_stored: 2048, segments_per_sec: 2, bytes_per_sec: 0 };
 
-  const live = render({ running: true, mode: 'live', progress: p });
+  const live = view({ running: true, mode: 'live', progress: p });
   assert.equal(live.liveStats.hidden, false);
   assert.equal(live.progPrimary.hidden, true);
-  assert.equal(`${live.statRate.textContent} ${live.statRateU.textContent}`, '2.0 段/秒');
-  assert.equal(live.statBw.textContent, '—', 'an idle rate is a dash');
-  assert.equal(live.statSegs.textContent, '48,213');
-  assert.equal(`${live.statBytes.textContent} ${live.statBytesU.textContent}`, '2.0 KiB');
-  assert.equal(live.metaRate.textContent, '', 'the rate is not repeated below');
+  assert.equal(`${live.statRate.text} ${live.statRateU.text}`, '2.0 段/秒');
+  assert.equal(live.statBw.text, '—', 'an idle rate is a dash');
+  assert.equal(live.statSegs.text, '48,213');
+  assert.equal(`${live.statBytes.text} ${live.statBytesU.text}`, '2.0 KiB');
+  assert.equal(live.metaRate.text, '', 'the rate is not repeated below');
 
-  const ingest = render({ running: true, mode: 'static_ingesting', progress: p });
+  const ingest = view({ running: true, mode: 'static_ingesting', progress: p });
   assert.equal(ingest.liveStats.hidden, true);
   assert.equal(ingest.progPrimary.hidden, false);
-  assert.equal(ingest.progMain.textContent, '已處理 48,213');
+  assert.equal(ingest.progMain.text, '已處理 48,213');
 
-  const stopped = render({ running: false, mode: 'live' });
+  const stopped = view({ running: false, mode: 'live' });
   assert.equal(stopped.liveStats.hidden, true);
   assert.equal(stopped.progPrimary.hidden, false);
 });
 
 test('every failure code the Go side defines reads as text, not as the raw code', () => {
-  const ctx = vm.createContext({});
-  vm.runInContext(source('format'), ctx);
   const codes = [...fs.readFileSync(`${__dirname}/../export/types.go`, 'utf8').matchAll(/^\tCode\w+\s*=\s*"([a-z_]+)"$/gm)].map(m => m[1]);
   assert.ok(codes.length >= 20, `found only ${codes.length} codes in types.go`);
   for (const code of codes) {
     // With no reasons, as a job fails before it has any (disk_full) or after
     // its first Reason (the other codes), and with a detail.
     for (const err of [{ code }, { code, detail: 'd' }]) {
-      const text = ctx.exportErrorText(err);
+      const text = fmt.exportErrorText(err);
       assert.ok(text && !text.includes(code), `${code} renders as ${JSON.stringify(text)}`);
     }
   }
-  assert.equal(ctx.exportErrorText({ code: 'unsupported_codec', detail: 'hev1' }), '不支援的編碼：hev1');
-  assert.equal(ctx.exportErrorText({ code: 'brand_new' }), '未知錯誤（brand_new）');
+  assert.equal(fmt.exportErrorText({ code: 'unsupported_codec', detail: 'hev1' }), '不支援的編碼：hev1');
+  assert.equal(fmt.exportErrorText({ code: 'brand_new' }), '未知錯誤（brand_new）');
 });
 
 test('API errors read as Chinese by field and code, and name their form field', () => {
-  const ctx = vm.createContext({});
-  vm.runInContext(source('format'), ctx);
   const rows = [
     [{ code: 'unsupported_scheme', field: 'source_url' }, 'source_url', '來源 URL 必須以 http:// 或 https:// 開頭。'],
     [{ code: 'invalid_value', field: 'source_type' }, 'source_type', '來源類型只能是 DASH 或 HLS。'],
@@ -768,20 +788,18 @@ test('API errors read as Chinese by field and code, and name their form field', 
     [{ code: 'channel_exists' }, null, '已經有相同 ID 的頻道。'],
   ];
   for (const [err, field, text] of rows) {
-    assert.deepEqual(plain(ctx.failureText('', { message: 'server words', ...err })), { text, field, detail: '' }, JSON.stringify(err));
+    assert.deepEqual(plain(fmt.failureText('', { message: 'server words', ...err })), { text, field, detail: '' }, JSON.stringify(err));
   }
-  assert.deepEqual(plain(ctx.failureText('重啟失敗', { message: 'disk on fire', code: 'internal_error' })),
+  assert.deepEqual(plain(fmt.failureText('重啟失敗', { message: 'disk on fire', code: 'internal_error' })),
     { text: '重啟失敗。', field: null, detail: 'disk on fire' },
     'an unknown error: what failed in Chinese, and the server words kept as detail');
-  assert.equal(ctx.failureText('', { message: 'm', code: 'invalid_value', field: 'title' }).detail, 'm',
+  assert.equal(fmt.failureText('', { message: 'm', code: 'invalid_value', field: 'title' }).detail, 'm',
     'a code is translated only for the field it was written for');
-  assert.equal(ctx.failureText('重啟失敗', { message: 'channel not found', code: 'channel_not_found' }).text, '重啟失敗：找不到這個頻道，可能已經被刪除。');
-  assert.deepEqual(plain(ctx.failureText('', {})), { text: '操作失敗。', field: null, detail: '' });
+  assert.equal(fmt.failureText('重啟失敗', { message: 'channel not found', code: 'channel_not_found' }).text, '重啟失敗：找不到這個頻道，可能已經被刪除。');
+  assert.deepEqual(plain(fmt.failureText('', {})), { text: '操作失敗。', field: null, detail: '' });
 });
 
 test('every admin error code the Go side defines reads as text', () => {
-  const ctx = vm.createContext({});
-  vm.runInContext(source('format'), ctx);
   const dir = `${__dirname}/../channel`;
   const files = fs.readdirSync(dir).filter(f => f.endsWith('.go') && !f.endsWith('_test.go')).map(f => `${dir}/${f}`)
     .concat(`${__dirname}/../export/runner.go`);
@@ -790,14 +808,14 @@ test('every admin error code the Go side defines reads as text', () => {
     .map(m => ({ code: m[1] || m[2], field: m[3], item: 1 })));
   assert.ok(errs.length >= 20, `found only ${errs.length} errors`);
   for (const err of errs) {
-    const f = ctx.failureText('', { message: 'server words', ...err });
+    const f = fmt.failureText('', { message: 'server words', ...err });
     assert.equal(f.detail, '', `${err.field || ''}/${err.code} has no text`);
     assert.equal(f.field, err.field || null);
   }
 });
 
 test('a failed create shows its error under the field it names, and names the field by the buttons', async () => {
-  const h = formsHarness();
+  const h = formsDom();
   const form = h.node('addForm');
   form.id = 'addForm';
   const band = Object.assign(fakeEl('p'), { hidden: true });
@@ -840,7 +858,7 @@ test('a failed create shows its error under the field it names, and names the fi
 });
 
 test('confirmations name the channel by title and warn before a window-only restore', async () => {
-  const h = formsHarness();
+  const h = formsDom();
   const asked = [];
   h.ctx.confirmAction = async o => { asked.push(o); return false; };
   h.ctx.configFor = () => ({ title: '體育台', keep_all_segments: false });
@@ -880,10 +898,8 @@ test('the very first failed poll replaces the loading placeholder; later ones do
 test('summary colours appear only above zero', () => {
   const els = new Map();
   const el = sel => { if (!els.has(sel)) els.set(sel, Object.assign(fakeEl(), { dataset: {} })); return els.get(sel); };
-  const ctx = vm.createContext({ document: { querySelector: el, getElementById: () => ({}) }, forms: {}, exportsUI: {} });
-  vm.runInContext('var fmt = globalThis;', ctx);
-  vm.runInContext(source('format'), ctx);
-  vm.runInContext(source('main').split('// ── boot')[0], ctx);
+  const ctx = vm.createContext({ document: { querySelector: el, getElementById: () => ({}) }, forms: {}, exportsUI: {}, fmt });
+  vm.runInContext(source('main.js').split('// ── boot')[0], ctx);
   const sum = (running, degraded) => ctx.renderSummary({
     total: 2, running, degraded, degradedNames: [], bytesPerSec: 0, segments: 0, bytes: 0,
     live: 0, ingesting: 0, vod: 0, stopped: 0,
@@ -912,7 +928,7 @@ test('the confirm dialog resolves on its buttons, Escape and the overlay, and ha
       addEventListener(type, fn) { docListeners[type] = fn; },
     },
   });
-  vm.runInContext(source('dialog'), ctx);
+  vm.runInContext(source('dialog.js'), ctx);
   ctx.initDialog();
   const click = target => el('confirmOverlay').listeners.click({ target });
   const button = kind => ({ closest: sel => (sel === '[data-confirm]' ? { dataset: { confirm: kind } } : null) });
@@ -945,7 +961,7 @@ test('the confirm dialog resolves on its buttons, Escape and the overlay, and ha
 });
 
 test('a field error on a radio group marks its segmented box and focuses the checked option', () => {
-  const h = formsHarness();
+  const h = formsDom();
   const box = { setAttribute() {} };
   const radio = (checked, disabled = false) => ({ checked, disabled, closest: sel => (sel === '.segmented' ? box : null), focus() {} });
   const dash = radio(false), hls = radio(true);
@@ -977,11 +993,9 @@ function toastHarness() {
       return d.promise;
     } },
     setTimeout(fn, delay) { timers.set(++next, { fn, delay }); return next; },
-    clearTimeout(id) { timers.delete(id); }, renderCards() {}, summarize: () => ({}),
+    clearTimeout(id) { timers.delete(id); }, renderCards() {}, summarize: () => ({}), fmt,
   });
-  vm.runInContext('var fmt = globalThis;', ctx);
-  vm.runInContext(source('format'), ctx);
-  vm.runInContext(source('main').split('// ── boot')[0], ctx);
+  vm.runInContext(source('main.js').split('// ── boot')[0], ctx);
   ctx.renderSummary = () => {}; ctx.applyFilter = () => {}; ctx.setGateway = () => {};
   ctx.showLoadFailed = () => {};
   return { ctx, el, timers, requests };
@@ -1027,7 +1041,7 @@ test('poll failures read as causes, and recovery clears only the outage notice',
 });
 
 test('a field error on a radio group goes after its segmented box', async () => {
-  const h = formsHarness();
+  const h = formsDom();
   const form = h.node('editForm');
   form.id = 'editForm';
   const band = Object.assign(fakeEl('p'), { hidden: true });

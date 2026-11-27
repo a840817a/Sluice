@@ -58,6 +58,16 @@ document.dispatchEvent(new Event('visibilitychange'));
 and wait about three seconds for the next poll. Check states through the DOM
 rather than screenshots, and find forms by id (`addForm`, `editForm`).
 
+`admin_test.cjs` imports the DOM-free modules (`format.mjs`, `card-view.mjs`,
+`channel-form.mjs`) natively. Code that touches the DOM runs through
+`domHarness(file, {document, imports})`, which binds each import line to the
+namespace given for its path and throws when one is missing. Do not fake a
+module as `globalThis` or replace a function inside one; give a fake document
+or a fake import instead. `cardView` returns plain refs, so the test
+`'every ref cardView writes exists in the card template'` is what ties ref
+names to `index.html`: a card test that reads a ref the template lacks still
+passes.
+
 ## Looking at the player
 
 `make verify` runs the Node front-end tests as well as the Go checks. For a

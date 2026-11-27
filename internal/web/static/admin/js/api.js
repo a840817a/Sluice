@@ -87,11 +87,6 @@ export function addKeys(id, keys) {
   return request(`${BASE}/${encodeURIComponent(id)}/keys`, { method: 'POST', body: { content_keys: keys } });
 }
 
-/** Public player URL for a channel. */
-export function playerURL(id) {
-  return `/player/${encodeURIComponent(id)}`;
-}
-
 // ── Exports ─────────────────────────────────────────────────────────────────
 
 const EXPORTS = '/admin/api/exports';
