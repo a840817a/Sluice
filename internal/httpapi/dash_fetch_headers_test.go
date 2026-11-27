@@ -1,14 +1,12 @@
 package httpapi
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	ch "github.com/a840817a/sluice/internal/channel"
 	"github.com/a840817a/sluice/internal/config"
@@ -76,22 +74,14 @@ func startRecordingDASHOrigin(t *testing.T, rec *headerRecorder) *httptest.Serve
 // need before asserting on the recorded headers.
 func waitForOriginRequests(t *testing.T, rec *headerRecorder, kinds ...string) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		missing := ""
+	waitFor(t, fmt.Sprintf("the origin to receive every request kind %v", kinds), func() bool {
 		for _, k := range kinds {
 			if len(rec.get(k)) == 0 {
-				missing = k
-				break
+				return false
 			}
 		}
-		if missing == "" {
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	// Leave the assertion itself to the caller: it produces a better message.
-	t.Logf("origin did not receive every expected request kind %v within 10s", kinds)
+		return true
+	})
 }
 
 // channel.Config documents FetchHeaders as "injected into origin MPD/segment
@@ -103,24 +93,17 @@ func TestDASHFetchHeadersReachManifestAndSegments(t *testing.T) {
 	rec := newHeaderRecorder()
 	origin := startRecordingDASHOrigin(t, rec)
 
-	cfg := config.Config{
-		Server: config.ServerConfig{BaseURL: "http://gw.test"},
-		Store:  config.StoreConfig{DataDir: t.TempDir()},
-		Worker: config.WorkerConfig{FetchWorkers: 2, MaxRetriesStatic: 2},
-		Window: config.WindowConfig{Depth: time.Hour},
-	}
-	mgr := newTestManager(t, cfg)
-	if _, err := createChannel(mgr, context.Background(), "hdr", ch.Config{
+	f := newFixture(t, withConfig(func(c *config.Config) {
+		c.Worker = config.WorkerConfig{FetchWorkers: 2, MaxRetriesStatic: 2}
+	}))
+	f.createChannel("hdr", ch.Config{
 		SourceURL: origin.URL + "/manifest.mpd",
 		Enabled:   true,
 		FetchHeaders: []ch.Header{
 			{Name: "X-Origin-Token", Value: "s3cret"},
 			{Name: "X-Tenant", Value: "acme"},
 		},
-	}); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	t.Cleanup(func() { _ = mgr.Stop("hdr") })
+	})
 
 	waitForOriginRequests(t, rec, "manifest", "segment")
 
@@ -155,25 +138,18 @@ func TestGatewayAuthHeaderReachesEveryVideoRequest(t *testing.T) {
 	rec := newHeaderRecorder()
 	origin := startRecordingDASHOrigin(t, rec)
 
-	cfg := config.Config{
-		Server: config.ServerConfig{BaseURL: "http://gw.test"},
-		Store:  config.StoreConfig{DataDir: t.TempDir()},
-		Worker: config.WorkerConfig{FetchWorkers: 1, MaxRetriesStatic: 1},
-		Window: config.WindowConfig{Depth: time.Hour},
-		Origin: config.OriginConfig{
+	f := newFixture(t, withConfig(func(c *config.Config) {
+		c.Worker = config.WorkerConfig{FetchWorkers: 1, MaxRetriesStatic: 1}
+		c.Origin = config.OriginConfig{
 			AuthHeader: "Authorization",
 			AuthValue:  "Bearer gateway",
-		},
-	}
-	mgr := newTestManager(t, cfg)
-	if _, err := createChannel(mgr, context.Background(), "hdr2", ch.Config{
+		}
+	}))
+	f.createChannel("hdr2", ch.Config{
 		SourceURL:    origin.URL + "/manifest.mpd",
 		Enabled:      true,
 		FetchHeaders: []ch.Header{{Name: "Authorization", Value: "Bearer channel"}},
-	}); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	t.Cleanup(func() { _ = mgr.Stop("hdr2") })
+	})
 
 	waitForOriginRequests(t, rec, "manifest", "segment")
 

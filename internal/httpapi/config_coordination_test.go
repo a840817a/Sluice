@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -15,7 +14,6 @@ import (
 	"time"
 
 	ch "github.com/a840817a/sluice/internal/channel"
-	"github.com/go-chi/chi/v5"
 )
 
 // Pause decoding so VOD completion occurs during an operator's edit request.
@@ -36,18 +34,15 @@ func (b *pausedConfigBody) Read(p []byte) (int, error) {
 }
 
 func TestConfigEditPreservesVODCompletedDuringRequest(t *testing.T) {
-	admin := newTestAdminServer(t)
-	t.Cleanup(admin.manager.StopAll)
+	f := newFixture(t)
 	cfg := liveChannel()
 	origin := startEmptyLiveHLSOrigin(t)
 	cfg.SourceURL = origin.URL + "/master.m3u8"
-	completed := make(chan struct{})
-	admin.manager.SetOnVODReady(func(string) { close(completed) })
-	rt, err := createChannel(admin.manager, context.Background(), "edit", cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	waitForHLSDiscovery(t, rt)
+	f.createChannel("edit", cfg)
+	f.waitStatus("edit", "HLS discovery", func(s ch.ChannelStatus) bool {
+		return s.Source != nil && s.Source.PollTargets > 0
+	})
+	started := startedAt(f, "edit")
 	cfg.Title = "edited while finishing"
 	cfg.FetchHeaders = []ch.Header{{Name: "X-Token", Value: "rotated"}}
 	data, err := json.Marshal(cfg)
@@ -58,51 +53,36 @@ func TestConfigEditPreservesVODCompletedDuringRequest(t *testing.T) {
 	var releaseOnce sync.Once
 	resume := func() { releaseOnce.Do(func() { close(body.release) }) }
 	defer resume()
-	req := httptest.NewRequest(http.MethodPut, "/admin/api/channels/edit", body)
-	route := chi.NewRouteContext()
-	route.URLParams.Add("channelID", "edit")
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, route))
-	response := httptest.NewRecorder()
-	done := make(chan struct{})
-	go func() { admin.handleUpdateChannel(response, req); close(done) }()
-	defer func() {
-		resume()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("edit request did not stop")
-		}
-	}()
+	response := make(chan *httptest.ResponseRecorder, 1)
+	go func() { response <- f.admin(http.MethodPut, "/admin/api/channels/edit", body) }()
 	select {
 	case <-body.started:
 	case <-time.After(5 * time.Second):
 		t.Fatal("edit request did not reach decoding")
 	}
-	if err := admin.manager.TransitionToVOD("edit"); err != nil {
-		t.Fatal(err)
+	if w := f.admin(http.MethodPost, "/admin/api/channels/edit/transition-to-vod", nil); w.Code != http.StatusAccepted {
+		t.Fatalf("transition: %d %s", w.Code, w.Body.String())
 	}
-	select {
-	case <-completed:
-	case <-time.After(5 * time.Second):
-		t.Fatal("VOD completion stalled behind the edit")
-	}
+	f.waitVODReady("edit")
 	resume()
+	var w *httptest.ResponseRecorder
 	select {
-	case <-done:
+	case w = <-response:
 	case <-time.After(5 * time.Second):
 		t.Fatal("edit did not complete")
 	}
-	if response.Code != http.StatusOK {
-		t.Fatalf("edit status %d: %s", response.Code, response.Body.String())
+	if w.Code != http.StatusOK {
+		t.Fatalf("edit status %d: %s", w.Code, w.Body.String())
 	}
-	saved, ok := storeOf(t, admin).Get("edit")
+	saved, ok := f.store.Get("edit")
 	if !ok || !saved.IsVOD || saved.Title != cfg.Title {
 		t.Fatalf("edit lost VOD state or operator fields: %+v", saved)
 	}
-	if *admin.manager.Get("edit") != *rt || rt.Serving().Mode != ch.ModeVOD || !rt.Config().IsVOD {
+	st := f.status("edit")
+	if st.Progress == nil || !st.Progress.StartedAt.Equal(started) || st.Mode != ch.ModeVOD.String() || !f.runningConfig("edit").IsVOD {
 		t.Fatal("hot edit replaced or reverted the completed VOD runtime")
 	}
-	if decodeUpdate(t, response).Restarted {
+	if decodeUpdate(t, w).Restarted {
 		t.Fatal("hot edit reported an unnecessary restart")
 	}
 }
@@ -136,17 +116,15 @@ func TestConfigEditPersistenceFailureKeepsCommittedSettings(t *testing.T) {
 			name = "restart-required edit"
 		}
 		t.Run(name, func(t *testing.T) {
-			admin, dir := newTestAdminServerIn(t)
-			t.Cleanup(admin.manager.StopAll)
+			dir := t.TempDir()
+			f := newFixture(t, withDataDir(dir))
 			before := liveChannel()
 			before.Title = "committed"
 			before.FetchHeaders = []ch.Header{{Name: "X-Token", Value: "original"}}
-			rt, err := createChannel(admin.manager, context.Background(), "edit", before)
-			if err != nil {
-				t.Fatal(err)
-			}
+			f.createChannel("edit", before)
+			started := startedAt(f, "edit")
 			// What Create committed, with the defaults intake filled in.
-			committed, _ := storeOf(t, admin).Get("edit")
+			committed, _ := f.store.Get("edit")
 			failConfigPersistence(t, dir)
 			next := before
 			next.Title = "must not become visible"
@@ -154,20 +132,18 @@ func TestConfigEditPersistenceFailureKeepsCommittedSettings(t *testing.T) {
 			if restart {
 				next.SourceURL = "http://127.0.0.1:2/new.m3u8"
 			}
-			response := adminExec(admin, http.MethodPut, "/admin/api/channels/edit", next,
-				map[string]string{"channelID": "edit"})
+			response := f.admin(http.MethodPut, "/admin/api/channels/edit", next)
 			if response.Code != http.StatusInternalServerError {
 				t.Fatalf("failed persistence status=%d: %s", response.Code, response.Body.String())
 			}
-			saved, ok := storeOf(t, admin).Get("edit")
+			saved, ok := f.store.Get("edit")
 			if !ok || !reflect.DeepEqual(saved, committed) {
 				t.Fatalf("failed edit changed stored settings: %+v", saved)
 			}
-			current := admin.manager.Get("edit")
-			if current == nil || !reflect.DeepEqual(current.Config(), committed) {
+			if !reflect.DeepEqual(f.runningConfig("edit"), committed) {
 				t.Fatal("failed edit did not retain/restore committed runtime settings")
 			}
-			if !restart && *current != *rt {
+			if !restart && !startedAt(f, "edit").Equal(started) {
 				t.Fatal("failed hot edit restarted the channel")
 			}
 		})
@@ -178,14 +154,11 @@ func TestConfigEditPersistenceFailureKeepsCommittedSettings(t *testing.T) {
 // Failure must retain that newer commit, never restore the older request's
 // snapshot. The HTTP request ordering is deterministic here.
 func TestFailedConfigEditDoesNotUndoAnotherCommittedEdit(t *testing.T) {
-	admin, dir := newTestAdminServerIn(t)
-	t.Cleanup(admin.manager.StopAll)
+	dir := t.TempDir()
+	f := newFixture(t, withDataDir(dir))
 	initial := liveChannel()
 	initial.Title = "initial"
-	rt, err := createChannel(admin.manager, context.Background(), "edit", initial)
-	if err != nil {
-		t.Fatal(err)
-	}
+	f.createChannel("edit", initial)
 	older := initial
 	older.Title = "older request that will fail"
 	data, err := json.Marshal(older)
@@ -196,21 +169,8 @@ func TestFailedConfigEditDoesNotUndoAnotherCommittedEdit(t *testing.T) {
 	var releaseOnce sync.Once
 	resume := func() { releaseOnce.Do(func() { close(body.release) }) }
 	defer resume()
-	req := httptest.NewRequest(http.MethodPut, "/admin/api/channels/edit", body)
-	route := chi.NewRouteContext()
-	route.URLParams.Add("channelID", "edit")
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, route))
-	response := httptest.NewRecorder()
-	done := make(chan struct{})
-	go func() { admin.handleUpdateChannel(response, req); close(done) }()
-	defer func() {
-		resume()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("older edit request did not stop")
-		}
-	}()
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- f.admin(http.MethodPut, "/admin/api/channels/edit", body) }()
 	select {
 	case <-body.started:
 	case <-time.After(5 * time.Second):
@@ -219,25 +179,25 @@ func TestFailedConfigEditDoesNotUndoAnotherCommittedEdit(t *testing.T) {
 	newer := initial
 	newer.Title = "newer successful edit"
 	newer.FetchHeaders = []ch.Header{{Name: "X-Token", Value: "newer"}}
-	success := adminExec(admin, http.MethodPut, "/admin/api/channels/edit", newer,
-		map[string]string{"channelID": "edit"})
+	success := f.admin(http.MethodPut, "/admin/api/channels/edit", newer)
 	if success.Code != http.StatusOK {
 		t.Fatalf("newer edit failed: %s", success.Body.String())
 	}
 	// What the newer edit committed, with the defaults intake filled in.
-	committed, _ := storeOf(t, admin).Get("edit")
+	committed, _ := f.store.Get("edit")
 	failConfigPersistence(t, dir)
 	resume()
+	var response *httptest.ResponseRecorder
 	select {
-	case <-done:
+	case response = <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("older edit did not complete")
 	}
 	if response.Code != http.StatusInternalServerError {
 		t.Fatalf("older edit should fail persistence: %d %s", response.Code, response.Body.String())
 	}
-	saved, _ := storeOf(t, admin).Get("edit")
-	if !reflect.DeepEqual(saved, committed) || !reflect.DeepEqual(rt.Config(), committed) {
-		t.Fatalf("failed edit undid newer commit: stored=%+v runtime=%+v", saved, rt.Config())
+	saved, _ := f.store.Get("edit")
+	if running := f.runningConfig("edit"); !reflect.DeepEqual(saved, committed) || !reflect.DeepEqual(running, committed) {
+		t.Fatalf("failed edit undid newer commit: stored=%+v runtime=%+v", saved, running)
 	}
 }

@@ -1,16 +1,11 @@
 package httpapi
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
-
-	ch "github.com/a840817a/sluice/internal/channel"
-	"github.com/a840817a/sluice/internal/config"
 )
 
 // startEndedDemuxedHLSOrigin serves a finished HLS asset: a video variant, a
@@ -88,38 +83,16 @@ func TestHLSVODListsWhatTheLiveChannelPublished(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			origin := startEndedDemuxedHLSOrigin(t, tc.video, tc.audio, tc.subs)
-			cfg := config.Config{
-				Server: config.ServerConfig{BaseURL: "http://gw.test"},
-				Store:  config.StoreConfig{DataDir: t.TempDir()},
-				Worker: config.WorkerConfig{FetchWorkers: 2, MaxRetriesStatic: 2},
-				Window: config.WindowConfig{Depth: time.Hour},
-			}
-			mgr := newTestManager(t, cfg)
-			t.Cleanup(mgr.StopAll)
-			if _, err := createChannel(mgr, context.Background(), "d", ch.Config{
-				SourceType: ch.SourceHLS, SourceURL: origin.URL + "/master.m3u8", Enabled: true,
-			}); err != nil {
-				t.Fatal(err)
-			}
-			srv := NewServer(cfg, mgr)
-			count := func(rep string) int {
-				w := executeRequest(srv.handleMediaPlaylist, http.MethodGet, "/v1/channels/d/media/"+rep+".m3u8",
-					map[string]string{"channelID": "d", "playlist": rep + ".m3u8"})
-				return strings.Count(w.Body.String(), "#EXTINF:")
-			}
-
-			deadline := time.Now().Add(15 * time.Second)
-			for mgr.Get("d").Serving().Mode != ch.ModeVOD && time.Now().Before(deadline) {
-				time.Sleep(20 * time.Millisecond)
-			}
-			if m := mgr.Get("d").Serving().Mode; m != ch.ModeVOD {
-				t.Fatalf("mode = %s, want vod", m)
-			}
+			f := newFixture(t)
+			f.createChannel("d", hlsChannelConfig(origin.URL))
+			f.waitVODReady("d")
+			f.waitMode("d", "vod")
 			for rep, want := range map[string]int{"v0": tc.video, "a0": tc.audio, "s0": tc.subs} {
 				if want == 0 {
 					continue
 				}
-				if got := count(rep); got != want {
+				_, body := f.get("/v1/channels/d/media/" + rep + ".m3u8")
+				if got := strings.Count(string(body), "#EXTINF:"); got != want {
 					t.Errorf("VOD %s playlist lists %d segments, want all %d", rep, got, want)
 				}
 			}

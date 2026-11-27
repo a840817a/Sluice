@@ -56,7 +56,7 @@ func assertConvertedOutput(f *fixture, o *cencOrigin) {
 	t.Helper()
 	video, audio := cencReps[0], cencReps[1]
 	for _, rep := range cencReps {
-		assertDecrypted(t, f.router, o, rep, rep.segments)
+		assertDecrypted(t, f, o, rep, rep.segments)
 	}
 
 	code, body := f.get("/v1/channels/c/manifest.mpd")

@@ -1,16 +1,11 @@
 package httpapi
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
-
-	ch "github.com/a840817a/sluice/internal/channel"
-	"github.com/a840817a/sluice/internal/config"
 )
 
 // startDemuxedCMAFOrigin serves a fMP4 video variant plus a separate fMP4 audio
@@ -60,33 +55,13 @@ func startDemuxedCMAFOrigin(t *testing.T, segCount int) *httptest.Server {
 // manifest carries both a video and an audio AdaptationSet, with split codecs.
 func TestDemuxedCMAFManifestHasAudioAS(t *testing.T) {
 	origin := startDemuxedCMAFOrigin(t, 3)
-	cfg := config.Config{
-		Server: config.ServerConfig{BaseURL: "http://gw.test"},
-		Store:  config.StoreConfig{DataDir: t.TempDir()},
-		Worker: config.WorkerConfig{FetchWorkers: 4, MaxRetriesStatic: 2},
-		Window: config.WindowConfig{Depth: time.Hour},
-	}
-	mgr := newTestManager(t, cfg)
-	if _, err := createChannel(mgr, context.Background(), "ca", ch.Config{
-		SourceType: ch.SourceHLS, SourceURL: origin.URL + "/master.m3u8", Enabled: true,
-	}); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	t.Cleanup(func() { _ = mgr.Stop("ca") })
-	srv := NewServer(cfg, mgr)
+	f := newFixture(t)
+	f.createChannel("ca", hlsChannelConfig(origin.URL))
 
 	// Wait for VOD (source ends with ENDLIST) so the manifest is static.
-	deadline := time.Now().Add(20 * time.Second)
-	var mpd string
-	for time.Now().Before(deadline) {
-		w := executeRequest(srv.handleManifest, http.MethodGet,
-			"/v1/channels/ca/manifest.mpd", map[string]string{"channelID": "ca"})
-		mpd = w.Body.String()
-		if w.Code == http.StatusOK && strings.Contains(mpd, `type="static"`) {
-			break
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
+	f.waitVODReady("ca")
+	_, body := f.get("/v1/channels/ca/manifest.mpd")
+	mpd := string(body)
 	for _, want := range []string{
 		`type="static"`,
 		`mimeType="video/mp4"`,

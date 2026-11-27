@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"context"
 	"fmt"
 	"html"
 	"io/fs"
@@ -10,10 +9,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	ch "github.com/a840817a/sluice/internal/channel"
-	"github.com/a840817a/sluice/internal/config"
 )
 
 // Period and representation IDs are whatever the origin's MPD says, and the
@@ -29,39 +26,22 @@ func TestDASHOriginIDsStayPlayableAndContained(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			origin := startDASHOrigin(t, strings.Replace(clearDASHMPD(), tc.from, tc.to, 1))
 			root := t.TempDir()
-			cfg := config.Config{
-				Server: config.ServerConfig{BaseURL: "http://gw.test"},
-				Store:  config.StoreConfig{DataDir: filepath.Join(root, "data")},
-				Worker: config.WorkerConfig{FetchWorkers: 4, MaxRetriesStatic: 2},
-				Window: config.WindowConfig{Depth: time.Hour},
-			}
-			mgr := newTestManager(t, cfg)
-			if _, err := createChannel(mgr, context.Background(), "d", ch.Config{
-				SourceURL: origin.URL + "/manifest.mpd", Enabled: true,
-			}); err != nil {
-				t.Fatalf("start: %v", err)
-			}
-			t.Cleanup(func() { _ = mgr.Stop("d") })
-			h := periodRouter(t, cfg, mgr)
+			dataDir := filepath.Join(root, "data")
+			f := newFixture(t, withDataDir(dataDir))
+			f.createChannel("d", ch.Config{SourceURL: origin.URL + "/manifest.mpd", Enabled: true})
 
 			// The static source ingests fully and enters VOD, which rebuilds
 			// the index from the directories on disk.
-			deadline := time.Now().Add(15 * time.Second)
-			for mgr.Get("d").Serving().Mode != ch.ModeVOD && time.Now().Before(deadline) {
-				time.Sleep(50 * time.Millisecond)
-			}
-			if got := mgr.Get("d").Serving().Mode; got != ch.ModeVOD {
-				t.Fatalf("mode = %s, want vod", got)
-			}
+			f.waitMode("d", ch.ModeVOD.String())
 
 			_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-				if err == nil && !d.IsDir() && !strings.HasPrefix(p, cfg.Store.DataDir+string(filepath.Separator)) {
+				if err == nil && !d.IsDir() && !strings.HasPrefix(p, dataDir+string(filepath.Separator)) {
 					t.Errorf("file written outside the data directory: %s", p)
 				}
 				return nil
 			})
 
-			code, body := get(t, h, "/v1/channels/d/media/v0.m3u8")
+			code, body := f.get("/v1/channels/d/media/v0.m3u8")
 			pl := string(body)
 			if n := strings.Count(pl, "#EXTINF:"); code != http.StatusOK || n != 3 {
 				t.Fatalf("VOD v0 playlist: code %d with %d segments, want 200 with 3:\n%s", code, n, pl)
@@ -71,7 +51,7 @@ func TestDASHOriginIDsStayPlayableAndContained(t *testing.T) {
 				t.Fatalf("found %d init and segment URIs, want 4:\n%s", len(uris), pl)
 			}
 			for _, m := range uris {
-				if code, body := get(t, h, m[1]); code != http.StatusOK || len(body) == 0 {
+				if code, body := f.get(m[1]); code != http.StatusOK || len(body) == 0 {
 					t.Errorf("GET %s = %d with %d bytes, want 200 with the stored file", m[1], code, len(body))
 				}
 			}
@@ -98,32 +78,13 @@ func TestDASHRepresentationIDsAreServed(t *testing.T) {
 func testDASHRepresentationIDsAreServed(t *testing.T, v1, a0 string) {
 	mpd := strings.NewReplacer(`id="v1"`, `id="`+v1+`"`, `id="a0"`, `id="`+a0+`"`).Replace(clearDASHMPD())
 	origin := startDASHOrigin(t, mpd)
-	cfg := config.Config{
-		Server: config.ServerConfig{BaseURL: "http://gw.test"},
-		Store:  config.StoreConfig{DataDir: t.TempDir()},
-		Worker: config.WorkerConfig{FetchWorkers: 4, MaxRetriesStatic: 2},
-		Window: config.WindowConfig{Depth: time.Hour},
-	}
-	mgr := newTestManager(t, cfg)
-	if _, err := createChannel(mgr, context.Background(), "d", ch.Config{
-		SourceURL: origin.URL + "/manifest.mpd", Enabled: true,
-	}); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	t.Cleanup(func() { _ = mgr.Stop("d") })
-	h := periodRouter(t, cfg, mgr)
-
-	deadline := time.Now().Add(15 * time.Second)
-	for mgr.Get("d").Serving().Mode != ch.ModeVOD && time.Now().Before(deadline) {
-		time.Sleep(50 * time.Millisecond)
-	}
-	if got := mgr.Get("d").Serving().Mode; got != ch.ModeVOD {
-		t.Fatalf("mode = %s, want vod", got)
-	}
+	f := newFixture(t)
+	f.createChannel("d", ch.Config{SourceURL: origin.URL + "/manifest.mpd", Enabled: true})
+	f.waitMode("d", ch.ModeVOD.String())
 
 	fetch := func(path string) string {
 		t.Helper()
-		code, body := get(t, h, path)
+		code, body := f.get(path)
 		if code != http.StatusOK || len(body) == 0 {
 			t.Errorf("GET %s = %d with %d bytes, want 200 with content", path, code, len(body))
 		}
@@ -131,7 +92,7 @@ func testDASHRepresentationIDsAreServed(t *testing.T, v1, a0 string) {
 	}
 
 	// DASH: each SegmentTemplate's init and first segment.
-	code, body := get(t, h, "/v1/channels/d/manifest.mpd")
+	code, body := f.get("/v1/channels/d/manifest.mpd")
 	if code != http.StatusOK {
 		t.Fatalf("manifest: %d", code)
 	}

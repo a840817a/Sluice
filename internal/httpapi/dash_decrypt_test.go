@@ -178,9 +178,9 @@ func initURL(rep cencRep) string {
 
 // assertDecrypted checks that rep's served init carries no protection and
 // that each of its first n served segments holds the clear fixture's samples.
-func assertDecrypted(t *testing.T, h http.Handler, o *cencOrigin, rep cencRep, n int) {
+func assertDecrypted(t *testing.T, f *fixture, o *cencOrigin, rep cencRep, n int) {
 	t.Helper()
-	code, init := get(t, h, initURL(rep))
+	code, init := f.get(initURL(rep))
 	if code != http.StatusOK {
 		t.Fatalf("%s init: %d", rep.id, code)
 	}
@@ -190,7 +190,7 @@ func assertDecrypted(t *testing.T, h http.Handler, o *cencOrigin, rep cencRep, n
 		}
 	}
 	for i := 1; i <= n; i++ {
-		code, seg := get(t, h, segmentURL(rep, i))
+		code, seg := f.get(segmentURL(rep, i))
 		if code != http.StatusOK {
 			t.Errorf("%s segment %d: %d", rep.id, i, code)
 			continue
@@ -217,7 +217,7 @@ func TestDASHDecryptAllKeysServesClear(t *testing.T) {
 			f.waitMode("c", ch.ModeVOD.String())
 
 			for _, rep := range cencReps {
-				assertDecrypted(t, f.router, o, rep, rep.segments)
+				assertDecrypted(t, f, o, rep, rep.segments)
 			}
 			code, mpd := f.get("/v1/channels/c/manifest.mpd")
 			if code != http.StatusOK || bytes.Contains(mpd, []byte("ContentProtection")) {
@@ -300,7 +300,7 @@ func TestDASHDecryptMissingKeyKeepsAdaptationSetEncrypted(t *testing.T) {
 	f.waitMode("c", ch.ModeVOD.String())
 
 	video, audio := cencReps[0], cencReps[1]
-	assertDecrypted(t, f.router, o, video, video.segments)
+	assertDecrypted(t, f, o, video, video.segments)
 
 	if code, init := f.get(initURL(audio)); code != http.StatusOK || !bytes.Equal(init, o.fixture(t, "cenc", audio, "init.mp4")) {
 		t.Errorf("audio init: %d, want 200 with the origin's bytes", code)
@@ -402,7 +402,7 @@ func TestDASHDecryptSurvivesRestart(t *testing.T) {
 	f.waitServed(segmentURL(cencReps[0], 4))
 	f.waitServed(segmentURL(cencReps[1], 4))
 	for _, rep := range cencReps {
-		assertDecrypted(t, f.router, o, rep, 4)
+		assertDecrypted(t, f, o, rep, 4)
 	}
 	if code, mpd := f.get("/v1/channels/c/manifest.mpd"); code != http.StatusOK || bytes.Contains(mpd, []byte("ContentProtection")) {
 		t.Errorf("live manifest after restart: %d, want 200 without ContentProtection:\n%s", code, mpd)

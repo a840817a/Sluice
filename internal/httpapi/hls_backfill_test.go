@@ -7,9 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
-	ch "github.com/a840817a/sluice/internal/channel"
 	"github.com/a840817a/sluice/internal/config"
 )
 
@@ -60,36 +58,14 @@ func TestHLSBackfillsInteriorGap(t *testing.T) {
 	// then recovers so a later poll can backfill it.
 	origin := startFlakyHLSOrigin(t, 2, 2)
 
-	cfg := config.Config{
-		Server: config.ServerConfig{BaseURL: "http://gw.test"},
-		Store:  config.StoreConfig{DataDir: t.TempDir()},
-		Worker: config.WorkerConfig{FetchWorkers: 4, MaxRetriesStatic: 1},
-		Window: config.WindowConfig{Depth: time.Hour},
-	}
-	mgr := newTestManager(t, cfg)
-	if _, err := createChannel(mgr, t.Context(), "bf", ch.Config{
-		SourceType: ch.SourceHLS, SourceURL: origin.URL + "/master.m3u8", Enabled: true,
-	}); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	t.Cleanup(func() { _ = mgr.Stop("bf") })
-	srv := NewServer(cfg, mgr)
+	f := newFixture(t, withConfig(func(c *config.Config) { c.Worker.MaxRetriesStatic = 1 }))
+	f.createChannel("bf", hlsChannelConfig(origin.URL))
 
 	// The playlist must eventually hold all four contiguous segments. Before the
 	// backfill, the hole at 2 collapses the contiguous run — so reaching 4 is
 	// proof the gap was filled.
-	deadline := time.Now().Add(20 * time.Second)
-	var body string
-	for time.Now().Before(deadline) {
-		w := executeRequest(srv.handleMediaPlaylist, http.MethodGet,
-			"/v1/channels/bf/media/v0.m3u8",
-			map[string]string{"channelID": "bf", "playlist": "v0.m3u8"})
-		body = w.Body.String()
-		if strings.Count(body, "#EXTINF:") == 4 &&
-			strings.Contains(body, "/segments/0/v0/2.ts") {
-			return // backfill succeeded: hole filled, playlist un-collapsed
-		}
-		time.Sleep(200 * time.Millisecond)
+	body := f.waitPlaylist("/v1/channels/bf/media/v0.m3u8", 4)
+	if strings.Count(body, "#EXTINF:") != 4 || !strings.Contains(body, "/segments/0/v0/2.ts") {
+		t.Fatalf("segment 2 was never backfilled; final playlist:\n%s", body)
 	}
-	t.Fatalf("segment 2 was never backfilled; final playlist:\n%s", body)
 }

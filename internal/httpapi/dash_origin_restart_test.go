@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
 	"fmt"
 	"net/http"
@@ -70,41 +69,16 @@ func TestDASHOriginRestartStartsANewPeriod(t *testing.T) {
 	origin := httptest.NewServer(mux)
 	t.Cleanup(origin.Close)
 
-	cfg := config.Config{
-		Server: config.ServerConfig{BaseURL: "http://gw.test"},
-		Store:  config.StoreConfig{DataDir: t.TempDir()},
-		Origin: config.OriginConfig{PollInterval: 100 * time.Millisecond},
-		Worker: config.WorkerConfig{FetchWorkers: 2, MaxRetriesStatic: 2},
-		Window: config.WindowConfig{Depth: time.Hour},
-	}
-	mgr := newTestManager(t, cfg)
-	if _, err := createChannel(mgr, context.Background(), "dr", ch.Config{SourceURL: origin.URL + "/manifest.mpd", Enabled: true}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = mgr.Stop("dr") })
-	srv := NewServer(cfg, mgr)
-	playlist := func() string {
-		return executeRequest(srv.handleMediaPlaylist, http.MethodGet, "/",
-			map[string]string{"channelID": "dr", "playlist": "v0.m3u8"}).Body.String()
-	}
-	waitFor := func(segments int) string {
-		t.Helper()
-		deadline := time.Now().Add(10 * time.Second)
-		for {
-			pl := playlist()
-			if strings.Count(pl, "#EXTINF") >= segments {
-				return pl
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("playlist never listed %d segments:\n%s", segments, pl)
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
-	}
+	f := newFixture(t, withConfig(func(c *config.Config) {
+		c.Origin = config.OriginConfig{PollInterval: 100 * time.Millisecond}
+		c.Worker = config.WorkerConfig{FetchWorkers: 2, MaxRetriesStatic: 2}
+	}))
+	f.createChannel("dr", ch.Config{SourceURL: origin.URL + "/manifest.mpd", Enabled: true})
+	const mediaPlaylist = "/v1/channels/dr/media/v0.m3u8"
 
-	waitFor(5)
+	f.waitPlaylist(mediaPlaylist, 5)
 	restarted.Store(true)
-	pl := waitFor(13)
+	pl := f.waitPlaylist(mediaPlaylist, 13)
 
 	type served struct {
 		period string
@@ -113,8 +87,7 @@ func TestDASHOriginRestartStartsANewPeriod(t *testing.T) {
 	}
 	var got []served
 	for _, m := range regexp.MustCompile(`/segments/([^/]+)/v0/(\d+)\.m4s`).FindAllStringSubmatch(pl, -1) {
-		body := executeRequest(srv.handleSegment, http.MethodGet, "/",
-			map[string]string{"channelID": "dr", "periodID": m[1], "repID": "v0", "segFile": m[2] + ".m4s"}).Body.Bytes()
+		_, body := f.get("/v1/channels/dr/segments/" + m[1] + "/v0/" + m[2] + ".m4s")
 		i, j := bytes.Index(body, []byte("tfdt")), bytes.LastIndex(body, []byte("S"))
 		if i < 0 || j < 0 || j+1 >= len(body) {
 			t.Fatalf("segment %s/%s is not one the origin served", m[1], m[2])

@@ -1,66 +1,29 @@
 package httpapi
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
-
-	ch "github.com/a840817a/sluice/internal/channel"
-	"github.com/a840817a/sluice/internal/config"
 )
 
-// Every other test in this package drives handlers directly through
-// executeRequest, which bypasses the router and the middleware chain entirely.
-// These tests are the only ones that exercise NewRouter and the admin auth, so they
-// are what stands between a wiring mistake and a gateway that 404s every route
-// (or serves the admin API without authentication) while the suite stays green.
+// These tests are the only ones that exercise NewRouter and the admin auth
+// through the real mux, so they are what stands between a wiring mistake and a
+// gateway that 404s every route (or serves the admin API without
+// authentication) while the suite stays green.
 
 const (
 	testAdminUser = "au"
 	testAdminPass = "ap"
 )
 
-// newTestRouter builds the real mux over an empty manager and store.
-func newTestRouter(t *testing.T) http.Handler {
-	t.Helper()
-	dir := t.TempDir()
-	cfg := config.Config{
-		Server: config.ServerConfig{BaseURL: "http://gw.test"},
-		Store:  config.StoreConfig{DataDir: dir},
-		Admin:  config.AdminConfig{Username: testAdminUser, Password: testAdminPass},
-	}
-	store, err := ch.NewStore(filepath.Join(dir, "channels.json"))
-	if err != nil {
-		t.Fatalf("store init: %v", err)
-	}
-	mgr := ch.NewManager(cfg, store)
-	// Zero UI: the static assets live in internal/web, which these tests do not
-	// import, so every UI route falls back to its "not loaded" placeholder —
-	// which is exactly what TestRouteTable asserts on below.
-	return NewRouter(cfg, NewServer(cfg, mgr), NewAdminServer(context.Background(), mgr), UI{})
-}
-
-func doReq(t *testing.T, h http.Handler, method, path string, auth bool) *httptest.ResponseRecorder {
-	t.Helper()
-	req := httptest.NewRequest(method, path, nil)
-	if auth {
-		req.SetBasicAuth(testAdminUser, testAdminPass)
-	}
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, req)
-	return w
-}
-
 // TestAdminRoutesRequireAuth pins that every admin route sits behind the admin auth.
 // Without this, deleting r.Use(authMw) from the admin group leaves the whole
 // admin API — including channel creation and deletion — open, and no other test
 // in the repo notices.
 func TestAdminRoutesRequireAuth(t *testing.T) {
-	r := newTestRouter(t)
+	f := newFixture(t)
 
 	adminPaths := []struct {
 		method, path string
@@ -74,7 +37,7 @@ func TestAdminRoutesRequireAuth(t *testing.T) {
 		{http.MethodGet, "/admin/api/exports/x/file"},
 	}
 	for _, p := range adminPaths {
-		w := doReq(t, r, p.method, p.path, false)
+		w := f.do(httptest.NewRequest(p.method, p.path, nil))
 		if w.Code != http.StatusUnauthorized {
 			t.Errorf("%s %s without credentials: got %d, want 401", p.method, p.path, w.Code)
 		}
@@ -85,7 +48,7 @@ func TestAdminRoutesRequireAuth(t *testing.T) {
 		}
 	}
 	// The admin pages send a browser to the login page instead.
-	w := doReq(t, r, http.MethodGet, "/admin/", false)
+	w := f.do(httptest.NewRequest(http.MethodGet, "/admin/", nil))
 	if w.Code != http.StatusFound || w.Header().Get("Location") != "/admin/login" {
 		t.Errorf("GET /admin/ without credentials: got %d Location %q, want 302 to /admin/login",
 			w.Code, w.Header().Get("Location"))
@@ -93,7 +56,7 @@ func TestAdminRoutesRequireAuth(t *testing.T) {
 }
 
 func TestAdminAuthRejectsWrongCredentials(t *testing.T) {
-	r := newTestRouter(t)
+	f := newFixture(t)
 
 	for _, tc := range []struct {
 		name, user, pass string
@@ -105,18 +68,16 @@ func TestAdminAuthRejectsWrongCredentials(t *testing.T) {
 	} {
 		req := httptest.NewRequest(http.MethodGet, "/admin/api/channels", nil)
 		req.SetBasicAuth(tc.user, tc.pass)
-		w := httptest.NewRecorder()
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusUnauthorized {
+		if w := f.do(req); w.Code != http.StatusUnauthorized {
 			t.Errorf("%s: got %d, want 401", tc.name, w.Code)
 		}
 	}
 }
 
 func TestAdminAuthAcceptsCorrectCredentials(t *testing.T) {
-	r := newTestRouter(t)
+	f := newFixture(t)
 
-	w := doReq(t, r, http.MethodGet, "/admin/api/channels", true)
+	w := f.admin(http.MethodGet, "/admin/api/channels", nil)
 	if w.Code != http.StatusOK {
 		t.Fatalf("GET /admin/api/channels with credentials: got %d, want 200: %s", w.Code, w.Body.String())
 	}
@@ -138,7 +99,7 @@ func TestAdminAuthAcceptsCorrectCredentials(t *testing.T) {
 // alone cannot tell "the route is wired" from "the route is gone". Each handler
 // emits a distinctive message, and that message is the proof of wiring.
 func TestRouteTable(t *testing.T) {
-	r := newTestRouter(t)
+	f := newFixture(t)
 
 	cases := []struct {
 		name       string
@@ -190,7 +151,12 @@ func TestRouteTable(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			w := doReq(t, r, tc.method, tc.path, tc.auth)
+			var w *httptest.ResponseRecorder
+			if tc.auth {
+				w = f.admin(tc.method, tc.path, nil)
+			} else {
+				w = f.do(httptest.NewRequest(tc.method, tc.path, nil))
+			}
 			if w.Code != tc.wantStatus {
 				t.Fatalf("%s %s: got %d, want %d (body %q)", tc.method, tc.path, w.Code, tc.wantStatus, w.Body.String())
 			}
@@ -203,9 +169,9 @@ func TestRouteTable(t *testing.T) {
 
 // TestAdminRedirect pins the /admin -> /admin/ redirect, which the SPA depends on.
 func TestAdminRedirect(t *testing.T) {
-	r := newTestRouter(t)
+	f := newFixture(t)
 
-	w := doReq(t, r, http.MethodGet, "/admin", true)
+	w := f.admin(http.MethodGet, "/admin", nil)
 	if w.Code != http.StatusMovedPermanently {
 		t.Fatalf("GET /admin: got %d, want 301", w.Code)
 	}
@@ -218,9 +184,9 @@ func TestAdminRedirect(t *testing.T) {
 // that an OPTIONS preflight is answered without reaching a handler. Browser
 // playback (Shaka, hls.js) breaks entirely without this.
 func TestCORSOnPublicRoutes(t *testing.T) {
-	r := newTestRouter(t)
+	f := newFixture(t)
 
-	w := doReq(t, r, http.MethodOptions, "/v1/channels/nope/license/playready", false)
+	w := f.do(httptest.NewRequest(http.MethodOptions, "/v1/channels/nope/license/playready", nil))
 	if w.Code != http.StatusNoContent {
 		t.Fatalf("OPTIONS preflight: got %d, want 204", w.Code)
 	}
@@ -232,7 +198,7 @@ func TestCORSOnPublicRoutes(t *testing.T) {
 	}
 
 	// A plain GET on a public route must carry the header too, not just preflight.
-	w = doReq(t, r, http.MethodGet, "/v1/channels/nope/manifest.mpd", false)
+	w = f.do(httptest.NewRequest(http.MethodGet, "/v1/channels/nope/manifest.mpd", nil))
 	if got := w.Header().Get("Access-Control-Allow-Origin"); got != "*" {
 		t.Errorf("GET manifest: Access-Control-Allow-Origin = %q, want *", got)
 	}
@@ -242,9 +208,9 @@ func TestCORSOnPublicRoutes(t *testing.T) {
 // admin lives behind a login, and answering cross-origin requests there
 // would let any page a logged-in operator visits drive the admin API.
 func TestNoCORSOnAdminRoutes(t *testing.T) {
-	r := newTestRouter(t)
+	f := newFixture(t)
 
-	w := doReq(t, r, http.MethodGet, "/admin/api/channels", true)
+	w := f.admin(http.MethodGet, "/admin/api/channels", nil)
 	if got := w.Header().Get("Access-Control-Allow-Origin"); got != "" {
 		t.Errorf("admin route carries Access-Control-Allow-Origin = %q, want none", got)
 	}

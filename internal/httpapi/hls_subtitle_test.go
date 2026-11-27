@@ -1,16 +1,11 @@
 package httpapi
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
-
-	ch "github.com/a840817a/sluice/internal/channel"
-	"github.com/a840817a/sluice/internal/config"
 )
 
 func vttSegment(n int) []byte {
@@ -71,46 +66,20 @@ func startSubtitledHLSOrigin(t *testing.T, segCount int) *httptest.Server {
 // into their own AdaptationSet, served as text/vtt, and advertised in the master.
 func TestSubtitlesIngestedAndServed(t *testing.T) {
 	origin := startSubtitledHLSOrigin(t, 3)
-	cfg := config.Config{
-		Server: config.ServerConfig{BaseURL: "http://gw.test"},
-		Store:  config.StoreConfig{DataDir: t.TempDir()},
-		Worker: config.WorkerConfig{FetchWorkers: 4, MaxRetriesStatic: 2},
-		Window: config.WindowConfig{Depth: time.Hour},
-	}
-	mgr := newTestManager(t, cfg)
-	if _, err := createChannel(mgr, context.Background(), "sx", ch.Config{
-		SourceType: ch.SourceHLS, SourceURL: origin.URL + "/master.m3u8", Enabled: true,
-	}); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	t.Cleanup(func() { _ = mgr.Stop("sx") })
-	srv := NewServer(cfg, mgr)
+	f := newFixture(t)
+	f.createChannel("sx", hlsChannelConfig(origin.URL))
 
-	wait := func(rep string) string {
-		t.Helper()
-		deadline := time.Now().Add(15 * time.Second)
-		for time.Now().Before(deadline) {
-			w := executeRequest(srv.handleMediaPlaylist, http.MethodGet,
-				"/v1/channels/sx/media/"+rep+".m3u8",
-				map[string]string{"channelID": "sx", "playlist": rep + ".m3u8"})
-			if strings.Count(w.Body.String(), "#EXTINF:") >= 3 {
-				return w.Body.String()
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-		t.Fatalf("track %s never reached 3 segments", rep)
-		return ""
-	}
-	wait("v0")
-	wait("a0")
-	subPl := wait("s0") // WebVTT subtitle track ingested
+	f.waitPlaylist("/v1/channels/sx/media/v0.m3u8", 3)
+	f.waitPlaylist("/v1/channels/sx/media/a0.m3u8", 3)
+	// WebVTT subtitle track ingested
+	subPl := f.waitPlaylist("/v1/channels/sx/media/s0.m3u8", 3)
 	if !strings.Contains(subPl, "/segments/0/s0/0.vtt") {
 		t.Errorf("subtitle playlist must reference .vtt segments:\n%s", subPl)
 	}
 
 	// Master advertises audio + subtitles, and the variant binds both.
-	master := executeRequest(srv.handleMasterPlaylist, http.MethodGet,
-		"/v1/channels/sx/master.m3u8", map[string]string{"channelID": "sx"}).Body.String()
+	_, masterBody := f.get("/v1/channels/sx/master.m3u8")
+	master := string(masterBody)
 	for _, want := range []string{
 		`#EXT-X-MEDIA:TYPE=AUDIO`, `#EXT-X-MEDIA:TYPE=SUBTITLES`,
 		`AUDIO="aud"`, `SUBTITLES="subs"`,
@@ -122,9 +91,7 @@ func TestSubtitlesIngestedAndServed(t *testing.T) {
 	}
 
 	// A subtitle segment is served as WebVTT text.
-	sw := executeRequest(srv.handleSegment, http.MethodGet,
-		"/v1/channels/sx/segments/0/s0/0.vtt",
-		map[string]string{"channelID": "sx", "periodID": "0", "repID": "s0", "segFile": "0.vtt"})
+	sw := f.do(httptest.NewRequest(http.MethodGet, "/v1/channels/sx/segments/0/s0/0.vtt", nil))
 	if sw.Code != http.StatusOK {
 		t.Fatalf("subtitle segment: got %d", sw.Code)
 	}

@@ -1,17 +1,14 @@
 package httpapi
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path"
 	"strings"
 	"testing"
-	"time"
 
 	ch "github.com/a840817a/sluice/internal/channel"
-	"github.com/a840817a/sluice/internal/config"
 )
 
 const dashTimescale = 90000
@@ -87,40 +84,13 @@ func startDASHOrigin(t *testing.T, mpd string) *httptest.Server {
 // the DASH manifest uses.
 func TestClearDASHServesHLS(t *testing.T) {
 	origin := startClearDASHOrigin(t)
-	cfg := config.Config{
-		Server: config.ServerConfig{BaseURL: "http://gw.test"},
-		Store:  config.StoreConfig{DataDir: t.TempDir()},
-		Worker: config.WorkerConfig{FetchWorkers: 4, MaxRetriesStatic: 2},
-		Window: config.WindowConfig{Depth: time.Hour},
-	}
-	mgr := newTestManager(t, cfg)
+	f := newFixture(t)
 	// A DASH channel: SourceType empty/dash, SourceURL is the MPD.
-	if _, err := createChannel(mgr, context.Background(), "d2h", ch.Config{
-		SourceURL: origin.URL + "/manifest.mpd", Enabled: true,
-	}); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	t.Cleanup(func() { _ = mgr.Stop("d2h") })
-	srv := NewServer(cfg, mgr)
+	f.createChannel("d2h", ch.Config{SourceURL: origin.URL + "/manifest.mpd", Enabled: true})
 
 	// Wait for the video rep to publish, then read the master.
-	waitPl := func(rep string) string {
-		t.Helper()
-		deadline := time.Now().Add(15 * time.Second)
-		for time.Now().Before(deadline) {
-			w := executeRequest(srv.handleMediaPlaylist, http.MethodGet,
-				"/v1/channels/d2h/media/"+rep+".m3u8",
-				map[string]string{"channelID": "d2h", "playlist": rep + ".m3u8"})
-			if strings.Count(w.Body.String(), "#EXTINF:") >= 1 && w.Code == http.StatusOK {
-				return w.Body.String()
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-		t.Fatalf("rep %s never published", rep)
-		return ""
-	}
-	vpl := waitPl("v0")
-	apl := waitPl("a0")
+	vpl := f.waitPlaylist("/v1/channels/d2h/media/v0.m3u8", 1)
+	apl := f.waitPlaylist("/v1/channels/d2h/media/a0.m3u8", 1)
 
 	// Media playlists are fMP4: EXT-X-MAP + .m4s segments.
 	for name, pl := range map[string]string{"v0": vpl, "a0": apl} {
@@ -133,8 +103,8 @@ func TestClearDASHServesHLS(t *testing.T) {
 	}
 
 	// Master lists the video variants and advertises the audio rendition.
-	master := executeRequest(srv.handleMasterPlaylist, http.MethodGet,
-		"/v1/channels/d2h/master.m3u8", map[string]string{"channelID": "d2h"}).Body.String()
+	_, masterBody := f.get("/v1/channels/d2h/master.m3u8")
+	master := string(masterBody)
 	for _, want := range []string{
 		"#EXT-X-STREAM-INF:",
 		`CODECS="avc1.4d401f"`,
@@ -158,50 +128,28 @@ func TestClearDASHServesHLS(t *testing.T) {
 	// hard-coding "1.m4s" here made this test fail whenever segment 2 was
 	// published before segment 1.
 	segFile := firstSegmentFile(t, vpl)
-	sw := executeRequest(srv.handleSegment, http.MethodGet,
-		"/v1/channels/d2h/segments/0/v0/"+segFile,
-		map[string]string{"channelID": "d2h", "periodID": "0", "repID": "v0", "segFile": segFile})
-	if sw.Code != http.StatusOK {
+	if code, _ := f.get("/v1/channels/d2h/segments/0/v0/" + segFile); code != http.StatusOK {
 		t.Errorf("segment %s is advertised by the playlist but not servable: got %d\nplaylist:\n%s",
-			segFile, sw.Code, vpl)
+			segFile, code, vpl)
 	}
 	// And the DASH manifest still works for the same channel.
-	mw := executeRequest(srv.handleManifest, http.MethodGet,
-		"/v1/channels/d2h/manifest.mpd", map[string]string{"channelID": "d2h"})
-	if mw.Code != http.StatusOK {
-		t.Errorf("manifest.mpd for the same DASH channel: got %d", mw.Code)
+	if code, _ := f.get("/v1/channels/d2h/manifest.mpd"); code != http.StatusOK {
+		t.Errorf("manifest.mpd for the same DASH channel: got %d", code)
 	}
 }
 
 func TestClearDASHHealthAdvertisesHLS(t *testing.T) {
 	origin := startClearDASHOrigin(t)
-	cfg := config.Config{
-		Server: config.ServerConfig{BaseURL: "http://gw.test"},
-		Store:  config.StoreConfig{DataDir: t.TempDir()},
-		Worker: config.WorkerConfig{FetchWorkers: 4, MaxRetriesStatic: 2},
-		Window: config.WindowConfig{Depth: time.Hour},
-	}
-	mgr := newTestManager(t, cfg)
-	if _, err := createChannel(mgr, context.Background(), "d2h", ch.Config{
-		SourceURL: origin.URL + "/manifest.mpd", Enabled: true,
-	}); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	t.Cleanup(func() { _ = mgr.Stop("d2h") })
-	srv := NewServer(cfg, mgr)
+	f := newFixture(t)
+	f.createChannel("d2h", ch.Config{SourceURL: origin.URL + "/manifest.mpd", Enabled: true})
 
 	// Wait for discovery.
-	deadline := time.Now().Add(15 * time.Second)
 	var alt string
-	for time.Now().Before(deadline) {
-		w := executeRequest(srv.handleChannelHealth, http.MethodGet,
-			"/v1/channels/d2h/health", map[string]string{"channelID": "d2h"})
-		if strings.Contains(w.Body.String(), "alt_manifest_url") {
-			alt = w.Body.String()
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	waitFor(t, "the health endpoint to advertise the HLS alt", func() bool {
+		_, body := f.get("/v1/channels/d2h/health")
+		alt = string(body)
+		return strings.Contains(alt, "alt_manifest_url")
+	})
 	if !strings.Contains(alt, `"manifest_url":"/v1/channels/d2h/manifest.mpd"`) {
 		t.Errorf("DASH channel primary should be manifest.mpd:\n%s", alt)
 	}

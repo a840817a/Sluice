@@ -1,13 +1,11 @@
 package httpapi
 
 import (
-	"context"
 	"encoding/xml"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	ch "github.com/a840817a/sluice/internal/channel"
 	"github.com/a840817a/sluice/internal/config"
@@ -22,36 +20,21 @@ func TestVODTransitionWritesResolvableLocalManifest(t *testing.T) {
 	origin := startClearDASHOrigin(t)
 
 	dataDir := t.TempDir()
-	cfg := config.Config{
-		Server: config.ServerConfig{BaseURL: "http://gw.test"},
-		Store:  config.StoreConfig{DataDir: dataDir},
-		Worker: config.WorkerConfig{FetchWorkers: 2, MaxRetriesStatic: 2},
-		Window: config.WindowConfig{Depth: time.Hour},
-	}
-
-	mgr := newTestManager(t, cfg)
-	t.Cleanup(func() { _ = mgr.Stop("localsnap") })
-
-	if _, err := createChannel(mgr, context.Background(), "localsnap", ch.Config{
+	f := newFixture(t, withDataDir(dataDir), withConfig(func(c *config.Config) {
+		c.Worker = config.WorkerConfig{FetchWorkers: 2, MaxRetriesStatic: 2}
+	}))
+	f.createChannel("localsnap", ch.Config{
 		SourceURL: origin.URL + "/manifest.mpd",
 		Enabled:   true,
-	}); err != nil {
-		t.Fatalf("start: %v", err)
-	}
+	})
 
 	channelDir := filepath.Join(dataDir, "localsnap")
 	localPath := filepath.Join(channelDir, "local.mpd")
 
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		if _, err := os.Stat(localPath); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no local manifest at %s after 30s (channel mode %v)", localPath, mgr.Get("localsnap").Serving().Mode)
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	waitFor(t, "the local manifest at "+localPath, func() bool {
+		_, err := os.Stat(localPath)
+		return err == nil
+	})
 
 	data, err := os.ReadFile(localPath)
 	if err != nil {

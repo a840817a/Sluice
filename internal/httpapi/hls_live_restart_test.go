@@ -1,12 +1,9 @@
 package httpapi
 
 import (
-	"net/http"
 	"strings"
 	"testing"
 	"time"
-
-	ch "github.com/a840817a/sluice/internal/channel"
 )
 
 // TestHLSLiveRestartResumesWithoutCollapse is a regression test.
@@ -17,29 +14,23 @@ import (
 // disk as duplicate index entries, and the playlist — which requires a strictly
 // contiguous run — collapses to a single segment.
 func TestHLSLiveRestartResumesWithoutCollapse(t *testing.T) {
-	dataDir := t.TempDir()
 	origin := startHLSOrigin(t, 4) // static 4-segment live playlist (no ENDLIST)
 
-	h1 := boot(t, dataDir)
-	if err := h1.store.Put("live1", ch.Config{
-		SourceType: ch.SourceHLS,
-		SourceURL:  origin.URL + "/master.m3u8",
-		Enabled:    true,
-	}); err != nil {
-		t.Fatalf("put: %v", err)
-	}
-	h1.start(t)
-	h1.waitForSegments(t, "live1", 4)
-	h1.stop("live1")
+	const playlist = "/v1/channels/live1/media/v0.m3u8"
+	f := newFixture(t, withStoredChannel("live1", hlsChannelConfig(origin.URL)))
+	f.waitPlaylist(playlist, 4)
 
-	h2 := boot(t, dataDir)
-	h2.start(t)
-	t.Cleanup(func() { h2.stop("live1") })
+	f = f.reboot()
 
-	// Let the watcher complete its first re-poll (and any erroneous re-fetch).
-	time.Sleep(2 * time.Second)
+	// Let the watcher complete its first re-poll (and any erroneous re-fetch):
+	// the playlist must hold four segments throughout.
+	stays(t, "the restored playlist to list 4 segments", 2*time.Second, func() bool {
+		_, body := f.get(playlist)
+		return strings.Count(string(body), "#EXTINF:") == 4
+	})
 
-	_, body := h2.playlist(t, "live1")
+	_, b := f.get(playlist)
+	body := string(b)
 
 	if n := strings.Count(body, "#EXTINF:"); n != 4 {
 		t.Fatalf("after restart the live playlist has %d segments, want 4 — it either collapsed or duplicated:\n%s", n, body)
@@ -61,10 +52,7 @@ func TestHLSLiveRestartResumesWithoutCollapse(t *testing.T) {
 	}
 
 	// The channel must keep running (a live channel, not terminated).
-	w := executeRequest(h2.srv.handleMediaPlaylist, http.MethodGet,
-		"/v1/channels/live1/media/v0.m3u8",
-		map[string]string{"channelID": "live1", "playlist": "v0.m3u8"})
-	if strings.Contains(w.Body.String(), "#EXT-X-ENDLIST") {
+	if strings.Contains(body, "#EXT-X-ENDLIST") {
 		t.Error("live channel came back terminated after restart")
 	}
 }

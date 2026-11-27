@@ -1,17 +1,14 @@
 package httpapi
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	ch "github.com/a840817a/sluice/internal/channel"
-	"github.com/a840817a/sluice/internal/config"
 )
 
 // tsSegment builds a deterministic but distinct MPEG-TS payload for segment n,
@@ -71,45 +68,13 @@ func startHLSOrigin(t *testing.T, segCount int) *httptest.Server {
 	return srv
 }
 
-// waitForPlaylist polls the media playlist handler until it advertises want
-// segments, or fails the test.
-func waitForPlaylist(t *testing.T, srv *Server, channelID, repID string, want int) string {
-	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
-	var body string
-	for time.Now().Before(deadline) {
-		w := executeRequest(srv.handleMediaPlaylist, http.MethodGet,
-			"/v1/channels/"+channelID+"/media/"+repID+".m3u8",
-			map[string]string{"channelID": channelID, "playlist": repID + ".m3u8"})
-		body = w.Body.String()
-		if w.Code == http.StatusOK && strings.Count(body, "#EXTINF:") >= want {
-			return body
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	t.Fatalf("timed out waiting for %d segments; last playlist (code shown above):\n%s", want, body)
-	return ""
-}
-
-// startHLSChannel boots a gateway against an HLS origin and returns the server.
-func startHLSChannel(t *testing.T, originURL string) (*Server, config.Config) {
-	t.Helper()
-	cfg := config.Config{
-		Server: config.ServerConfig{BaseURL: "http://gw.test"},
-		Store:  config.StoreConfig{DataDir: t.TempDir()},
-		Worker: config.WorkerConfig{FetchWorkers: 2, MaxRetriesStatic: 2},
-		Window: config.WindowConfig{Depth: time.Hour},
-	}
-	mgr := newTestManager(t, cfg)
-	if _, err := createChannel(mgr, context.Background(), "hls1", ch.Config{
+// hlsChannelConfig is an enabled HLS channel on the origin at originURL.
+func hlsChannelConfig(originURL string) ch.Config {
+	return ch.Config{
 		SourceType: ch.SourceHLS,
 		SourceURL:  originURL + "/master.m3u8",
 		Enabled:    true,
-	}); err != nil {
-		t.Fatalf("start HLS channel: %v", err)
 	}
-	t.Cleanup(func() { _ = mgr.Stop("hls1") })
-	return NewServer(cfg, mgr), cfg
 }
 
 // TestHLSEndToEndTSPassthrough drives the whole Phase 1 path: an HLS origin
@@ -117,9 +82,10 @@ func startHLSChannel(t *testing.T, originURL string) (*Server, config.Config) {
 // segment bytes untouched.
 func TestHLSEndToEndTSPassthrough(t *testing.T) {
 	origin := startHLSOrigin(t, 3)
-	srv, _ := startHLSChannel(t, origin.URL)
+	f := newFixture(t)
+	f.createChannel("hls1", hlsChannelConfig(origin.URL))
 
-	body := waitForPlaylist(t, srv, "hls1", "v0", 3)
+	body := f.waitPlaylist("/v1/channels/hls1/media/v0.m3u8", 3)
 
 	// --- media playlist ---
 	for _, want := range []string{
@@ -145,12 +111,11 @@ func TestHLSEndToEndTSPassthrough(t *testing.T) {
 	}
 
 	// --- master playlist ---
-	w := executeRequest(srv.handleMasterPlaylist, http.MethodGet,
-		"/v1/channels/hls1/master.m3u8", map[string]string{"channelID": "hls1"})
-	if w.Code != http.StatusOK {
-		t.Fatalf("master playlist: got %d: %s", w.Code, w.Body.String())
+	code, masterBody := f.get("/v1/channels/hls1/master.m3u8")
+	if code != http.StatusOK {
+		t.Fatalf("master playlist: got %d: %s", code, masterBody)
 	}
-	master := w.Body.String()
+	master := string(masterBody)
 	for _, want := range []string{
 		"#EXT-X-INDEPENDENT-SEGMENTS",
 		"BANDWIDTH=800000",
@@ -166,9 +131,7 @@ func TestHLSEndToEndTSPassthrough(t *testing.T) {
 	// --- byte-for-byte segment passthrough ---
 	for n := 0; n < 3; n++ {
 		segFile := fmt.Sprintf("%d.ts", n)
-		w := executeRequest(srv.handleSegment, http.MethodGet,
-			"/v1/channels/hls1/segments/0/v0/"+segFile,
-			map[string]string{"channelID": "hls1", "periodID": "0", "repID": "v0", "segFile": segFile})
+		w := f.do(httptest.NewRequest(http.MethodGet, "/v1/channels/hls1/segments/0/v0/"+segFile, nil))
 		if w.Code != http.StatusOK {
 			t.Fatalf("segment %s: got %d", segFile, w.Code)
 		}
@@ -186,13 +149,12 @@ func TestHLSEndToEndTSPassthrough(t *testing.T) {
 // never served as DASH, since that would require remuxing.
 func TestHLSChannelRejectsDASHOutput(t *testing.T) {
 	origin := startHLSOrigin(t, 2)
-	srv, _ := startHLSChannel(t, origin.URL)
-	waitForPlaylist(t, srv, "hls1", "v0", 2)
+	f := newFixture(t)
+	f.createChannel("hls1", hlsChannelConfig(origin.URL))
+	f.waitPlaylist("/v1/channels/hls1/media/v0.m3u8", 2)
 
-	w := executeRequest(srv.handleManifest, http.MethodGet,
-		"/v1/channels/hls1/manifest.mpd", map[string]string{"channelID": "hls1"})
-	if w.Code != http.StatusNotFound {
-		t.Errorf("manifest.mpd for a TS HLS channel: got %d, want 404", w.Code)
+	if code, _ := f.get("/v1/channels/hls1/manifest.mpd"); code != http.StatusNotFound {
+		t.Errorf("manifest.mpd for a TS HLS channel: got %d, want 404", code)
 	}
 }
 
@@ -200,14 +162,12 @@ func TestHLSChannelRejectsDASHOutput(t *testing.T) {
 // empty playlist that a player would treat as a valid but stalled stream.
 func TestHLSUnknownRepIs404(t *testing.T) {
 	origin := startHLSOrigin(t, 2)
-	srv, _ := startHLSChannel(t, origin.URL)
-	waitForPlaylist(t, srv, "hls1", "v0", 2)
+	f := newFixture(t)
+	f.createChannel("hls1", hlsChannelConfig(origin.URL))
+	f.waitPlaylist("/v1/channels/hls1/media/v0.m3u8", 2)
 
-	w := executeRequest(srv.handleMediaPlaylist, http.MethodGet,
-		"/v1/channels/hls1/media/nope.m3u8",
-		map[string]string{"channelID": "hls1", "playlist": "nope.m3u8"})
-	if w.Code != http.StatusNotFound {
-		t.Errorf("unknown rep: got %d, want 404", w.Code)
+	if code, _ := f.get("/v1/channels/hls1/media/nope.m3u8"); code != http.StatusNotFound {
+		t.Errorf("unknown rep: got %d, want 404", code)
 	}
 }
 
@@ -255,21 +215,13 @@ func startHLSVODOrigin(t *testing.T, segCount int) *httptest.Server {
 // being present on disk.
 func TestHLSVODKeepsItsSegments(t *testing.T) {
 	origin := startHLSVODOrigin(t, 4)
-	srv, _ := startHLSChannel(t, origin.URL)
+	f := newFixture(t)
+	f.createChannel("hls1", hlsChannelConfig(origin.URL))
 
-	// Wait for the channel to settle into VOD (the transition is asynchronous).
-	deadline := time.Now().Add(20 * time.Second)
-	var body string
-	for time.Now().Before(deadline) {
-		w := executeRequest(srv.handleMediaPlaylist, http.MethodGet,
-			"/v1/channels/hls1/media/v0.m3u8",
-			map[string]string{"channelID": "hls1", "playlist": "v0.m3u8"})
-		body = w.Body.String()
-		if strings.Contains(body, "#EXT-X-ENDLIST") {
-			break
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
+	// The transition to VOD is asynchronous.
+	f.waitVODReady("hls1")
+	_, playlist := f.get("/v1/channels/hls1/media/v0.m3u8")
+	body := string(playlist)
 
 	if !strings.Contains(body, "#EXT-X-ENDLIST") {
 		t.Fatalf("channel never reached VOD:\n%s", body)
@@ -281,13 +233,11 @@ func TestHLSVODKeepsItsSegments(t *testing.T) {
 		t.Errorf("VOD playlist advertises a zero target duration:\n%s", body)
 	}
 	// Segments must still be served after the transition.
-	w := executeRequest(srv.handleSegment, http.MethodGet,
-		"/v1/channels/hls1/segments/0/v0/0.ts",
-		map[string]string{"channelID": "hls1", "periodID": "0", "repID": "v0", "segFile": "0.ts"})
-	if w.Code != http.StatusOK {
-		t.Errorf("segment after VOD transition: got %d, want 200", w.Code)
+	code, seg := f.get("/v1/channels/hls1/segments/0/v0/0.ts")
+	if code != http.StatusOK {
+		t.Errorf("segment after VOD transition: got %d, want 200", code)
 	}
-	if got := w.Body.Bytes(); string(got) != string(tsSegment(0)) {
+	if string(seg) != string(tsSegment(0)) {
 		t.Error("segment corrupted across the VOD transition")
 	}
 }
@@ -296,11 +246,11 @@ func TestHLSVODKeepsItsSegments(t *testing.T) {
 // channel serves without having to guess its protocol.
 func TestHealthAdvertisesPlayableURL(t *testing.T) {
 	origin := startHLSOrigin(t, 2)
-	srv, _ := startHLSChannel(t, origin.URL)
-	waitForPlaylist(t, srv, "hls1", "v0", 2)
+	f := newFixture(t)
+	f.createChannel("hls1", hlsChannelConfig(origin.URL))
+	f.waitPlaylist("/v1/channels/hls1/media/v0.m3u8", 2)
 
-	w := executeRequest(srv.handleChannelHealth, http.MethodGet,
-		"/v1/channels/hls1/health", map[string]string{"channelID": "hls1"})
+	w := f.do(httptest.NewRequest(http.MethodGet, "/v1/channels/hls1/health", nil))
 	if w.Code != http.StatusOK {
 		t.Fatalf("health: got %d", w.Code)
 	}
@@ -323,20 +273,13 @@ func TestHealthAdvertisesPlayableURL(t *testing.T) {
 // MPD has not been fetched yet reports its HLS output as not-ready (503) rather
 // than unavailable — clear DASH sources are serveable as HLS once discovered.
 func TestDASHChannelHLSNotReadyBeforeMPD(t *testing.T) {
-	cfg := config.Config{Store: config.StoreConfig{DataDir: t.TempDir()}}
-	mgr := newTestManager(t, cfg)
-	if _, err := createChannel(mgr, context.Background(), "dash1", ch.Config{
+	f := newFixture(t)
+	f.createChannel("dash1", ch.Config{
 		SourceURL: "http://127.0.0.1:0/live.mpd", // unreachable: never becomes ready
 		Enabled:   true,
-	}); err != nil {
-		t.Fatalf("start channel: %v", err)
-	}
-	t.Cleanup(func() { _ = mgr.Stop("dash1") })
-	srv := NewServer(cfg, mgr)
+	})
 
-	w := executeRequest(srv.handleMasterPlaylist, http.MethodGet,
-		"/v1/channels/dash1/master.m3u8", map[string]string{"channelID": "dash1"})
-	if w.Code != http.StatusServiceUnavailable {
-		t.Errorf("master.m3u8 for a not-yet-discovered DASH channel: got %d, want 503", w.Code)
+	if code, _ := f.get("/v1/channels/dash1/master.m3u8"); code != http.StatusServiceUnavailable {
+		t.Errorf("master.m3u8 for a not-yet-discovered DASH channel: got %d, want 503", code)
 	}
 }
