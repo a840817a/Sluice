@@ -4,12 +4,13 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 // The modules tests import natively, loaded once before any test runs.
-let fmt, cardViewModule, cardView, channelForm;
+let fmt, cardViewModule, cardView, channelForm, dashboard;
 before(async () => {
   fmt = await import('./static/admin/js/format.mjs');
   cardViewModule = await import('./static/admin/js/card-view.mjs');
   ({ cardView } = cardViewModule);
   channelForm = await import('./static/admin/js/channel-form.mjs');
+  dashboard = await import('./static/admin/js/dashboard.mjs');
 });
 // What cardView writes to each ref of channel c, titled T.
 const view = status => cardView('c', { title: 'T' }, status).refs;
@@ -157,56 +158,115 @@ test('old create response does not reset or close a reopened add drawer', async 
   assert.equal(h.node('addForm').resets, 0);
 });
 
-function pollHarness() {
-  const timers = new Map(), requests = [], gateway = [], messages = [];
+// A poller on a clock and a fetch the test controls. fire(delay) runs the timer
+// set for that delay and returns what it returns.
+function pollerRig({ hidden = false } = {}) {
+  const timers = new Map(), requests = [], gateway = [], outages = [], renders = [];
+  const rig = { hidden, recovers: 0 };
   let next = 0;
-  const ctx = vm.createContext({
-    AbortController, document: { hidden: false, getElementById: () => ({}) },
-    forms: {}, exportsUI: { renderExports() {} }, api: { listExports: () => Promise.resolve(null), listChannels(signal) {
+  const clock = {
+    setTimeout(fn, delay) { timers.set(++next, { fn, delay }); return next; },
+    clearTimeout(id) { timers.delete(id); },
+  };
+  const poller = dashboard.createPoller({
+    fetch(signal) {
       const d = deferred(); requests.push({ ...d, signal });
       signal.addEventListener('abort', () => d.reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
       return d.promise;
-    } },
-    setTimeout(fn, delay) { timers.set(++next, { fn, delay }); return next; },
-    clearTimeout(id) { timers.delete(id); }, renderCards() {}, summarize: () => ({}),
+    },
+    render: data => renders.push(data),
+    onOutage: (kind, text) => outages.push([kind, text]),
+    onRecover: () => { rig.recovers++; },
+    onHealth: ok => gateway.push(ok),
+    isHidden: () => rig.hidden,
+    clock,
   });
-  vm.runInContext(source('main.js').split('// ── boot')[0], ctx);
-  ctx.setGateway = ok => gateway.push(ok);
-  ctx.showMsg = text => messages.push(text);
-  ctx.clearMsg = () => {};
-  ctx.renderSummary = () => {}; ctx.applyFilter = () => {};
-  const loadFailed = [];
-  ctx.showLoadFailed = reason => loadFailed.push(reason);
-  return { ctx, timers, requests, gateway, messages, loadFailed };
+  const delays = () => [...timers.values()].map(t => t.delay);
+  const fire = delay => {
+    const [id, t] = [...timers.entries()].find(([, x]) => x.delay === delay);
+    timers.delete(id);
+    return t.fn();
+  };
+  return Object.assign(rig, { poller, requests, gateway, outages, renders, delays, fire });
 }
+const polled = { channels: {}, exports: null };
 
 test('hung poll times out, reports outage, and resumes after retry', async () => {
-  const h = pollHarness();
-  const pending = h.ctx.poll();
-  const deadline = [...h.timers.entries()].find(([, t]) => t.delay === 10000);
-  assert.ok(deadline, 'poll must have a deadline');
-  h.timers.delete(deadline[0]); deadline[1].fn(); await pending;
+  const h = pollerRig();
+  const pending = h.poller.start();
+  assert.ok(h.delays().includes(10000), 'poll must have a deadline');
+  h.fire(10000); await pending;
   assert.equal(h.requests[0].signal.aborted, true);
   assert.deepEqual(h.gateway, [false]);
-  assert.deepEqual(h.loadFailed, ['取得頻道狀態逾時'], 'the list says why');
-  assert.equal(h.messages.length, 0, 'and the toast does not repeat it');
-  const retry = [...h.timers.entries()].find(([, t]) => t.delay === 5000);
-  assert.ok(retry);
-  h.timers.delete(retry[0]); const recovered = retry[1].fn();
-  h.requests[1].resolve({}); await recovered;
+  assert.deepEqual(h.outages, [['load-failed', '取得頻道狀態逾時']], 'the list says why, and the toast does not repeat it');
+  assert.deepEqual(h.delays(), [5000]);
+  const recovered = h.fire(5000);
+  h.requests[1].resolve(polled); await recovered;
   assert.deepEqual(h.gateway, [false, true]);
-  assert.deepEqual([...h.timers.values()].map(t => t.delay), [2000]);
+  assert.deepEqual(h.delays(), [2000]);
+  assert.deepEqual(h.renders, [polled]);
 });
 
 test('superseding a poll is silent and clears its deadline', async () => {
-  const h = pollHarness();
-  const old = h.ctx.poll(); const current = h.ctx.poll();
+  const h = pollerRig();
+  const old = h.poller.start();
+  h.poller.now();
+  const current = h.fire(0);
   await old;
   assert.equal(h.requests[0].signal.aborted, true);
   assert.deepEqual(h.gateway, []);
-  h.requests[1].resolve({}); await current;
+  h.requests[1].resolve(polled); await current;
   assert.deepEqual(h.gateway, [true]);
-  assert.deepEqual([...h.timers.values()].map(t => t.delay), [2000]);
+  assert.deepEqual(h.delays(), [2000]);
+});
+
+test('retryDelay is 5s, 10s, then 15s', () => {
+  assert.deepEqual([1, 2, 3, 4, 10].map(dashboard.retryDelay), [5000, 10000, 15000, 15000, 15000]);
+});
+
+test('an outage is announced once and recovery once, with the backoff widening meanwhile', async () => {
+  const h = pollerRig();
+  const first = h.poller.start();
+  h.requests[0].resolve(polled); await first;
+  const failing = [];
+  let wait = 2000;
+  for (let i = 1; i <= 3; i++) {
+    const next = h.fire(wait);
+    h.requests[i].reject(new Error('HTTP 502')); await next;
+    wait = h.delays()[0];
+    failing.push(wait);
+  }
+  assert.deepEqual(failing, [5000, 10000, 15000]);
+  assert.deepEqual(h.outages, [['toast', 'gateway 回應異常（HTTP 502），將持續重試…']], 'one notice for the whole outage');
+  assert.equal(h.recovers, 0);
+  const back = h.fire(15000);
+  h.requests[4].resolve(polled); await back;
+  assert.equal(h.recovers, 1);
+  const again = h.fire(2000);
+  h.requests[5].resolve(polled); await again;
+  assert.equal(h.recovers, 1, 'an ordinary success is not a recovery');
+  const down = h.fire(2000);
+  h.requests[6].reject(new Error('HTTP 502')); await down;
+  assert.equal(h.outages.length, 2, 'the next outage is announced again');
+});
+
+test('a hidden tab sends no request, and the next tick after it returns does', async () => {
+  const h = pollerRig({ hidden: true });
+  await h.poller.start();
+  assert.equal(h.requests.length, 0);
+  assert.deepEqual(h.delays(), [2000]);
+  h.hidden = false;
+  h.fire(2000);
+  assert.equal(h.requests.length, 1);
+});
+
+test('stopping aborts the request in flight and schedules nothing more', async () => {
+  const h = pollerRig();
+  const pending = h.poller.start();
+  h.poller.stop(); await pending;
+  assert.equal(h.requests[0].signal.aborted, true);
+  assert.deepEqual(h.delays(), []);
+  assert.deepEqual(h.gateway, []);
 });
 
 test('the delete dialog starts on its safe choice and hands focus back on close', () => {
@@ -229,31 +289,26 @@ test('the delete dialog starts on its safe choice and hands focus back on close'
 });
 
 test('the 需要處理 tile toggles the 異常 filter and stays in step with the pills', () => {
-  const pills = ['all', 'live', 'degraded'].map(f => Object.assign(fakeEl('button'), { dataset: { filter: f } }));
-  const chips = Object.assign(fakeEl(), { querySelectorAll: () => pills });
-  const tile = fakeEl('button'), search = fakeEl('input');
-  const nodes = { filters: chips, degradedTile: tile, search };
-  const ctx = vm.createContext({ document: { hidden: false, getElementById: id => nodes[id] }, forms: {}, exportsUI: {} });
-  vm.runInContext(source('main.js').split('// ── boot')[0], ctx);
-  let applied = 0;
-  ctx.applyFilter = () => { applied++; };
-  ctx.initFilters();
-  const on = () => pills.filter(p => p.classList.contains('on')).map(p => p.dataset.filter);
-  const active = () => vm.runInContext('activeFilter', ctx);
+  const { nextFilter } = dashboard;
+  assert.equal(nextFilter('all', 'tile'), 'degraded');
+  assert.equal(nextFilter('degraded', 'tile'), 'all', 'a second click goes back to all channels');
+  assert.equal(nextFilter('live', 'tile'), 'degraded');
+  assert.equal(nextFilter('degraded', 'live'), 'live', 'choosing another pill releases the tile');
+  assert.equal(nextFilter('degraded', 'degraded'), 'degraded', 'the 異常 pill itself does not toggle');
+});
 
-  tile.listeners.click();
-  assert.equal(active(), 'degraded');
-  assert.deepEqual(on(), ['degraded']);
-  assert.equal(tile.attrs['aria-pressed'], 'true');
-  tile.listeners.click();
-  assert.equal(active(), 'all', 'a second click goes back to all channels');
-  assert.deepEqual(on(), ['all']);
-  assert.equal(tile.attrs['aria-pressed'], 'false');
-  tile.listeners.click();
-  chips.listeners.click({ target: { closest: () => pills[1] } });
-  assert.equal(active(), 'live');
-  assert.equal(tile.attrs['aria-pressed'], 'false', 'choosing another pill releases the tile');
-  assert.equal(applied, 4);
+test('a card shows when it passes the chip and the search', () => {
+  const { matchesFilter } = dashboard;
+  const card = { mode: 'static_ingesting', degraded: false, search: 'sports 體育台' };
+  assert.equal(matchesFilter(card, 'all', ''), true);
+  assert.equal(matchesFilter(card, 'ingesting', ''), true);
+  assert.equal(matchesFilter(card, 'live', ''), false);
+  assert.equal(matchesFilter(card, 'degraded', ''), false);
+  assert.equal(matchesFilter({ ...card, degraded: true }, 'degraded', ''), true);
+  assert.equal(matchesFilter(card, 'all', 'sport'), true);
+  assert.equal(matchesFilter(card, 'all', 'news'), false);
+  assert.equal(matchesFilter(card, 'live', 'sport'), false, 'both must pass');
+  assert.equal(matchesFilter({ ...card, search: undefined }, 'all', 'x'), false);
 });
 
 test('field visibility follows source type and key mode', () => {
@@ -881,38 +936,45 @@ test('confirmations name the channel by title and warn before a window-only rest
 });
 
 test('the very first failed poll replaces the loading placeholder; later ones do not', async () => {
-  const h = pollHarness();
-  const first = h.ctx.poll();
+  const h = pollerRig();
+  const first = h.poller.start();
   h.requests[0].reject(new Error('HTTP 502')); await first;
-  assert.deepEqual(h.loadFailed, ['gateway 回應異常（HTTP 502）']);
-  assert.equal(h.messages.length, 0, 'before anything loaded, the list alone says it');
+  assert.deepEqual(h.outages, [['load-failed', 'gateway 回應異常（HTTP 502）']], 'before anything loaded, the list alone says it');
 
-  const ok = h.ctx.poll();
-  h.requests[1].resolve({}); await ok;
-  const again = h.ctx.poll();
+  const ok = h.fire(5000);
+  h.requests[1].resolve(polled); await ok;
+  const again = h.fire(2000);
   h.requests[2].reject(new Error('HTTP 502')); await again;
-  assert.equal(h.loadFailed.length, 1, 'once something has loaded, the list stays');
-  assert.deepEqual(h.messages, ['gateway 回應異常（HTTP 502），將持續重試…'], 'and the outage goes to the toast');
+  assert.equal(h.outages.filter(([kind]) => kind === 'load-failed').length, 1, 'once something has loaded, the list stays');
+  assert.deepEqual(h.outages.slice(1), [['toast', 'gateway 回應異常（HTTP 502），將持續重試…']], 'and the outage goes to the toast');
 });
 
 test('summary colours appear only above zero', () => {
-  const els = new Map();
-  const el = sel => { if (!els.has(sel)) els.set(sel, Object.assign(fakeEl(), { dataset: {} })); return els.get(sel); };
-  const ctx = vm.createContext({ document: { querySelector: el, getElementById: () => ({}) }, forms: {}, exportsUI: {}, fmt });
-  vm.runInContext(source('main.js').split('// ── boot')[0], ctx);
-  const sum = (running, degraded) => ctx.renderSummary({
+  const sum = (running, degraded) => dashboard.summaryView({
     total: 2, running, degraded, degradedNames: [], bytesPerSec: 0, segments: 0, bytes: 0,
     live: 0, ingesting: 0, vod: 0, stopped: 0,
   });
-  const has = (sel, c) => el(sel).classList.contains(c);
-  sum(0, 0);
-  assert.equal(has('[data-sum="running"]', 'ok'), false);
-  assert.equal(has('[data-sum="degraded"]', 'err'), false);
-  assert.equal(has('[data-filter="degraded"]', 'none'), true);
-  sum(2, 1);
-  assert.equal(has('[data-sum="running"]', 'ok'), true);
-  assert.equal(has('[data-sum="degraded"]', 'err'), true);
-  assert.equal(has('[data-filter="degraded"]', 'none'), false);
+  const idle = sum(0, 0);
+  assert.equal(idle.running.hot, false);
+  assert.equal(idle.degraded.hot, false);
+  assert.equal(idle['count.degraded'].hot, false);
+  const busy = sum(2, 1);
+  assert.equal(busy.running.hot, true);
+  assert.equal(busy.degraded.hot, true);
+  assert.equal(busy['count.degraded'].hot, true);
+});
+
+test('the summary tiles say numbers, names, rate and storage as text', () => {
+  const v = dashboard.summaryView({
+    total: 1234, running: 2, degraded: 2, degradedNames: ['甲', 'b'], bytesPerSec: 2048, segments: 3, bytes: 1024,
+    live: 1, ingesting: 0, vod: 1, stopped: 0,
+  });
+  assert.deepEqual([v.total.text, v.degradedNames.text, v.throughput.text, v.stored.text], ['1,234', '甲、b', '2.0 KiB/s', '3 段 · 1.0 KiB']);
+  assert.equal(v['count.live'].text, '1');
+  assert.equal(v['count.stopped'].text, '0');
+  const none = dashboard.summaryView({ total: 0, running: 0, degraded: 0, degradedNames: [], bytesPerSec: 0, segments: 0, bytes: 0, live: 0, ingesting: 0, vod: 0, stopped: 0 });
+  assert.equal(none.throughput.text, '—');
+  assert.equal(none.stored.text, '');
 });
 
 test('the confirm dialog resolves on its buttons, Escape and the overlay, and hands focus back', async () => {
@@ -922,13 +984,12 @@ test('the confirm dialog resolves on its buttons, Escape and the overlay, and ha
   el('confirmOverlay').querySelector = sel => (sel === '[data-autofocus]' ? cancel : null);
   const docListeners = {};
   const trigger = { isConnected: true, focused: 0, focus() { this.focused++; } };
-  const ctx = vm.createContext({
+  const ctx = domHarness('dialog.js', {
     document: {
       getElementById: el, createElement: fakeEl, activeElement: trigger,
       addEventListener(type, fn) { docListeners[type] = fn; },
     },
   });
-  vm.runInContext(source('dialog.js'), ctx);
   ctx.initDialog();
   const click = target => el('confirmOverlay').listeners.click({ target });
   const button = kind => ({ closest: sel => (sel === '[data-confirm]' ? { dataset: { confirm: kind } } : null) });
@@ -975,34 +1036,23 @@ test('a field error on a radio group marks its segmented box and focuses the che
   assert.equal(h.ctx.fieldTarget(undefined), null);
 });
 
-// main.js with a fake DOM for the toast, real showMsg/clearMsg and a
-// controllable poll, for what pollHarness stubs out.
-function toastHarness() {
+// toast.js on a fake document, with the timers it sets recorded.
+function toastDom() {
   const els = {};
   const el = id => (els[id] ||= Object.assign(fakeEl(), { id, dataset: {} }));
   el('msg').hidden = true;
-  const timers = new Map(), requests = [];
+  const timers = new Map();
   let next = 0;
-  const ctx = vm.createContext({
-    AbortController,
-    document: { hidden: false, getElementById: el, createElement: tag => fakeEl(tag), querySelector: () => fakeEl() },
-    forms: {}, exportsUI: { renderExports() {} },
-    api: { listExports: () => Promise.resolve(null), listChannels(signal) {
-      const d = deferred(); requests.push(d);
-      signal.addEventListener('abort', () => d.reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
-      return d.promise;
-    } },
+  const ctx = domHarness('toast.js', {
+    document: { getElementById: el },
     setTimeout(fn, delay) { timers.set(++next, { fn, delay }); return next; },
-    clearTimeout(id) { timers.delete(id); }, renderCards() {}, summarize: () => ({}), fmt,
+    clearTimeout(id) { timers.delete(id); },
   });
-  vm.runInContext(source('main.js').split('// ── boot')[0], ctx);
-  ctx.renderSummary = () => {}; ctx.applyFilter = () => {}; ctx.setGateway = () => {};
-  ctx.showLoadFailed = () => {};
-  return { ctx, el, timers, requests };
+  return { ctx, el, timers };
 }
 
 test('the toast shows untranslated server words on their own line, and errors stay until closed', () => {
-  const h = toastHarness();
+  const h = toastDom();
   h.ctx.showMsg('還原直播失敗。', 'err', { detail: 'channel is not in VOD mode' });
   assert.equal(h.el('msg').hidden, false);
   assert.equal(h.el('msgText').textContent, '還原直播失敗。');
@@ -1015,27 +1065,24 @@ test('the toast shows untranslated server words on their own line, and errors st
   assert.deepEqual([...h.timers.values()].map(t => t.delay), [4000], 'success clears itself');
 });
 
-test('poll failures read as causes, and recovery clears only the outage notice', async () => {
-  const h = toastHarness();
-  const reason = (err, timedOut = false) => h.ctx.pollErrorText(err, timedOut);
+test('poll failures read as causes, and recovery clears only the outage notice', () => {
+  const reason = (err, timedOut = false) => dashboard.pollErrorText(err, timedOut);
   assert.equal(reason(new Error('x'), true), '取得頻道狀態逾時，將持續重試…');
-  // fetch's TypeError comes from the page's own realm, so build it in the vm.
-  assert.equal(reason(vm.runInContext("new TypeError('Failed to fetch')", h.ctx)), '無法連線到 gateway（可能正在重啟或已停止），將持續重試…');
+  assert.equal(reason(new TypeError('Failed to fetch')), '無法連線到 gateway（可能正在重啟或已停止），將持續重試…');
   assert.equal(reason(Object.assign(new Error('unauthorized'), { status: 401 })), '登入已失效，正在前往登入頁…',
     'no "retrying" when the page is leaving for the login page');
   assert.equal(reason(new Error('HTTP 502')), 'gateway 回應異常（HTTP 502），將持續重試…');
   assert.equal(reason(new Error('disk on fire')), '無法取得頻道狀態：disk on fire，將持續重試…');
 
-  const tick = () => new Promise(r => setImmediate(r));
-  const loaded = h.ctx.poll(); h.requests[0].resolve({}); await loaded;
-  const down = h.ctx.poll(); h.requests[1].reject(new Error('HTTP 502')); await down;
-  assert.equal(h.el('msgText').textContent, 'gateway 回應異常（HTTP 502），將持續重試…');
-  const back = h.ctx.poll(); h.requests[2].resolve({}); await back; await tick();
+  const h = toastDom();
+  const outage = reason(new Error('HTTP 502'));
+  h.ctx.showMsg(outage, 'err', { sticky: true });
+  h.ctx.clearMsgIf(outage);
   assert.equal(h.el('msg').hidden, true, 'recovery clears the outage notice');
 
-  const down2 = h.ctx.poll(); h.requests[3].reject(new Error('HTTP 502')); await down2;
+  h.ctx.showMsg(outage, 'err', { sticky: true });
   h.ctx.showMsg('重啟失敗。', 'err', { detail: 'boom' }); // the operator acts meanwhile
-  const back2 = h.ctx.poll(); h.requests[4].resolve({}); await back2;
+  h.ctx.clearMsgIf(outage);
   assert.equal(h.el('msg').hidden, false, 'an unrelated error the operator has not read stays');
   assert.equal(h.el('msgText').textContent, '重啟失敗。');
 });
