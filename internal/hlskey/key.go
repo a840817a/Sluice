@@ -120,36 +120,48 @@ func NewCache(client *http.Client, origin *fetch.Origin, storePath string) *Cach
 }
 
 // Get returns the content key at uri, fetching it at most once.
+//
+// A fetch runs under the context of whoever started it. A caller that only
+// waits on it must not inherit that caller's cancellation (a player that
+// disconnected, say): when the shared fetch ends in context.Canceled while the
+// waiter's own context is live, the waiter fetches for itself.
 func (c *Cache) Get(ctx context.Context, uri string) ([]byte, error) {
-	c.mu.Lock()
-	e, ok := c.entries[uri]
-	if ok {
-		c.mu.Unlock()
-		select {
-		case <-e.done:
-			return e.key, e.err
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-	e = &entry{done: make(chan struct{})}
-	c.entries[uri] = e
-	c.mu.Unlock()
-
-	key, err := c.fetch(ctx, uri)
-	e.key, e.err = key, err
-	close(e.done)
-
-	// A failure must not be remembered as an answer, or a transient key-server
-	// outage would poison the channel until restart.
-	if err != nil {
+	for {
 		c.mu.Lock()
-		delete(c.entries, uri)
+		e, ok := c.entries[uri]
+		if ok {
+			c.mu.Unlock()
+			select {
+			case <-e.done:
+				if errors.Is(e.err, context.Canceled) && ctx.Err() == nil {
+					continue
+				}
+				return e.key, e.err
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		e = &entry{done: make(chan struct{})}
+		c.entries[uri] = e
 		c.mu.Unlock()
-	} else {
-		c.persist()
+
+		key, err := c.fetch(ctx, uri)
+		e.key, e.err = key, err
+		// A failure must not be remembered as an answer, or a transient
+		// key-server outage would poison the channel until restart. It is
+		// forgotten before waiters wake, so a waiter that retries finds no
+		// stale entry.
+		if err != nil {
+			c.mu.Lock()
+			delete(c.entries, uri)
+			c.mu.Unlock()
+		}
+		close(e.done)
+		if err == nil {
+			c.persist()
+		}
+		return key, err
 	}
-	return key, err
 }
 
 func (c *Cache) fetch(ctx context.Context, uri string) ([]byte, error) {
@@ -265,15 +277,24 @@ func (c *Cache) Checkpoint(ctx context.Context, requiredURIs []string) error {
 	if c.storePath == "" {
 		return errors.New("HLS key store path is not configured")
 	}
+	// Every key is attempted and whatever was fetched is written, even when
+	// some failed (ADR-0004): a partial key store beats none. When none was
+	// fetched there is nothing to write, and the store file is left alone.
+	var errs []error
+	got := 0
 	for _, uri := range requiredURIs {
 		if _, err := c.Get(ctx, uri); err != nil {
-			return fmt.Errorf("fetch required HLS key %q: %w", uri, err)
+			errs = append(errs, fmt.Errorf("fetch required HLS key %q: %w", uri, err))
+			continue
+		}
+		got++
+	}
+	if got > 0 {
+		if err := c.writeStore(true); err != nil {
+			errs = append(errs, fmt.Errorf("durably write HLS key store: %w", err))
 		}
 	}
-	if err := c.writeStore(true); err != nil {
-		return fmt.Errorf("durably write HLS key store: %w", err)
-	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // persist records a fetched key in the on-disk store. Best-effort: a write

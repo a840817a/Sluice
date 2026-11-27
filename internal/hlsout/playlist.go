@@ -508,3 +508,16 @@ func (s *StickyTargetDuration) Get(repID string, segs []index.SegmentState) int 
 	}
 	return s.max[repID]
 }
+
+// Forget drops what was remembered for every representation whose key starts
+// with prefix, so an owner that keys by "{channel}/{rep}" can release a whole
+// channel at once.
+func (s *StickyTargetDuration) Forget(prefix string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for key := range s.max {
+		if strings.HasPrefix(key, prefix) {
+			delete(s.max, key)
+		}
+	}
+}

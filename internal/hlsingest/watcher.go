@@ -519,6 +519,10 @@ type variantState struct {
 	ptsAccum int64
 	// seen marks that at least one playlist has been processed.
 	seen bool
+	// polled marks that this goroutine has fetched at least one playlist. Unlike
+	// seen it is not seeded from the index on restart, so it is what tells a
+	// variant's first poll apart from a later one.
+	polled bool
 	// period is the period number this state belongs to.
 	period int
 	// resumed marks state seeded from the index at startup that has not yet
@@ -590,8 +594,10 @@ func (w *Watcher) pollVariant(ctx context.Context, v variant) {
 		} else {
 			w.prog.ClearSourceError()
 			// Whether this is the variant's first poll decides if its length can
-			// be trusted as a total — captured before enqueueNew, which sets seen.
-			firstPoll := !st.seen
+			// be trusted as a total. Not !seen: a variant resumed from the index
+			// starts out seen.
+			firstPoll := !st.polled
+			st.polled = true
 
 			// Record a finished playlist's length before queueing it, not after.
 			// Both the channel's mode and its segment total are derived from

@@ -175,3 +175,25 @@ func TestMediaTargetDurationNeverShrinks(t *testing.T) {
 		t.Errorf("target durations %q then %q, want 10 both times", a, b)
 	}
 }
+
+// A channel deleted and created again under the same ID is a new channel: it
+// must not be held to the target duration the old one advertised.
+func TestForgetChannelDropsItsTargetDuration(t *testing.T) {
+	g := testGenerator()
+	long := index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})
+	indextest.Publish(t, long, indextest.Segs(index.RepRef{PeriodID: "0", ASID: "0", RepID: "v0", MediaType: index.MediaVideo},
+		index.SegmentState{SegNo: 0, EndPTS: 10000, Timescale: 1000, Path: "/d/0.m4s", InitPath: "/d/init.mp4"})...)
+	if _, err := g.Media(fmp4HLSChannel(long), "v0"); err != nil {
+		t.Fatal(err)
+	}
+
+	g.ForgetChannel("c1")
+
+	later, err := g.Media(fmp4HLSChannel(hlsIndex(t, "v0", 3)), "v0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := regexp.MustCompile(`#EXT-X-TARGETDURATION:(\d+)`).FindSubmatch(later); m == nil || string(m[1]) != "4" {
+		t.Errorf("target duration after ForgetChannel = %q, want 4", m)
+	}
+}

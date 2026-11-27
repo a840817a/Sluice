@@ -3,9 +3,14 @@ package httpapi
 import (
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"testing"
 
 	ch "github.com/a840817a/sluice/internal/channel"
+	"github.com/a840817a/sluice/internal/hlsdesc"
+	"github.com/a840817a/sluice/internal/index"
+	"github.com/a840817a/sluice/internal/index/indextest"
+	"github.com/a840817a/sluice/internal/presentation"
 )
 
 func TestHandleManifest_ChannelNotFound(t *testing.T) {
@@ -66,5 +71,56 @@ func TestHandleChannelHealth_UnknownChannel(t *testing.T) {
 	}
 	if resp.ChannelID != "noexist" {
 		t.Errorf("expected channel_id=noexist, got %q", resp.ChannelID)
+	}
+}
+
+// The manager renders VOD output and the server renders live playlists; both
+// advertise a sticky target duration, and the manager clears it when a channel
+// is deleted. That only works if they are the same generator.
+func TestServerSharesTheManagersGenerator(t *testing.T) {
+	f := newFixture(t)
+	if got := NewServer(f.cfg, f.mgr).presentations; got != f.mgr.Presentations() {
+		t.Error("the server renders with its own presentation generator, not the manager's")
+	}
+}
+
+// A channel created again under a deleted one's ID is a new channel, so its
+// playlists are not held to the target duration the old one advertised.
+func TestDeleteForgetsTheChannelsAdvertisedTargetDuration(t *testing.T) {
+	f := newFixture(t, withStoredChannel("gone1", ch.Config{SourceURL: "http://origin.invalid/live.m3u8"}))
+	render := func(segSeconds int64) string {
+		ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
+		indextest.Publish(t, ci, indextest.Segs(
+			index.RepRef{PeriodID: "0", ASID: "0", RepID: "v0", MediaType: index.MediaVideo},
+			index.SegmentState{SegNo: 0, EndPTS: segSeconds * 1000, Timescale: 1000,
+				Path: "/d/0.m4s", InitPath: "/d/init.mp4"})...)
+		out, err := f.mgr.Presentations().Media(presentation.Channel{
+			ID: "gone1", Index: ci, IsHLSSource: true, ConfigIsHLS: true,
+			Tracks: presentation.Tracks{
+				Variants: []hlsdesc.Variant{{RepID: "v0", Bandwidth: 1000000}},
+				Ready:    true, ServesHLS: true, ServesDASH: true,
+			},
+		}, "v0")
+		if err != nil {
+			t.Fatalf("Media: %v", err)
+		}
+		m := regexp.MustCompile(`#EXT-X-TARGETDURATION:(\d+)`).FindSubmatch(out)
+		if m == nil {
+			t.Fatalf("no target duration in %s", out)
+		}
+		return string(m[1])
+	}
+
+	if got := render(10); got != "10" {
+		t.Fatalf("first target duration = %s, want 10", got)
+	}
+	if got := render(4); got != "10" {
+		t.Fatalf("a shorter reload advertised %s, want it held at 10", got)
+	}
+	if w := f.admin(http.MethodDelete, "/admin/api/channels/gone1", nil); w.Code >= 300 {
+		t.Fatalf("delete: %d %s", w.Code, w.Body.String())
+	}
+	if got := render(4); got != "4" {
+		t.Errorf("target duration after the channel was deleted = %s, want 4", got)
 	}
 }

@@ -594,3 +594,8 @@ func (m *Manager) StopAll() {
 		slog.Info("channel stopped", "id", id)
 	}
 }
+
+// Presentations returns the generator that renders this manager's channels.
+// The HTTP server serves live playlists through it too, so that what Delete
+// forgets is what the server remembered.
+func (m *Manager) Presentations() *presentation.Generator { return m.presentations }

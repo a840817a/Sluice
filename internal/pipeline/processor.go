@@ -104,6 +104,9 @@ func (p *Processor) SetProtection(pr Protection) { p.inits.protection = pr }
 // finished, so a caller that cancels ctx and waits for Run knows nothing is
 // still writing to the channel's key cache.
 func (p *Processor) Run(ctx context.Context, pool *fetch.Pool) {
+	// The depth gauge is per channel; do not leave a series behind for a
+	// channel that is no longer running.
+	defer metrics.BrokerDepth.DeleteLabelValues(p.channelID)
 	p.keyCtx = ctx
 	p.inits.download = pool.Fetcher()
 	defer close(p.stopped)
