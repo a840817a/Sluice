@@ -66,7 +66,7 @@ func (m *Manager) Channel(id string) (ChannelInfo, bool) {
 	if !ok {
 		return ChannelInfo{}, false
 	}
-	return m.channelInfo(id, cfg, m.Get(id)), true
+	return m.channelInfo(id, cfg, m.running(id)), true
 }
 
 // channelStatus is the status of a configured channel: rt's, or a stopped one

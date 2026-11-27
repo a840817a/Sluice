@@ -527,12 +527,15 @@ func (rt *Runtime) closeKeyStore() {
 	}
 }
 
-// Get returns the runtime for a channel, or nil if not running.
-func (m *Manager) Get(id string) *Runtime {
+// running returns the runtime for a channel, or nil if not running.
+func (m *Manager) running(id string) *Runtime {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.runtimes[id]
 }
+
+// Get returns the runtime for a channel, or nil if not running.
+func (m *Manager) Get(id string) *Runtime { return m.running(id) }
 
 // StopAll stops every running channel and waits for all of them. Used on
 // gateway shutdown.
