@@ -1,36 +1,48 @@
 package channel
 
 import (
-	"errors"
 	"fmt"
 	"net/url"
 
 	"github.com/a840817a/sluice/internal/cenc"
+	"github.com/a840817a/sluice/internal/errkind"
 )
 
-// Validate runs the checks every write path applies to a channel config.
-//
-// These are domain invariants, not HTTP concerns: what counts as a usable
-// source type, key mode, or source URL is a property of a channel, and the
-// admin API is only one caller.
-func (c Config) Validate() error {
-	if err := c.ValidateUpdate(); err != nil {
+// The checks a channel config must pass. They are domain invariants, not HTTP
+// concerns: what counts as a usable source type, key mode, or source URL is a
+// property of a channel, and the admin API is only one caller. Every error is
+// an errkind.Field naming the request field at fault, and its message is what
+// clients have always been shown.
+
+// validateCreate runs every check a new channel's config must pass.
+func validateCreate(c Config) error {
+	if err := validateOperatorFields(c); err != nil {
 		return err
 	}
 	return c.validateContentKeys()
 }
 
-// ValidateUpdate is Validate without the content key rules. An edit never
-// carries key material (the stored keys are kept), so those rules apply to
-// creation and to the stored config, not to the request.
-func (c Config) ValidateUpdate() error {
+// validateOperatorFields is validateCreate without the content key rules. An
+// edit never carries key material (the stored keys are kept), so those rules
+// apply to creation and to the stored config, not to the request.
+func validateOperatorFields(c Config) error {
 	if err := validateSourceURL(c.SourceURL); err != nil {
-		return fmt.Errorf("source_url: %w", err)
+		return err
 	}
 	if err := validateSourceType(c.SourceType); err != nil {
 		return err
 	}
 	return validateKeyMode(c.KeyMode)
+}
+
+// ValidateForAdmin lets the admin handlers keep validating requests until the
+// channel's intake does it for them: create runs validateCreate, an edit
+// validateOperatorFields.
+func ValidateForAdmin(c Config, create bool) error {
+	if create {
+		return validateCreate(c)
+	}
+	return validateOperatorFields(c)
 }
 
 // validateContentKeys checks how key_mode, source_type and content_keys fit
@@ -39,12 +51,14 @@ func (c Config) ValidateUpdate() error {
 func (c Config) validateContentKeys() error {
 	if !c.IsDASHDecrypt() {
 		if len(c.ContentKeys) > 0 {
-			return errors.New("content_keys are only allowed for a dash source with key_mode decrypt")
+			return errkind.Field(errkind.Invalid, "not_applicable", "content_keys", 0,
+				"content_keys are only allowed for a dash source with key_mode decrypt")
 		}
 		return nil
 	}
 	if len(c.ContentKeys) == 0 {
-		return errors.New("content_keys: a dash source with key_mode decrypt needs at least one key")
+		return errkind.Field(errkind.Invalid, "required", "content_keys", 0,
+			"content_keys: a dash source with key_mode decrypt needs at least one key")
 	}
 	_, err := parseContentKeys(c.ContentKeys)
 	return err
@@ -67,18 +81,20 @@ func (c Config) ContentKeySet() (cenc.KeySet, error) {
 	return set, nil
 }
 
-// parseContentKeys parses "kid:key" strings, rejecting a KID given twice. The
-// errors never contain key digits.
+// parseContentKeys parses "kid:key" strings, rejecting a KID given twice. Its
+// errors name the 1-based item at fault and never contain key digits.
 func parseContentKeys(keys []string) ([]cenc.Key, error) {
 	out := make([]cenc.Key, 0, len(keys))
 	seen := make(map[cenc.KID]bool, len(keys))
 	for i, s := range keys {
 		k, err := cenc.ParseKey(s)
 		if err != nil {
-			return nil, fmt.Errorf("content_keys[%d]: %w", i, err)
+			return nil, errkind.Field(errkind.Invalid, "malformed_key", "content_keys", i+1,
+				fmt.Sprintf("content_keys[%d]: %v", i, err))
 		}
 		if seen[k.KID] {
-			return nil, fmt.Errorf("content_keys[%d]: duplicate KID %s", i, k.KID)
+			return nil, errkind.Field(errkind.Invalid, "duplicate_kid", "content_keys", i+1,
+				fmt.Sprintf("content_keys[%d]: duplicate KID %s", i, k.KID))
 		}
 		seen[k.KID] = true
 		out = append(out, k)
@@ -94,7 +110,8 @@ func validateSourceType(s string) error {
 	case "", SourceDASH, SourceHLS:
 		return nil
 	}
-	return fmt.Errorf("source_type must be %q or %q", SourceDASH, SourceHLS)
+	return errkind.Field(errkind.Invalid, "invalid_value", "source_type", 0,
+		fmt.Sprintf("source_type must be %q or %q", SourceDASH, SourceHLS))
 }
 
 // validateKeyMode ensures the key mode is one we support. Empty
@@ -104,7 +121,8 @@ func validateKeyMode(s string) error {
 	case "", KeyModePassthrough, KeyModeDecrypt:
 		return nil
 	}
-	return fmt.Errorf("key_mode must be %q or %q", KeyModePassthrough, KeyModeDecrypt)
+	return errkind.Field(errkind.Invalid, "invalid_value", "key_mode", 0,
+		fmt.Sprintf("key_mode must be %q or %q", KeyModePassthrough, KeyModeDecrypt))
 }
 
 // validateSourceURL ensures the URL is well-formed and uses http or https only.
@@ -113,13 +131,16 @@ func validateKeyMode(s string) error {
 func validateSourceURL(rawURL string) error {
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return fmt.Errorf("invalid URL: %w", err)
+		return errkind.Field(errkind.Invalid, "invalid_url", "source_url", 0,
+			"source_url: invalid URL: "+err.Error())
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf("source_url must use http or https scheme")
+		return errkind.Field(errkind.Invalid, "unsupported_scheme", "source_url", 0,
+			"source_url: source_url must use http or https scheme")
 	}
 	if u.Host == "" {
-		return fmt.Errorf("source_url must include a host")
+		return errkind.Field(errkind.Invalid, "missing_host", "source_url", 0,
+			"source_url: source_url must include a host")
 	}
 	return nil
 }

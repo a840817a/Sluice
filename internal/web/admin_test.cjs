@@ -740,7 +740,7 @@ test('every failure code the Go side defines reads as text, not as the raw code'
 test('API validation errors read as Chinese and name their form field', () => {
   const ctx = vm.createContext({});
   vm.runInContext(source('format'), ctx);
-  const go = ['channel/errors.go', 'channel/validate.go', 'channel/content_keys.go', 'channel/config_update.go', 'channel/export.go', 'cenc/key.go']
+  const go = ['channel/errors.go', 'channel/validate.go', 'channel/intake.go', 'channel/content_keys.go', 'channel/config_update.go', 'channel/export.go', 'cenc/key.go']
     .map(f => fs.readFileSync(`${__dirname}/../${f}`, 'utf8')).join('\n');
   // Each row: a message exactly as the server words it, the phrase in the Go
   // source it comes from (so a reworded server string fails here first), and

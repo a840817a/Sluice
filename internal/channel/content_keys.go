@@ -5,11 +5,13 @@ package channel
 import (
 	"context"
 	"fmt"
+
+	"github.com/a840817a/sluice/internal/errkind"
 )
 
 // AddContentKeys appends "kid:key" pairs to a DASH decrypt channel and returns
 // the KIDs added. It is all or nothing: a KID the channel already holds fails
-// the whole request with ErrContentKeyExists and stores nothing. The running
+// the whole request with a key_exists error naming its item and stores nothing. The running
 // channel picks the keys up without a restart: AdaptationSets decided from now
 // on can use them, the conversion goroutine converts those already stored
 // encrypted that the keys complete, and a representation whose init was
@@ -30,11 +32,11 @@ func (m *Manager) AddContentKeys(ctx context.Context, id string, keys []string) 
 		return nil, ErrKeysNotApplicable
 	}
 	if len(keys) == 0 {
-		return nil, fmt.Errorf("%w: no keys given", ErrInvalidContentKeys)
+		return nil, errkind.Field(errkind.Invalid, "required", "content_keys", 0, "invalid content keys: no keys given")
 	}
 	parsed, err := parseContentKeys(keys)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalidContentKeys, err)
+		return nil, fmt.Errorf("invalid content keys: %w", err)
 	}
 
 	m.mu.RLock()
@@ -46,6 +48,7 @@ func (m *Manager) AddContentKeys(ctx context.Context, id string, keys []string) 
 	}
 
 	var dup string
+	var dupItem int
 	var damaged error
 	merged, err := m.store.Update(id, func(c *Config) {
 		have, err := c.ContentKeySet()
@@ -53,9 +56,9 @@ func (m *Manager) AddContentKeys(ctx context.Context, id string, keys []string) 
 			damaged = err
 			return
 		}
-		for _, k := range parsed {
+		for i, k := range parsed {
 			if _, ok := have[k.KID]; ok {
-				dup = k.KID.String()
+				dup, dupItem = k.KID.String(), i+1
 				return
 			}
 		}
@@ -70,7 +73,8 @@ func (m *Manager) AddContentKeys(ctx context.Context, id string, keys []string) 
 		return nil, fmt.Errorf("stored content keys unreadable: %w", damaged)
 	}
 	if dup != "" {
-		return nil, fmt.Errorf("%w: KID %s", ErrContentKeyExists, dup)
+		return nil, errkind.Field(errkind.Conflict, "key_exists", "content_keys", dupItem,
+			"content key already exists: KID "+dup)
 	}
 
 	added := make([]string, len(parsed))

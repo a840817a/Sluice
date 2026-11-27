@@ -46,7 +46,7 @@ func (a *AdminServer) handleCreateChannel(w http.ResponseWriter, r *http.Request
 	if req.ID == "" {
 		req.ID = uuid.New().String()
 	}
-	if err := req.Config.Validate(); err != nil {
+	if err := ch.ValidateForAdmin(req.Config, true); err != nil {
 		writeError(w, errkind.New(errkind.Invalid, "invalid_request", err.Error()))
 		return
 	}
@@ -93,7 +93,7 @@ func (a *AdminServer) handleUpdateChannel(w http.ResponseWriter, r *http.Request
 	}
 	// An edit never changes content keys; whatever was sent is ignored.
 	cfg.ContentKeys = nil
-	if err := cfg.ValidateUpdate(); err != nil {
+	if err := ch.ValidateForAdmin(cfg, false); err != nil {
 		writeError(w, errkind.New(errkind.Invalid, "invalid_request", err.Error()))
 		return
 	}
