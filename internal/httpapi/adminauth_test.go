@@ -45,16 +45,10 @@ func withCookie(req *http.Request, c *http.Cookie) *http.Request {
 	return req
 }
 
-func serve(h http.Handler, req *http.Request) *httptest.ResponseRecorder {
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, req)
-	return w
-}
-
 func TestLoginPageIsPublic(t *testing.T) {
-	r := newTestRouter(t)
+	f := newFixture(t)
 
-	w := doReq(t, r, http.MethodGet, "/admin/login", false)
+	w := f.do(httptest.NewRequest(http.MethodGet, "/admin/login", nil))
 	if w.Code != http.StatusOK {
 		t.Fatalf("GET /admin/login: got %d, want 200", w.Code)
 	}
@@ -68,16 +62,16 @@ func TestLoginPageIsPublic(t *testing.T) {
 	// The page's stylesheet must load before login. The zero UI answers with
 	// its placeholder, which proves the request reached the UI handler rather
 	// than a redirect to the login page.
-	w = doReq(t, r, http.MethodGet, "/admin/admin.css", false)
+	w = f.do(httptest.NewRequest(http.MethodGet, "/admin/admin.css", nil))
 	if !strings.Contains(w.Body.String(), "admin UI not loaded") {
 		t.Errorf("GET /admin/admin.css without login: got %d %q, want the UI handler", w.Code, w.Body.String())
 	}
 }
 
 func TestLoginSetsSessionCookie(t *testing.T) {
-	r := newTestRouter(t)
+	f := newFixture(t)
 
-	w := serve(r, loginReq(testAdminUser, testAdminPass))
+	w := f.do(loginReq(testAdminUser, testAdminPass))
 	if w.Code != http.StatusSeeOther {
 		t.Fatalf("login: got %d, want 303", w.Code)
 	}
@@ -110,23 +104,23 @@ func TestLoginSetsSessionCookie(t *testing.T) {
 	}
 
 	// The cookie authenticates the API.
-	w = serve(r, withCookie(httptest.NewRequest(http.MethodGet, "/admin/api/channels", nil), c))
+	w = f.do(withCookie(httptest.NewRequest(http.MethodGet, "/admin/api/channels", nil), c))
 	if w.Code != http.StatusOK {
 		t.Fatalf("GET /admin/api/channels with session: got %d, want 200", w.Code)
 	}
 	// And the admin pages.
-	w = serve(r, withCookie(httptest.NewRequest(http.MethodGet, "/admin/", nil), c))
+	w = f.do(withCookie(httptest.NewRequest(http.MethodGet, "/admin/", nil), c))
 	if !strings.Contains(w.Body.String(), "admin UI not loaded") {
 		t.Errorf("GET /admin/ with session: got %d %q, want the UI handler", w.Code, w.Body.String())
 	}
 }
 
 func TestLoginCookieSecureOverTLS(t *testing.T) {
-	r := newTestRouter(t)
+	f := newFixture(t)
 
 	req := loginReq(testAdminUser, testAdminPass)
 	req.TLS = &tls.ConnectionState{}
-	w := serve(r, req)
+	w := f.do(req)
 	for _, c := range w.Result().Cookies() {
 		if c.Name == sessionCookieName && !c.Secure {
 			t.Error("cookie set over TLS is not Secure")
@@ -135,9 +129,9 @@ func TestLoginCookieSecureOverTLS(t *testing.T) {
 }
 
 func TestLoginRejectsWrongCredentials(t *testing.T) {
-	r := newTestRouter(t)
+	f := newFixture(t)
 
-	w := serve(r, loginReq(testAdminUser, "nope"))
+	w := f.do(loginReq(testAdminUser, "nope"))
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("wrong password: got %d, want 401", w.Code)
 	}
@@ -166,7 +160,8 @@ func TestLoginFailureIsDelayedAndLogged(t *testing.T) {
 	req := loginReq("mallory", "nope")
 	req.RemoteAddr = "203.0.113.9:4444"
 	start := time.Now()
-	w := serve(http.HandlerFunc(a.handleLogin), req)
+	w := httptest.NewRecorder()
+	a.handleLogin(w, req)
 	if elapsed := time.Since(start); elapsed < a.failDelay {
 		t.Errorf("failed login answered after %v, want at least %v", elapsed, a.failDelay)
 	}
@@ -185,17 +180,17 @@ func TestLoginFailureIsDelayedAndLogged(t *testing.T) {
 
 	// A correct login is not delayed.
 	start = time.Now()
-	serve(http.HandlerFunc(a.handleLogin), loginReq(testAdminUser, testAdminPass))
+	a.handleLogin(httptest.NewRecorder(), loginReq(testAdminUser, testAdminPass))
 	if elapsed := time.Since(start); elapsed >= a.failDelay {
 		t.Errorf("correct login took %v, want no delay", elapsed)
 	}
 }
 
 func TestUnauthenticatedAdminRequests(t *testing.T) {
-	r := newTestRouter(t)
+	f := newFixture(t)
 
 	for _, p := range []string{"/admin", "/admin/", "/admin/index.html"} {
-		w := doReq(t, r, http.MethodGet, p, false)
+		w := f.do(httptest.NewRequest(http.MethodGet, p, nil))
 		if w.Code != http.StatusFound {
 			t.Errorf("GET %s: got %d, want 302", p, w.Code)
 		}
@@ -207,16 +202,16 @@ func TestUnauthenticatedAdminRequests(t *testing.T) {
 	// A bogus cookie is no session.
 	req := httptest.NewRequest(http.MethodGet, "/admin/api/channels", nil)
 	req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "forged"})
-	if w := serve(r, req); w.Code != http.StatusUnauthorized {
+	if w := f.do(req); w.Code != http.StatusUnauthorized {
 		t.Errorf("forged cookie: got %d, want 401", w.Code)
 	}
 }
 
 func TestLoggedInLoginPageRedirects(t *testing.T) {
-	r := newTestRouter(t)
-	c := login(t, r)
+	f := newFixture(t)
+	c := login(t, f.router)
 
-	w := serve(r, withCookie(httptest.NewRequest(http.MethodGet, "/admin/login", nil), c))
+	w := f.do(withCookie(httptest.NewRequest(http.MethodGet, "/admin/login", nil), c))
 	if w.Code != http.StatusFound {
 		t.Fatalf("GET /admin/login while logged in: got %d, want 302", w.Code)
 	}
@@ -226,11 +221,11 @@ func TestLoggedInLoginPageRedirects(t *testing.T) {
 }
 
 func TestLogout(t *testing.T) {
-	r := newTestRouter(t)
-	c := login(t, r)
-	other := login(t, r)
+	f := newFixture(t)
+	c := login(t, f.router)
+	other := login(t, f.router)
 
-	w := serve(r, withCookie(httptest.NewRequest(http.MethodPost, "/admin/logout", nil), c))
+	w := f.do(withCookie(httptest.NewRequest(http.MethodPost, "/admin/logout", nil), c))
 	if w.Code != http.StatusSeeOther {
 		t.Fatalf("logout: got %d, want 303", w.Code)
 	}
@@ -248,12 +243,12 @@ func TestLogout(t *testing.T) {
 	}
 
 	// The server forgot the session, so replaying the old cookie fails.
-	w = serve(r, withCookie(httptest.NewRequest(http.MethodGet, "/admin/api/channels", nil), c))
+	w = f.do(withCookie(httptest.NewRequest(http.MethodGet, "/admin/api/channels", nil), c))
 	if w.Code != http.StatusUnauthorized {
 		t.Errorf("old cookie after logout: got %d, want 401", w.Code)
 	}
 	// Another browser's session survives.
-	w = serve(r, withCookie(httptest.NewRequest(http.MethodGet, "/admin/api/channels", nil), other))
+	w = f.do(withCookie(httptest.NewRequest(http.MethodGet, "/admin/api/channels", nil), other))
 	if w.Code != http.StatusOK {
 		t.Errorf("other session after logout: got %d, want 200", w.Code)
 	}
@@ -269,7 +264,9 @@ func TestSessionExpiresAfterLifetimeEvenWhenUsed(t *testing.T) {
 
 	c := login(t, http.HandlerFunc(a.handleLogin))
 	get := func() int {
-		return serve(h, withCookie(httptest.NewRequest(http.MethodGet, "/admin/api/channels", nil), c)).Code
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, withCookie(httptest.NewRequest(http.MethodGet, "/admin/api/channels", nil), c))
+		return w.Code
 	}
 
 	now = now.Add(sessionLifetime - time.Hour)
@@ -283,8 +280,8 @@ func TestSessionExpiresAfterLifetimeEvenWhenUsed(t *testing.T) {
 }
 
 func TestCrossOriginWritesRejected(t *testing.T) {
-	r := newTestRouter(t)
-	c := login(t, r)
+	f := newFixture(t)
+	c := login(t, f.router)
 
 	// httptest requests carry Host example.com.
 	post := func(path, origin string, cookie *http.Cookie, basic bool) *httptest.ResponseRecorder {
@@ -298,7 +295,7 @@ func TestCrossOriginWritesRejected(t *testing.T) {
 		if basic {
 			req.SetBasicAuth(testAdminUser, testAdminPass)
 		}
-		return serve(r, req)
+		return f.do(req)
 	}
 
 	if w := post("/admin/api/channels", "http://evil.test", c, false); w.Code != http.StatusForbidden {
@@ -321,13 +318,13 @@ func TestCrossOriginWritesRejected(t *testing.T) {
 	// Login and logout are writes too.
 	req := loginReq(testAdminUser, testAdminPass)
 	req.Header.Set("Origin", "http://evil.test")
-	if w := serve(r, req); w.Code != http.StatusForbidden {
+	if w := f.do(req); w.Code != http.StatusForbidden {
 		t.Errorf("login from foreign origin: got %d, want 403", w.Code)
 	}
 	if w := post("/admin/logout", "http://evil.test", c, false); w.Code != http.StatusForbidden {
 		t.Errorf("logout from foreign origin: got %d, want 403", w.Code)
 	}
-	w := serve(r, withCookie(httptest.NewRequest(http.MethodGet, "/admin/api/channels", nil), c))
+	w := f.do(withCookie(httptest.NewRequest(http.MethodGet, "/admin/api/channels", nil), c))
 	if w.Code != http.StatusOK {
 		t.Errorf("session after rejected cross-origin logout: got %d, want 200", w.Code)
 	}
