@@ -157,8 +157,9 @@ func newIngestPipeline(gwCfg gocfg.Config, id string, cfg Config, decrypt *dashd
 // Both feed the same broker, processor, store and index; only discovery and the
 // publish rule differ.
 //
-// It fills in the pipeline rather than a channelRuntime, so a channelRuntime is built once,
-// complete, instead of being mutated into shape after construction.
+// It fills in the pipeline rather than a channelRuntime, so a channelRuntime
+// is built once, complete, instead of being mutated into shape after
+// construction.
 func (p *ingestPipeline) attachSource(id string, cfg Config, chGwCfg gocfg.Config) {
 	if !cfg.IsHLS() {
 		w := dashingest.NewWatcher(chGwCfg, id, p.origin, p.index, p.broker)

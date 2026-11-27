@@ -23,18 +23,15 @@ func registerRuntime(t *testing.T, m *Manager, id string, mode ChannelMode) *cha
 	_, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	rt := &channelRuntime{
-		ID:        id,
-		liveIndex: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}),
-		Progress:  progress.New(),
-		cancel:    cancel,
-		vodDone:   make(chan struct{}),
-		ingest:    &fakeIngest{},
-	}
+	rt := newRuntime(id, Config{}, &ingestPipeline{
+		index:    index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}),
+		progress: progress.New(),
+	})
+	rt.cancel = cancel
+	rt.ingest = &fakeIngest{}
 	rt.watcher = dashingest.NewWatcher(m.gwCfg, id, nil, rt.liveIndex, nil)
 	rt.Source = dashSource{rt.watcher}
 	seedVODSource(t, rt)
-	rt.setConfig(Config{})
 	driveMode(t, rt, mode)
 
 	m.mu.Lock()

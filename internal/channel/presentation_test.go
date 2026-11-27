@@ -16,7 +16,7 @@ import (
 // A DASH source whose MPD has not been fetched yet is servable both ways but
 // not ready.
 func TestTracksBeforeFirstMPD(t *testing.T) {
-	rt := &channelRuntime{liveIndex: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})}
+	rt := newRuntime("", Config{}, &ingestPipeline{index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})})
 	if p := rt.Serving().Tracks; !p.ServesHLS || !p.ServesDASH || p.Ready {
 		t.Errorf("DASH before its first MPD = %+v, want servable both ways and not ready", p)
 	}
@@ -30,15 +30,15 @@ func TestResolveKeyRefusesWhatItMustNot(t *testing.T) {
 		rt   *channelRuntime
 		want error
 	}{
-		{"DASH channel", &channelRuntime{}, ErrNoKeyProxy},
-		{"HLS without a key cache", &channelRuntime{hls: &hlsingest.Watcher{}}, ErrNoKeyProxy},
+		{"DASH channel", newRuntime("", Config{}, &ingestPipeline{}), ErrNoKeyProxy},
+		{"HLS without a key cache", newRuntime("", Config{}, &ingestPipeline{hls: &hlsingest.Watcher{}}), ErrNoKeyProxy},
 		{"decrypt on ingest", func() *channelRuntime {
-			rt := &channelRuntime{hls: &hlsingest.Watcher{}, keys: keys}
+			rt := newRuntime("", Config{}, &ingestPipeline{hls: &hlsingest.Watcher{}, keys: keys})
 			rt.setConfig(Config{KeyMode: KeyModeDecrypt})
 			return rt
 		}(), ErrNoKeyProxy},
 		{"key ID never issued", func() *channelRuntime {
-			rt := &channelRuntime{hls: &hlsingest.Watcher{}, keys: keys}
+			rt := newRuntime("", Config{}, &ingestPipeline{hls: &hlsingest.Watcher{}, keys: keys})
 			rt.setConfig(Config{KeyMode: KeyModePassthrough})
 			return rt
 		}(), ErrUnknownKey},

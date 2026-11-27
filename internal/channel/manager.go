@@ -102,6 +102,30 @@ type channelRuntime struct {
 	staticIngestStart atomic.Pointer[time.Time]          // set when a static origin is first detected
 }
 
+// newRuntime builds the runtime for a channel from its ingest pipeline. It
+// publishes nothing and starts no goroutine: start does both, under m.mu.
+// A channel started in VOD ingests nothing, so it gets no processor.
+func newRuntime(id string, cfg Config, pl *ingestPipeline) *channelRuntime {
+	rt := &channelRuntime{
+		ID:        id,
+		liveIndex: pl.index,
+		watcher:   pl.watcher,
+		hls:       pl.hls,
+		keys:      pl.keys,
+		decrypt:   pl.decrypt,
+		Source:    pl.source,
+		Progress:  pl.progress,
+		Broker:    pl.broker,
+		headers:   pl.headers,
+		vodDone:   make(chan struct{}),
+	}
+	if !cfg.IsVOD {
+		rt.processor = pl.processor
+	}
+	rt.setConfig(cfg)
+	return rt
+}
+
 // Config returns the channel's current configuration.
 //
 // It returns a copy by value: callers that read several fields should take one
@@ -347,23 +371,10 @@ func (m *Manager) start(parentCtx context.Context, id string, cfg Config) (*chan
 	}
 	ingest := newChannelIngest(sourceCancel, poolCancel, pl.broker, parsedMPD)
 
-	rt := &channelRuntime{
-		ID:           id,
-		liveIndex:    pl.index,
-		watcher:      pl.watcher,
-		hls:          pl.hls,
-		keys:         pl.keys,
-		decrypt:      pl.decrypt,
-		Source:       pl.source,
-		Progress:     pl.progress,
-		Broker:       pl.broker,
-		headers:      pl.headers,
-		cancel:       cancel,
-		lifecycleCtx: lifecycleCtx,
-		ingest:       ingest,
-		vodDone:      make(chan struct{}),
-	}
-	rt.setConfig(cfg)
+	rt := newRuntime(id, cfg, pl)
+	rt.cancel = cancel
+	rt.lifecycleCtx = lifecycleCtx
+	rt.ingest = ingest
 	initial := ModeLive
 	if cfg.IsVOD {
 		rt.restored = true
@@ -374,10 +385,6 @@ func (m *Manager) start(parentCtx context.Context, id string, cfg Config) (*chan
 	// so "stored has grown past it" means a segment arrived during this run and
 	// not before it.
 	rt.modes.begin(initial, suppress, storedSegments(pl.index))
-
-	if !cfg.IsVOD {
-		rt.processor = pl.processor
-	}
 
 	m.mu.Lock()
 	m.runtimes[id] = rt
