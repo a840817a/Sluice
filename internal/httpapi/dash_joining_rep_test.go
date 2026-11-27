@@ -86,7 +86,7 @@ func TestDASHDecryptJoiningRepWaitsForItsKey(t *testing.T) {
 		t.Errorf("master with w refused: %d, want 200 listing v but not w:\n%s", code, master)
 	}
 	for _, rep := range cencReps {
-		assertDecrypted(t, f.router, o, rep, rep.segments)
+		assertDecrypted(t, f, o, rep, rep.segments)
 	}
 	if code, _ := f.get(initURL(joinRep)); code != http.StatusNotFound {
 		t.Errorf("refused w's init: %d, want 404", code)
@@ -113,7 +113,7 @@ func TestDASHDecryptJoiningRepWaitsForItsKey(t *testing.T) {
 		}
 		return true
 	})
-	assertDecrypted(t, f.router, o, joinRep, joinRep.segments)
+	assertDecrypted(t, f, o, joinRep, joinRep.segments)
 	waitFor(t, "w in the manifest and the master playlist", func() bool {
 		_, mpd := f.get("/v1/channels/c/manifest.mpd")
 		_, master := f.get("/v1/channels/c/master.m3u8")

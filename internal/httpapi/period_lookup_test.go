@@ -2,9 +2,7 @@ package httpapi
 
 import (
 	"bytes"
-	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,27 +12,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	ch "github.com/a840817a/sluice/internal/channel"
 	"github.com/a840817a/sluice/internal/config"
 	"github.com/a840817a/sluice/internal/gwurl"
 	"github.com/a840817a/sluice/internal/store"
 )
-
-// periodRouter serves the gateway's public routes for a manager.
-func periodRouter(t *testing.T, cfg config.Config, mgr *ch.Manager) http.Handler {
-	t.Helper()
-	return NewRouter(cfg, NewServer(cfg, mgr), NewAdminServer(context.Background(), mgr), UI{})
-}
-
-func get(t *testing.T, h http.Handler, path string) (int, []byte) {
-	t.Helper()
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-	body, _ := io.ReadAll(rec.Body)
-	return rec.Code, body
-}
 
 // Two periods of one channel both hold segment 5 of representation v0, with
 // different content: what an origin reset that rewinds the media sequence
@@ -60,21 +43,15 @@ func TestSegmentAndInitURLsNameOnePeriod(t *testing.T) {
 		write(store.RepLocation{DataDir: dataDir, ChannelID: id, PeriodID: period, MediaType: "video", ASID: "0", RepID: "v0"}.SegmentPath(5, store.ExtFMP4), segs[period])
 	}
 
-	cfg := config.Config{Store: config.StoreConfig{DataDir: dataDir}, Server: config.ServerConfig{BaseURL: "http://gw.test"}}
-	mgr := newTestManager(t, cfg)
-	t.Cleanup(mgr.StopAll)
-	if _, err := createChannel(mgr, context.Background(), id, ch.Config{SourceURL: "http://origin.invalid/a.mpd", IsVOD: true}); err != nil {
-		t.Fatal(err)
-	}
-	h := periodRouter(t, cfg, mgr)
+	f := newFixture(t, withDataDir(dataDir), withStoredChannel(id, ch.Config{SourceURL: "http://origin.invalid/a.mpd", Enabled: true, IsVOD: true}))
 
 	for _, period := range []string{"0", "1"} {
 		for i := 0; i < 20; i++ {
-			code, body := get(t, h, "/v1/channels/"+id+"/segments/"+period+"/v0/5.m4s")
+			code, body := f.get("/v1/channels/" + id + "/segments/" + period + "/v0/5.m4s")
 			if code != http.StatusOK || !bytes.Equal(body, segs[period]) {
 				t.Fatalf("period %s segment 5: status %d, right file %v", period, code, bytes.Equal(body, segs[period]))
 			}
-			code, body = get(t, h, "/v1/channels/"+id+"/init/"+period+"/v0.mp4")
+			code, body = f.get("/v1/channels/" + id + "/init/" + period + "/v0.mp4")
 			if code != http.StatusOK || !bytes.Equal(body, inits[period]) {
 				t.Fatalf("period %s init: status %d, right file %v", period, code, bytes.Equal(body, inits[period]))
 			}
@@ -82,7 +59,7 @@ func TestSegmentAndInitURLsNameOnePeriod(t *testing.T) {
 	}
 	// The period-less URLs could only guess which period was meant.
 	for _, path := range []string{"/v1/channels/" + id + "/segments/v0/5.m4s", "/v1/channels/" + id + "/init/v0.mp4"} {
-		if code, _ := get(t, h, path); code != http.StatusNotFound {
+		if code, _ := f.get(path); code != http.StatusNotFound {
 			t.Errorf("GET %s = %d, want 404", path, code)
 		}
 	}
@@ -143,45 +120,21 @@ var playlistURI = regexp.MustCompile(`(?m)^http://gw\.test(/\S+)$`)
 func TestLivePlaylistFollowsOriginReset(t *testing.T) {
 	var reset atomic.Bool
 	origin := resettingCMAFOrigin(t, &reset)
-	cfg := config.Config{
-		Server: config.ServerConfig{BaseURL: "http://gw.test"},
-		Store:  config.StoreConfig{DataDir: t.TempDir()},
-		Worker: config.WorkerConfig{FetchWorkers: 2},
-		Window: config.WindowConfig{Depth: time.Hour},
-	}
-	mgr := newTestManager(t, cfg)
-	t.Cleanup(mgr.StopAll)
-	if _, err := createChannel(mgr, context.Background(), "live", ch.Config{
+	f := newFixture(t, withConfig(func(c *config.Config) { c.Worker.FetchWorkers = 2 }))
+	f.createChannel("live", ch.Config{
 		SourceType: ch.SourceHLS, SourceURL: origin.URL + "/master.m3u8", Enabled: true,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	h := periodRouter(t, cfg, mgr)
-	playlist := func() string {
-		_, body := get(t, h, "/v1/channels/live/media/v0.m3u8")
-		return string(body)
-	}
-	waitFor := func(what string, ok func(string) bool) string {
-		t.Helper()
-		deadline := time.Now().Add(15 * time.Second)
-		for {
-			p := playlist()
-			if ok(p) {
-				return p
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("timed out waiting for %s:\n%s", what, p)
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-	}
+	})
+	const mediaPlaylist = "/v1/channels/live/media/v0.m3u8"
 
-	before := waitFor("the first stream", func(p string) bool { return strings.Count(p, "#EXTINF:") >= 5 })
+	before := f.waitPlaylist(mediaPlaylist, 5)
 	beforeSeq := mediaSequence(t, before)
 	reset.Store(true)
 
-	after := waitFor("the stream after the reset", func(p string) bool {
-		return strings.Count(p, "#EXTINF:") >= 8 && strings.Contains(p, "#EXT-X-DISCONTINUITY\n")
+	var after string
+	waitFor(t, "the stream after the reset", func() bool {
+		_, body := f.get(mediaPlaylist)
+		after = string(body)
+		return strings.Count(after, "#EXTINF:") >= 8 && strings.Contains(after, "#EXT-X-DISCONTINUITY\n")
 	})
 	if seq := mediaSequence(t, after); seq < beforeSeq {
 		t.Errorf("media sequence went backwards across the reset: %d then %d", beforeSeq, seq)
@@ -200,7 +153,7 @@ func TestLivePlaylistFollowsOriginReset(t *testing.T) {
 		t.Fatalf("playlist lists %d segments, want %d:\n%s", len(segURIs), len(want), after)
 	}
 	for i, uri := range segURIs {
-		code, body := get(t, h, uri)
+		code, body := f.get(uri)
 		if code != http.StatusOK || !bytes.Equal(body, resetSegment(want[i])) {
 			t.Errorf("entry %d (%s): status %d, want origin segment %s", i, uri, code, want[i])
 		}
@@ -241,16 +194,10 @@ func TestUnusualPeriodIDReachesItsSegment(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cfg := config.Config{Store: config.StoreConfig{DataDir: dataDir}, Server: config.ServerConfig{BaseURL: "http://gw.test"}}
-	mgr := newTestManager(t, cfg)
-	t.Cleanup(mgr.StopAll)
-	if _, err := createChannel(mgr, context.Background(), id, ch.Config{SourceURL: "http://origin.invalid/a.mpd", IsVOD: true}); err != nil {
-		t.Fatal(err)
-	}
-	h := periodRouter(t, cfg, mgr)
+	f := newFixture(t, withDataDir(dataDir), withStoredChannel(id, ch.Config{SourceURL: "http://origin.invalid/a.mpd", Enabled: true, IsVOD: true}))
 	for _, period := range periods {
-		uri := strings.TrimPrefix(gwurl.SegmentURL(cfg.Server.BaseURL, id, period, "v0", 5, ".m4s"), cfg.Server.BaseURL)
-		if code, body := get(t, h, uri); code != http.StatusOK || !bytes.Equal(body, want[period]) {
+		uri := strings.TrimPrefix(gwurl.SegmentURL(f.cfg.Server.BaseURL, id, period, "v0", 5, ".m4s"), f.cfg.Server.BaseURL)
+		if code, body := f.get(uri); code != http.StatusOK || !bytes.Equal(body, want[period]) {
 			t.Errorf("period %q via %s: status %d, right file %v", period, uri, code, bytes.Equal(body, want[period]))
 		}
 	}

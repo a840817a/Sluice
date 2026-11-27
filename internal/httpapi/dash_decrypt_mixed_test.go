@@ -120,7 +120,7 @@ func TestDASHDecryptMixedAddressingKeepsAdaptationSetEncrypted(t *testing.T) {
 	if code, _ := f.get(initURL(singleRep)); code != http.StatusOK {
 		t.Errorf("s init: %d, want 200", code)
 	}
-	assertDecrypted(t, f.router, o, cencReps[1], cencReps[1].segments)
+	assertDecrypted(t, f, o, cencReps[1], cencReps[1].segments)
 
 	code, body := f.get("/v1/channels/c/manifest.mpd")
 	videoAS, _, _ := strings.Cut(string(body), `mimeType="audio/mp4"`)

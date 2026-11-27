@@ -99,7 +99,7 @@ func TestDASHConvertWaitsForEveryListedRepresentation(t *testing.T) {
 		code, _ := f.get(segmentURL(video, 4))
 		return code == http.StatusOK
 	})
-	assertDecrypted(t, f.router, o, video, video.segments)
+	assertDecrypted(t, f, o, video, video.segments)
 	code, wInit := f.get(initURL(joinRep) + "?c=1")
 	if code != http.StatusOK || bytes.Contains(wInit, []byte("tenc")) {
 		t.Errorf("w init after conversion: %d, want 200 and clear", code)
@@ -137,5 +137,5 @@ func TestDASHConvertLiveRestartWaitsForTheMPD(t *testing.T) {
 		t.Fatalf("POST restart: %d %s", w.Code, w.Body)
 	}
 	waitConverted(f)
-	assertDecrypted(t, f.router, o, audio, audio.segments)
+	assertDecrypted(t, f, o, audio, audio.segments)
 }
