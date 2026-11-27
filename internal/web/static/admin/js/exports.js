@@ -5,9 +5,9 @@
 // markup. The lists are reconciled per Export id, like the channel cards.
 
 import * as api from './api.js';
-import { configFor, patchHidden, patchText } from './cards.js';
+import { configFor, fillError, patchHidden, patchText } from './cards.js';
 import { confirmAction } from './dialog.js';
-import * as fmt from './format.js';
+import * as fmt from './format.mjs';
 
 let showMsg = () => {};
 let onChanged = () => {};
@@ -64,7 +64,7 @@ let errorSource = null;
 
 function setError(text, source = 'preflight', detail = '') {
   const el = $('exportError');
-  fmt.fillError(el, text || '', detail);
+  fillError(el, text || '', detail);
   el.hidden = !text;
   errorSource = text ? source : null;
 }

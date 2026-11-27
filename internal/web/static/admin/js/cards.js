@@ -10,7 +10,7 @@
 // markup. Channel titles and URLs are operator-supplied strings that reach this
 // page unescaped, so they are written exclusively via textContent.
 
-import * as fmt from './format.js';
+import * as fmt from './format.mjs';
 import { playerURL } from './api.js';
 
 /** id → { root, refs, trackRows } for every card currently in the DOM. */
@@ -58,6 +58,19 @@ function patchVariantClass(el, fixed, variant) {
   if (!el) return;
   const next = variant ? `${fixed} ${variant}` : fixed;
   if (el.className !== next) el.className = next;
+}
+
+/**
+ * Writes a failure into an element: the Chinese sentence, then the server's
+ * untranslated words, if any, on a smaller second line. textContent only.
+ */
+export function fillError(el, text, detail = '') {
+  el.textContent = text;
+  if (!detail) return;
+  const d = document.createElement('span');
+  d.className = 'error-detail';
+  d.textContent = `詳細資訊：${detail}`;
+  el.append(d);
 }
 
 /** Collects every [data-f] descendant into a lookup, done once per cloned node. */

@@ -1,9 +1,14 @@
 // Run with: node --test internal/web/admin_test.cjs
-const { test } = require('node:test');
+const { before, test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const source = name => fs.readFileSync(`${__dirname}/static/admin/js/${name}.js`, 'utf8')
+// The modules tests import natively, loaded once before any test runs.
+let fmt;
+before(async () => {
+  fmt = await import('./static/admin/js/format.mjs');
+});
+const source = file => fs.readFileSync(`${__dirname}/static/admin/js/${file}`, 'utf8')
   .replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
 // Values built inside the vm context have another realm's prototypes.
 const plain = v => JSON.parse(JSON.stringify(v));
@@ -37,8 +42,11 @@ function formsHarness({ FormData } = {}) {
     confirmAction: async () => true,
   });
   vm.runInContext('var fmt = globalThis;', ctx);
-  vm.runInContext(source('format'), ctx);
-  vm.runInContext(source('forms'), ctx);
+  vm.runInContext(source('format.mjs'), ctx);
+  const stubs = { configFor: ctx.configFor, restartFieldsFor: ctx.restartFieldsFor };
+  vm.runInContext(source('cards.js'), ctx); // fillError
+  Object.assign(ctx, stubs);
+  vm.runInContext(source('forms.js'), ctx);
   // Template mounting is unrelated to request ownership; keep real form handlers.
   vm.runInContext('mountFields = () => {}; bindVisibility = () => {};', ctx);
   ctx.configure({ message: (...args) => messages.push(args), changed() {} });
@@ -93,7 +101,7 @@ function pollHarness() {
     setTimeout(fn, delay) { timers.set(++next, { fn, delay }); return next; },
     clearTimeout(id) { timers.delete(id); }, renderCards() {}, summarize: () => ({}),
   });
-  vm.runInContext(source('main').split('// ── boot')[0], ctx);
+  vm.runInContext(source('main.js').split('// ── boot')[0], ctx);
   ctx.setGateway = ok => gateway.push(ok);
   ctx.showMsg = text => messages.push(text);
   ctx.clearMsg = () => {};
@@ -157,7 +165,7 @@ test('the 需要處理 tile toggles the 異常 filter and stays in step with the
   const tile = fakeEl('button'), search = fakeEl('input');
   const nodes = { filters: chips, degradedTile: tile, search };
   const ctx = vm.createContext({ document: { hidden: false, getElementById: id => nodes[id] }, forms: {}, exportsUI: {} });
-  vm.runInContext(source('main').split('// ── boot')[0], ctx);
+  vm.runInContext(source('main.js').split('// ── boot')[0], ctx);
   let applied = 0;
   ctx.applyFilter = () => { applied++; };
   ctx.initFilters();
@@ -314,7 +322,7 @@ test('add-keys form posts the lines and shows the server error on the card', asy
 
 function progressHarness() {
   const ctx = vm.createContext({ fmt: {}, playerURL: () => '' });
-  vm.runInContext(source('cards'), ctx);
+  vm.runInContext(source('cards.js'), ctx);
   const refs = new Proxy({}, {
     get: (target, key) => target[key] ||= { textContent: '', hidden: false, className: '', classList: { toggle() {} } },
   });
@@ -408,11 +416,11 @@ function exportsHarness() {
     configFor: id => ({ title: `<b>${id}</b>` }), confirmAction: async () => true,
   });
   vm.runInContext('var fmt = globalThis;', ctx);
-  vm.runInContext(source('format'), ctx);
+  vm.runInContext(source('format.mjs'), ctx);
   const stubConfigFor = ctx.configFor;
-  vm.runInContext(source('cards'), ctx); // the patch helpers exports.js shares
+  vm.runInContext(source('cards.js'), ctx); // the patch helpers exports.js shares
   ctx.configFor = stubConfigFor;
-  vm.runInContext(source('exports'), ctx);
+  vm.runInContext(source('exports.js'), ctx);
   ctx.configure({ message: (...a) => messages.push(a), changed() {} });
   ctx.initExports();
   const change = () => node('exportForm').listeners.change();
@@ -627,8 +635,8 @@ test('deleting an Export asks first and cancel/delete report the server message'
 test('the card shows Export only for a running VOD channel, and its progress as text', () => {
   const ctx = vm.createContext({ playerURL: () => '' });
   vm.runInContext('var fmt = globalThis;', ctx);
-  vm.runInContext(source('format'), ctx);
-  vm.runInContext(source('cards'), ctx);
+  vm.runInContext(source('format.mjs'), ctx);
+  vm.runInContext(source('cards.js'), ctx);
   const mk = () => new Proxy({}, { get: (t, k) => t[k] ||= Object.assign(fakeEl(), { dataset: {} }) });
   const render = status => {
     const refs = mk();
@@ -657,8 +665,8 @@ test('the card shows Export only for a running VOD channel, and its progress as 
 function cardHarness() {
   const ctx = vm.createContext({ playerURL: () => '' });
   vm.runInContext('var fmt = globalThis;', ctx);
-  vm.runInContext(source('format'), ctx);
-  vm.runInContext(source('cards'), ctx);
+  vm.runInContext(source('format.mjs'), ctx);
+  vm.runInContext(source('cards.js'), ctx);
   const el = () => {
     const e = Object.assign(fakeEl(), { dataset: {} });
     e.removeAttribute = k => { delete e.attrs[k]; };
@@ -739,25 +747,21 @@ test('a live card leads with its rate; an ingest without a total keeps the cumul
 });
 
 test('every failure code the Go side defines reads as text, not as the raw code', () => {
-  const ctx = vm.createContext({});
-  vm.runInContext(source('format'), ctx);
   const codes = [...fs.readFileSync(`${__dirname}/../export/types.go`, 'utf8').matchAll(/^\tCode\w+\s*=\s*"([a-z_]+)"$/gm)].map(m => m[1]);
   assert.ok(codes.length >= 20, `found only ${codes.length} codes in types.go`);
   for (const code of codes) {
     // With no reasons, as a job fails before it has any (disk_full) or after
     // its first Reason (the other codes), and with a detail.
     for (const err of [{ code }, { code, detail: 'd' }]) {
-      const text = ctx.exportErrorText(err);
+      const text = fmt.exportErrorText(err);
       assert.ok(text && !text.includes(code), `${code} renders as ${JSON.stringify(text)}`);
     }
   }
-  assert.equal(ctx.exportErrorText({ code: 'unsupported_codec', detail: 'hev1' }), '不支援的編碼：hev1');
-  assert.equal(ctx.exportErrorText({ code: 'brand_new' }), '未知錯誤（brand_new）');
+  assert.equal(fmt.exportErrorText({ code: 'unsupported_codec', detail: 'hev1' }), '不支援的編碼：hev1');
+  assert.equal(fmt.exportErrorText({ code: 'brand_new' }), '未知錯誤（brand_new）');
 });
 
 test('API errors read as Chinese by field and code, and name their form field', () => {
-  const ctx = vm.createContext({});
-  vm.runInContext(source('format'), ctx);
   const rows = [
     [{ code: 'unsupported_scheme', field: 'source_url' }, 'source_url', '來源 URL 必須以 http:// 或 https:// 開頭。'],
     [{ code: 'invalid_value', field: 'source_type' }, 'source_type', '來源類型只能是 DASH 或 HLS。'],
@@ -768,20 +772,18 @@ test('API errors read as Chinese by field and code, and name their form field', 
     [{ code: 'channel_exists' }, null, '已經有相同 ID 的頻道。'],
   ];
   for (const [err, field, text] of rows) {
-    assert.deepEqual(plain(ctx.failureText('', { message: 'server words', ...err })), { text, field, detail: '' }, JSON.stringify(err));
+    assert.deepEqual(plain(fmt.failureText('', { message: 'server words', ...err })), { text, field, detail: '' }, JSON.stringify(err));
   }
-  assert.deepEqual(plain(ctx.failureText('重啟失敗', { message: 'disk on fire', code: 'internal_error' })),
+  assert.deepEqual(plain(fmt.failureText('重啟失敗', { message: 'disk on fire', code: 'internal_error' })),
     { text: '重啟失敗。', field: null, detail: 'disk on fire' },
     'an unknown error: what failed in Chinese, and the server words kept as detail');
-  assert.equal(ctx.failureText('', { message: 'm', code: 'invalid_value', field: 'title' }).detail, 'm',
+  assert.equal(fmt.failureText('', { message: 'm', code: 'invalid_value', field: 'title' }).detail, 'm',
     'a code is translated only for the field it was written for');
-  assert.equal(ctx.failureText('重啟失敗', { message: 'channel not found', code: 'channel_not_found' }).text, '重啟失敗：找不到這個頻道，可能已經被刪除。');
-  assert.deepEqual(plain(ctx.failureText('', {})), { text: '操作失敗。', field: null, detail: '' });
+  assert.equal(fmt.failureText('重啟失敗', { message: 'channel not found', code: 'channel_not_found' }).text, '重啟失敗：找不到這個頻道，可能已經被刪除。');
+  assert.deepEqual(plain(fmt.failureText('', {})), { text: '操作失敗。', field: null, detail: '' });
 });
 
 test('every admin error code the Go side defines reads as text', () => {
-  const ctx = vm.createContext({});
-  vm.runInContext(source('format'), ctx);
   const dir = `${__dirname}/../channel`;
   const files = fs.readdirSync(dir).filter(f => f.endsWith('.go') && !f.endsWith('_test.go')).map(f => `${dir}/${f}`)
     .concat(`${__dirname}/../export/runner.go`);
@@ -790,7 +792,7 @@ test('every admin error code the Go side defines reads as text', () => {
     .map(m => ({ code: m[1] || m[2], field: m[3], item: 1 })));
   assert.ok(errs.length >= 20, `found only ${errs.length} errors`);
   for (const err of errs) {
-    const f = ctx.failureText('', { message: 'server words', ...err });
+    const f = fmt.failureText('', { message: 'server words', ...err });
     assert.equal(f.detail, '', `${err.field || ''}/${err.code} has no text`);
     assert.equal(f.field, err.field || null);
   }
@@ -882,8 +884,8 @@ test('summary colours appear only above zero', () => {
   const el = sel => { if (!els.has(sel)) els.set(sel, Object.assign(fakeEl(), { dataset: {} })); return els.get(sel); };
   const ctx = vm.createContext({ document: { querySelector: el, getElementById: () => ({}) }, forms: {}, exportsUI: {} });
   vm.runInContext('var fmt = globalThis;', ctx);
-  vm.runInContext(source('format'), ctx);
-  vm.runInContext(source('main').split('// ── boot')[0], ctx);
+  vm.runInContext(source('format.mjs'), ctx);
+  vm.runInContext(source('main.js').split('// ── boot')[0], ctx);
   const sum = (running, degraded) => ctx.renderSummary({
     total: 2, running, degraded, degradedNames: [], bytesPerSec: 0, segments: 0, bytes: 0,
     live: 0, ingesting: 0, vod: 0, stopped: 0,
@@ -912,7 +914,7 @@ test('the confirm dialog resolves on its buttons, Escape and the overlay, and ha
       addEventListener(type, fn) { docListeners[type] = fn; },
     },
   });
-  vm.runInContext(source('dialog'), ctx);
+  vm.runInContext(source('dialog.js'), ctx);
   ctx.initDialog();
   const click = target => el('confirmOverlay').listeners.click({ target });
   const button = kind => ({ closest: sel => (sel === '[data-confirm]' ? { dataset: { confirm: kind } } : null) });
@@ -980,8 +982,8 @@ function toastHarness() {
     clearTimeout(id) { timers.delete(id); }, renderCards() {}, summarize: () => ({}),
   });
   vm.runInContext('var fmt = globalThis;', ctx);
-  vm.runInContext(source('format'), ctx);
-  vm.runInContext(source('main').split('// ── boot')[0], ctx);
+  vm.runInContext(source('format.mjs'), ctx);
+  vm.runInContext(source('main.js').split('// ── boot')[0], ctx);
   ctx.renderSummary = () => {}; ctx.applyFilter = () => {}; ctx.setGateway = () => {};
   ctx.showLoadFailed = () => {};
   return { ctx, el, timers, requests };

@@ -1,8 +1,8 @@
 // Boot and the poll loop.
 
 import * as api from './api.js';
-import { renderCards, summarize } from './cards.js';
-import * as fmt from './format.js';
+import { fillError, renderCards, summarize } from './cards.js';
+import * as fmt from './format.mjs';
 import * as forms from './forms.js';
 import * as exportsUI from './exports.js';
 import { initMenus } from './menu.js';
@@ -201,7 +201,7 @@ function showLoadFailed(reason) {
   const box = document.createElement('div');
   box.className = 'empty empty-state failed';
   const p = document.createElement('p');
-  fmt.fillError(p, '還拿不到頻道資料。gateway 恢復後會自動載入。', reason);
+  fillError(p, '還拿不到頻道資料。gateway 恢復後會自動載入。', reason);
   const retry = document.createElement('button');
   retry.type = 'button';
   retry.className = 'btn';

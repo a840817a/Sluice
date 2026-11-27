@@ -1,9 +1,9 @@
 // The add form, the edit modal, and the header key/value editor.
 
 import * as api from './api.js';
-import { configFor, restartFieldsFor } from './cards.js';
+import { configFor, fillError, restartFieldsFor } from './cards.js';
 import { confirmAction } from './dialog.js';
-import * as fmt from './format.js';
+import * as fmt from './format.mjs';
 
 // Checkbox fields, which FormData omits entirely when unchecked and so must be
 // read from the elements rather than from the form data.
@@ -248,12 +248,12 @@ function showFormError(form, err, lead) {
     target.mark.insertAdjacentElement('afterend', note);
     target.mark.setAttribute('aria-invalid', 'true');
     target.focus.setAttribute('aria-describedby', note.id);
-    fmt.fillError(box, `${lead}：請修正「${FIELD_LABELS[failure.field] || failure.field}」。`);
+    fillError(box, `${lead}：請修正「${FIELD_LABELS[failure.field] || failure.field}」。`);
     box.hidden = false;
     target.focus.focus();
     return;
   }
-  fmt.fillError(box, failure.text, failure.detail);
+  fillError(box, failure.text, failure.detail);
   box.hidden = false;
 }
 
@@ -597,7 +597,7 @@ async function submitKeys(form) {
   const id = card.dataset.channelId;
   const box = form.querySelector('[data-f="keysError"]');
   const keys = parseKeyLines(form.elements['content_keys'].value);
-  const fail = (text, detail) => { fmt.fillError(box, text, detail); box.hidden = false; };
+  const fail = (text, detail) => { fillError(box, text, detail); box.hidden = false; };
   if (!keys.length) { fail('請輸入至少一組 kid:key'); return; }
 
   box.hidden = true;

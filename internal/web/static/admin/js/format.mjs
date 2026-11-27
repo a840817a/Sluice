@@ -305,16 +305,3 @@ export function failureText(lead, err) {
   }
   return { text: lead ? `${lead}。` : '操作失敗。', field, detail: String(e.message || '').trim() };
 }
-
-/**
- * Writes a failure into an element: the Chinese sentence, then the server's
- * untranslated words, if any, on a smaller second line. textContent only.
- */
-export function fillError(el, text, detail = '') {
-  el.textContent = text;
-  if (!detail) return;
-  const d = document.createElement('span');
-  d.className = 'error-detail';
-  d.textContent = `詳細資訊：${detail}`;
-  el.append(d);
-}
