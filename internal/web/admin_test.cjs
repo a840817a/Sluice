@@ -4,10 +4,13 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 // The modules tests import natively, loaded once before any test runs.
-let fmt;
+let fmt, cardView;
 before(async () => {
   fmt = await import('./static/admin/js/format.mjs');
+  ({ cardView } = await import('./static/admin/js/card-view.mjs'));
 });
+// What cardView writes to each ref of channel c, titled T.
+const view = status => cardView('c', { title: 'T' }, status).refs;
 const source = file => fs.readFileSync(`${__dirname}/static/admin/js/${file}`, 'utf8')
   .replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
 // Values built inside the vm context have another realm's prototypes.
@@ -320,35 +323,26 @@ test('add-keys form posts the lines and shows the server error on the card', asy
   assert.equal(box.hidden, false);
 });
 
-function progressHarness() {
-  const ctx = vm.createContext({ fmt: {}, playerURL: () => '' });
-  vm.runInContext(source('cards.js'), ctx);
-  const refs = new Proxy({}, {
-    get: (target, key) => target[key] ||= { textContent: '', hidden: false, className: '', classList: { toggle() {} } },
-  });
-  return { ctx, refs };
-}
-
 test('decrypt warnings show on the card in every mode, and only while running', () => {
-  const h = progressHarness();
+  let refs;
   const warnings = [
     { period: '', adaptation_set: '1', kind: 'missing_key', kids: ['2020'], message: 'no content key held for these KIDs' },
     { period: '', kind: 'key_unmatched', kids: ['3030'], message: 'no init segment of this channel uses these keys' },
   ];
-  h.ctx.renderProgress(h.refs, { running: true, mode: 'live', decrypt_warnings: warnings });
-  assert.equal(h.refs.decryptWarning.hidden, false);
-  assert.match(h.refs.decryptWarning.textContent, /missing_key \(Period —, AdaptationSet 1\): no content key held for these KIDs \[2020\]/);
-  assert.match(h.refs.decryptWarning.textContent, /key_unmatched: .*\[3030\]/);
-  assert.equal(h.refs.vodWarning.hidden, true, 'decrypt warnings are not VOD warnings');
+  refs = view({ running: true, mode: 'live', decrypt_warnings: warnings });
+  assert.equal(refs.decryptWarning.hidden, false);
+  assert.match(refs.decryptWarning.text, /missing_key \(Period —, AdaptationSet 1\): no content key held for these KIDs \[2020\]/);
+  assert.match(refs.decryptWarning.text, /key_unmatched: .*\[3030\]/);
+  assert.equal(refs.vodWarning.hidden, true, 'decrypt warnings are not VOD warnings');
 
-  h.ctx.renderProgress(h.refs, { running: true, mode: 'vod', decrypt_warnings: [warnings[0]] });
-  assert.equal(h.refs.decryptWarning.hidden, false);
-  assert.doesNotMatch(h.refs.decryptWarning.textContent, /key_unmatched/);
+  refs = view({ running: true, mode: 'vod', decrypt_warnings: [warnings[0]] });
+  assert.equal(refs.decryptWarning.hidden, false);
+  assert.doesNotMatch(refs.decryptWarning.text, /key_unmatched/);
 
-  h.ctx.renderProgress(h.refs, { running: true, mode: 'live' });
-  assert.equal(h.refs.decryptWarning.hidden, true);
-  h.ctx.renderProgress(h.refs, { running: false, decrypt_warnings: warnings });
-  assert.equal(h.refs.decryptWarning.hidden, true);
+  refs = view({ running: true, mode: 'live' });
+  assert.equal(refs.decryptWarning.hidden, true);
+  refs = view({ running: false, decrypt_warnings: warnings });
+  assert.equal(refs.decryptWarning.hidden, true);
 });
 
 // ── Export ──────────────────────────────────────────────────────────────────
@@ -633,55 +627,26 @@ test('deleting an Export asks first and cancel/delete report the server message'
 });
 
 test('the card shows Export only for a running VOD channel, and its progress as text', () => {
-  const ctx = vm.createContext({ playerURL: () => '' });
-  vm.runInContext('var fmt = globalThis;', ctx);
-  vm.runInContext(source('format.mjs'), ctx);
-  vm.runInContext(source('cards.js'), ctx);
-  const mk = () => new Proxy({}, { get: (t, k) => t[k] ||= Object.assign(fakeEl(), { dataset: {} }) });
-  const render = status => {
-    const refs = mk();
-    ctx.renderCard({ root: fakeEl(), refs, trackRows: new Map() }, 'c', { title: 'T' }, status);
-    return refs;
-  };
   const exports = refs => !refs.primaryBtn.hidden && refs.primaryBtn.attrs['data-action'] === 'export';
-  assert.equal(exports(render({ running: true, mode: 'vod', actions: ['export'] })), true);
-  assert.equal(exports(render({ running: true, mode: 'live', actions: ['restart'] })), false);
-  assert.equal(exports(render({ running: false, mode: 'vod', actions: ['restart'] })), false);
-  assert.equal(render({ running: true, mode: 'vod', actions: ['export'] }).exportBox.hidden, true);
+  assert.equal(exports(view({ running: true, mode: 'vod', actions: ['export'] })), true);
+  assert.equal(exports(view({ running: true, mode: 'live', actions: ['restart'] })), false);
+  assert.equal(exports(view({ running: false, mode: 'vod', actions: ['restart'] })), false);
+  assert.equal(view({ running: true, mode: 'vod', actions: ['export'] }).exportBox.hidden, true);
 
-  const running = render({ running: true, mode: 'vod', export: { state: 'running', progress: { done_bytes: 25, total_bytes: 100 } } });
+  const running = view({ running: true, mode: 'vod', export: { state: 'running', progress: { done_bytes: 25, total_bytes: 100 } } });
   assert.equal(running.exportBox.hidden, false);
-  assert.equal(running.exportLine.textContent, '匯出中 25% · 25 B / 100 B');
+  assert.equal(running.exportLine.text, '匯出中 25% · 25 B / 100 B');
   assert.equal(running.exportBar.hidden, false);
   assert.equal(running.exportBar.attrs.value, '25');
-  const queued = render({ running: true, mode: 'vod', export: { state: 'queued' } });
-  assert.equal(queued.exportLine.textContent, '匯出排隊中');
+  const queued = view({ running: true, mode: 'vod', export: { state: 'queued' } });
+  assert.equal(queued.exportLine.text, '匯出排隊中');
   assert.equal(queued.exportBar.hidden, true);
-  const failed = render({ running: true, mode: 'vod', export: { state: 'failed', error: { code: 'x', detail: '<img src=x>' } } });
-  assert.equal(failed.exportLine.textContent, '匯出失敗：未知錯誤（x）：<img src=x>');
-  assert.equal(render({ running: true, mode: 'vod', export: { state: 'completed', size_bytes: 2048 } }).exportLine.textContent, '匯出完成 · 2.0 KiB');
+  const failed = view({ running: true, mode: 'vod', export: { state: 'failed', error: { code: 'x', detail: '<img src=x>' } } });
+  assert.equal(failed.exportLine.text, '匯出失敗：未知錯誤（x）：<img src=x>');
+  assert.equal(view({ running: true, mode: 'vod', export: { state: 'completed', size_bytes: 2048 } }).exportLine.text, '匯出完成 · 2.0 KiB');
 });
 
-function cardHarness() {
-  const ctx = vm.createContext({ playerURL: () => '' });
-  vm.runInContext('var fmt = globalThis;', ctx);
-  vm.runInContext(source('format.mjs'), ctx);
-  vm.runInContext(source('cards.js'), ctx);
-  const el = () => {
-    const e = Object.assign(fakeEl(), { dataset: {} });
-    e.removeAttribute = k => { delete e.attrs[k]; };
-    return e;
-  };
-  const mk = () => new Proxy({}, { get: (t, k) => t[k] ||= el() });
-  return status => {
-    const refs = mk();
-    ctx.renderCard({ root: fakeEl(), refs, trackRows: new Map() }, 'c', { title: 'T' }, status);
-    return refs;
-  };
-}
-
 test('each state shows at most one headline action and keeps every other action in the menu', () => {
-  const render = cardHarness();
   const progress = { segments_stored: 1 };
   const err = { stage: 's', message: 'm' };
   // What the server offers in each state (channel/actions.go), written out.
@@ -706,8 +671,8 @@ test('each state shows at most one headline action and keeps every other action 
     [{ running: true, mode: 'live', progress: { ...progress, source_error: err }, actions: A() }, null, []],
   ];
   for (const [status, headline, menu] of cases) {
-    const refs = render(status);
-    const got = refs.primaryBtn.hidden ? null : `${refs.primaryBtn.attrs['data-action']} ${refs.primaryBtn.textContent}`;
+    const refs = view(status);
+    const got = refs.primaryBtn.hidden ? null : `${refs.primaryBtn.attrs['data-action']} ${refs.primaryBtn.text}`;
     const name = `${status.running ? status.mode : 'stopped'}${status.progress?.source_error ? ' degraded' : ''} [${status.actions}]`;
     assert.equal(got, headline, name);
     const shown = [['restart', refs.menuRestart], ['vod', refs.menuVod], ['restore', refs.menuRestore], ['export', refs.menuExport]]
@@ -718,30 +683,28 @@ test('each state shows at most one headline action and keeps every other action 
 });
 
 test('the content keys box follows the add_keys action', () => {
-  const render = cardHarness();
-  assert.equal(render({ running: true, mode: 'live', actions: ['restart', 'add_keys'] }).keysBox.hidden, false);
-  assert.equal(render({ running: true, mode: 'live', actions: ['restart'] }).keysBox.hidden, true);
+  assert.equal(view({ running: true, mode: 'live', actions: ['restart', 'add_keys'] }).keysBox.hidden, false);
+  assert.equal(view({ running: true, mode: 'live', actions: ['restart'] }).keysBox.hidden, true);
 });
 
 test('a live card leads with its rate; an ingest without a total keeps the cumulative count', () => {
-  const render = cardHarness();
   const p = { segments_stored: 48213, bytes_stored: 2048, segments_per_sec: 2, bytes_per_sec: 0 };
 
-  const live = render({ running: true, mode: 'live', progress: p });
+  const live = view({ running: true, mode: 'live', progress: p });
   assert.equal(live.liveStats.hidden, false);
   assert.equal(live.progPrimary.hidden, true);
-  assert.equal(`${live.statRate.textContent} ${live.statRateU.textContent}`, '2.0 段/秒');
-  assert.equal(live.statBw.textContent, '—', 'an idle rate is a dash');
-  assert.equal(live.statSegs.textContent, '48,213');
-  assert.equal(`${live.statBytes.textContent} ${live.statBytesU.textContent}`, '2.0 KiB');
-  assert.equal(live.metaRate.textContent, '', 'the rate is not repeated below');
+  assert.equal(`${live.statRate.text} ${live.statRateU.text}`, '2.0 段/秒');
+  assert.equal(live.statBw.text, '—', 'an idle rate is a dash');
+  assert.equal(live.statSegs.text, '48,213');
+  assert.equal(`${live.statBytes.text} ${live.statBytesU.text}`, '2.0 KiB');
+  assert.equal(live.metaRate.text, '', 'the rate is not repeated below');
 
-  const ingest = render({ running: true, mode: 'static_ingesting', progress: p });
+  const ingest = view({ running: true, mode: 'static_ingesting', progress: p });
   assert.equal(ingest.liveStats.hidden, true);
   assert.equal(ingest.progPrimary.hidden, false);
-  assert.equal(ingest.progMain.textContent, '已處理 48,213');
+  assert.equal(ingest.progMain.text, '已處理 48,213');
 
-  const stopped = render({ running: false, mode: 'live' });
+  const stopped = view({ running: false, mode: 'live' });
   assert.equal(stopped.liveStats.hidden, true);
   assert.equal(stopped.progPrimary.hidden, false);
 });

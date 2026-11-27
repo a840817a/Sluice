@@ -1,7 +1,8 @@
 // Boot and the poll loop.
 
 import * as api from './api.js';
-import { fillError, renderCards, summarize } from './cards.js';
+import { summarize } from './card-view.mjs';
+import { fillError, renderCards } from './cards.js';
 import * as fmt from './format.mjs';
 import * as forms from './forms.js';
 import * as exportsUI from './exports.js';
