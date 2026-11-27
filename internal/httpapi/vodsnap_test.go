@@ -44,12 +44,12 @@ func TestVODTransitionSnapshotsManifestToDisk(t *testing.T) {
 	for {
 		// VOD publication guarantees both required files are ready. Observing
 		// just the first rename would race the second required write.
-		if mgr.Get("vodsnap").Mode() == ch.ModeVOD {
+		if mgr.Get("vodsnap").Serving().Mode == ch.ModeVOD {
 			break
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("no VOD manifest at %s after 30s (channel mode %v)",
-				manifestPath, mgr.Get("vodsnap").Mode())
+				manifestPath, mgr.Get("vodsnap").Serving().Mode)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

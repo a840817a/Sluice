@@ -29,7 +29,7 @@ func startEmptyLiveHLSOrigin(t *testing.T) *httptest.Server {
 	return origin
 }
 
-func waitForHLSDiscovery(t *testing.T, rt *ch.Runtime) {
+func waitForHLSDiscovery(t *testing.T, rt *ch.Handle) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for !rt.Serving().Tracks.Ready {
@@ -73,9 +73,9 @@ func TestAdminVODRetryAfterRebuildFailure(t *testing.T) {
 	waitMode := func(want ch.ChannelMode) {
 		t.Helper()
 		deadline := time.Now().Add(5 * time.Second)
-		for rt.Mode() != want {
+		for rt.Serving().Mode != want {
 			if time.Now().After(deadline) {
-				t.Fatalf("mode = %v, want %v", rt.Mode(), want)
+				t.Fatalf("mode = %v, want %v", rt.Serving().Mode, want)
 			}
 			time.Sleep(time.Millisecond)
 		}
@@ -87,7 +87,7 @@ func TestAdminVODRetryAfterRebuildFailure(t *testing.T) {
 	}
 	transition() // Previously returned HTTP 400 for the stuck transitioning mode.
 	waitMode(ch.ModeVOD)
-	if admin.manager.Get("retry") != rt {
+	if *admin.manager.Get("retry") != *rt {
 		t.Fatal("retry replaced the runtime instead of rebuilding the stopped ingest")
 	}
 }

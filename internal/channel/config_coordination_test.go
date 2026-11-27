@@ -86,7 +86,7 @@ func TestUpdateConfigRestartJoinsPendingVODTransition(t *testing.T) {
 	if !ok || !saved.IsVOD {
 		t.Fatalf("stored config = %+v, want transition's IsVOD", saved)
 	}
-	got := m.Get("ch")
+	got := m.running("ch")
 	if got == nil {
 		t.Fatal("replacement runtime missing")
 	}
@@ -146,7 +146,7 @@ func TestRestartAdoptsVODCompletedDuringStop(t *testing.T) {
 	if err := m.Restart(context.Background(), "ch"); err != nil {
 		t.Fatal(err)
 	}
-	got := m.Get("ch")
+	got := m.running("ch")
 	if got == nil || got == rt {
 		t.Fatal("Restart did not replace the runtime")
 	}

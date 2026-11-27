@@ -109,10 +109,10 @@ func TestHLSVODListsWhatTheLiveChannelPublished(t *testing.T) {
 			}
 
 			deadline := time.Now().Add(15 * time.Second)
-			for mgr.Get("d").Mode() != ch.ModeVOD && time.Now().Before(deadline) {
+			for mgr.Get("d").Serving().Mode != ch.ModeVOD && time.Now().Before(deadline) {
 				time.Sleep(20 * time.Millisecond)
 			}
-			if m := mgr.Get("d").Mode(); m != ch.ModeVOD {
+			if m := mgr.Get("d").Serving().Mode; m != ch.ModeVOD {
 				t.Fatalf("mode = %s, want vod", m)
 			}
 			for rep, want := range map[string]int{"v0": tc.video, "a0": tc.audio, "s0": tc.subs} {

@@ -96,7 +96,7 @@ func TestVODTransitionWritesResolvableLocalPlaylists(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("no local master at %s after 30s (channel mode %v)",
-				masterPath, mgr.Get("hlslocal").Mode())
+				masterPath, mgr.Get("hlslocal").Serving().Mode)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

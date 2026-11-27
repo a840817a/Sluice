@@ -36,7 +36,7 @@ func TestMediaHandlersHonorIndexPublicationRules(t *testing.T) {
 		}
 		return p
 	}
-	ci := rt.ActiveIndex()
+	ci := rt.Serving().Index
 	ci.Period("0").AS("1").SetMediaType(index.MediaAudio) // keeps video committed
 	ci.Commit(index.RepRef{PeriodID: "0", ASID: "0", RepID: "v", MediaType: index.MediaVideo}, index.SegmentState{SegNo: 1, Path: write("1.ts", "pending-media"), InitPath: write("init.mp4", "pending-init")})
 	h := periodRouter(t, cfg, mgr)

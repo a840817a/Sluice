@@ -179,7 +179,7 @@ func TestTransitionToVODRacesStopSafely(t *testing.T) {
 		}()
 		wg.Wait()
 
-		if got := m.Get("c"); got != nil {
+		if got := m.running("c"); got != nil {
 			t.Fatalf("iteration %d: channel still registered after Stop", i)
 		}
 	}

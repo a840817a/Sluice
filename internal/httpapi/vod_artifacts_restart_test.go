@@ -44,7 +44,7 @@ func TestDASHArtifactsSurviveRestartWithOriginOffline(t *testing.T) {
 			select {
 			case <-done:
 			case <-time.After(20 * time.Second):
-				t.Fatalf("VOD completion observer did not run (mode %v)", h1.mgr.Get(id).Mode())
+				t.Fatalf("VOD completion observer did not run (mode %v)", h1.mgr.Get(id).Serving().Mode)
 			}
 			info, _ := h1.mgr.Channel(id)
 			status := info.Status
@@ -70,7 +70,7 @@ func TestDASHArtifactsSurviveRestartWithOriginOffline(t *testing.T) {
 			t.Cleanup(h2.mgr.StopAll)
 			h2.start(t)
 			if blocked == "origin.mpd" {
-				if mode := h2.mgr.Get(id).Mode(); mode != ch.ModeVODFailed {
+				if mode := h2.mgr.Get(id).Serving().Mode; mode != ch.ModeVODFailed {
 					t.Fatalf("mode after a restart without the origin MPD = %v, want VOD failed", mode)
 				}
 				return
@@ -153,7 +153,7 @@ func TestRestoredDASHVODWithoutOriginMPDIsVODFailed(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(20 * time.Second):
-		t.Fatalf("VOD completion observer did not run (mode %v)", h1.mgr.Get(id).Mode())
+		t.Fatalf("VOD completion observer did not run (mode %v)", h1.mgr.Get(id).Serving().Mode)
 	}
 	h1.stop(id)
 	origin.Close()

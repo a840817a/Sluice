@@ -225,7 +225,7 @@ func TestExportBlocksRestoreRestartAndRestartingEdits(t *testing.T) {
 	if res, err := m.UpdateConfig(context.Background(), "c", hot); err != nil || res.Restarted {
 		t.Fatalf("hot edit = %+v %v", res, err)
 	}
-	if m.Get("c") != rt || rt.Mode() != ModeVOD {
+	if m.running("c") != rt || rt.Mode() != ModeVOD {
 		t.Fatal("the channel must have been left alone")
 	}
 

@@ -171,7 +171,7 @@ func TestStartWaitsForSameChannelStop(t *testing.T) {
 		t.Fatalf("replacement Start: %v", result.err)
 	}
 	replacement := result.rt
-	if replacement == nil || replacement == rt || m.Get("ch") != replacement {
+	if replacement == nil || replacement == rt || m.running("ch") != replacement {
 		t.Fatal("Start did not publish a replacement runtime after Stop")
 	}
 }
@@ -211,7 +211,7 @@ func TestStopAllDoesNotMissStartAlreadyInProgress(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("StopAll did not finish")
 	}
-	if rt := m.Get("ch"); rt != nil {
+	if rt := m.running("ch"); rt != nil {
 		t.Fatal("StopAll missed a start that was already in progress")
 	}
 	m.operationLocksMu.Lock()

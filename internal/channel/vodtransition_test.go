@@ -222,7 +222,7 @@ func TestRestoreToLiveSuppressesImmediateRetransition(t *testing.T) {
 		t.Error("is_vod is still set after a restore; a gateway restart would come back as VOD")
 	}
 
-	rt = m.Get("ch")
+	rt = m.running("ch")
 	if rt == nil {
 		t.Fatal("channel is not running after a restore")
 	}

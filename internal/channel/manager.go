@@ -534,8 +534,14 @@ func (m *Manager) running(id string) *Runtime {
 	return m.runtimes[id]
 }
 
-// Get returns the runtime for a channel, or nil if not running.
-func (m *Manager) Get(id string) *Runtime { return m.running(id) }
+// Get returns a read-only handle on a channel, or nil if it is not running.
+func (m *Manager) Get(id string) *Handle {
+	rt := m.running(id)
+	if rt == nil {
+		return nil
+	}
+	return &Handle{rt: rt}
+}
 
 // StopAll stops every running channel and waits for all of them. Used on
 // gateway shutdown.

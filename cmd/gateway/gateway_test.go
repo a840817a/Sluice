@@ -186,7 +186,7 @@ func TestNewGatewayPersistsVODArtifacts(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("no VOD manifest at %s after 30s (channel mode %v)",
-				manifestPath, gw.Manager.Get("gwvod").Mode())
+				manifestPath, gw.Manager.Get("gwvod").Serving().Mode)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

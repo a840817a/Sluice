@@ -99,7 +99,7 @@ func TestConfigEditPreservesVODCompletedDuringRequest(t *testing.T) {
 	if !ok || !saved.IsVOD || saved.Title != cfg.Title {
 		t.Fatalf("edit lost VOD state or operator fields: %+v", saved)
 	}
-	if admin.manager.Get("edit") != rt || rt.Mode() != ch.ModeVOD || !rt.Config().IsVOD {
+	if *admin.manager.Get("edit") != *rt || rt.Serving().Mode != ch.ModeVOD || !rt.Config().IsVOD {
 		t.Fatal("hot edit replaced or reverted the completed VOD runtime")
 	}
 	if decodeUpdate(t, response).Restarted {
@@ -167,7 +167,7 @@ func TestConfigEditPersistenceFailureKeepsCommittedSettings(t *testing.T) {
 			if current == nil || !reflect.DeepEqual(current.Config(), committed) {
 				t.Fatal("failed edit did not retain/restore committed runtime settings")
 			}
-			if !restart && current != rt {
+			if !restart && *current != *rt {
 				t.Fatal("failed hot edit restarted the channel")
 			}
 		})
