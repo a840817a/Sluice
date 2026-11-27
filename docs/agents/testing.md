@@ -59,9 +59,11 @@ and wait about three seconds for the next poll. Check states through the DOM
 rather than screenshots, and find forms by id (`addForm`, `editForm`).
 
 `admin_test.cjs` imports the DOM-free modules (`format.mjs`, `card-view.mjs`,
-`channel-form.mjs`) natively. Code that touches the DOM runs through
-`domHarness(file, {document, imports})`, which binds each import line to the
-namespace given for its path and throws when one is missing. Do not fake a
+`channel-form.mjs`, `dashboard.mjs`, `export-drawer.mjs`) natively. The poll
+loop runs on a fake clock and a fetch the test controls, and the Export
+drawer on a `readSelection` the test edits. Code that touches the DOM runs
+through `domHarness(file, {document, imports})`, which binds each import line
+to the namespace given for its path and throws when one is missing. Do not fake a
 module as `globalThis` or replace a function inside one; give a fake document
 or a fake import instead. `cardView` returns plain refs, so the test
 `'every ref cardView writes exists in the card template'` is what ties ref

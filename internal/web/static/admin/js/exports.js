@@ -1,4 +1,6 @@
 // Export: the drawer that chooses what to package, and the lists of Exports.
+// What each one decides is in export-drawer.mjs; this file reads the form into
+// plain values and draws what that module hands back.
 //
 // Every string from the server (channel titles, Representation IDs, file names,
 // error details) is written with textContent or as an attribute value, never as
@@ -7,6 +9,7 @@
 import * as api from './api.js';
 import { configFor, fillError, patchHidden, patchText } from './cards.js';
 import { confirmAction } from './dialog.js';
+import { createExportDrawer, exportActions, exportRowView, groupExports } from './export-drawer.mjs';
 import * as fmt from './format.mjs';
 
 let showMsg = () => {};
@@ -22,24 +25,6 @@ const $ = id => document.getElementById(id);
 
 // ── drawer ──────────────────────────────────────────────────────────────────
 
-/**
- * One opening of the drawer. `session` is bumped on every open and close, so a
- * response that arrives after the drawer was closed or reopened for another
- * channel is dropped instead of drawn over it.
- */
-let session = 0;
-let channelId = null;
-let populated = false; // the form took its first values from the server's default
-let optionsSig = '';   // what the option controls were last built from
-let checking = false;  // a preflight is in flight (single-flight)
-let recheck = false;   // the form changed while it was: run once more afterwards
-let eligible = false;  // the last answer for the current form says go
-let submitting = false;
-
-function isOpen() {
-  return $('exportOverlay').classList.contains('open');
-}
-
 /** The selection the form currently describes. */
 function currentSelection() {
   const audio = [];
@@ -54,111 +39,54 @@ function currentSelection() {
   };
 }
 
-/**
- * Where the drawer's error came from. A preflight answer replaces a preflight
- * error, but must leave a refused start alone: the refusal is followed by a
- * re-check at once, and clearing it there wiped the message before anyone
- * read it.
- */
-let errorSource = null;
-
-function setError(text, source = 'preflight', detail = '') {
-  const el = $('exportError');
-  fillError(el, text || '', detail);
-  el.hidden = !text;
-  errorSource = text ? source : null;
+function isOpen() {
+  return $('exportOverlay').classList.contains('open');
 }
 
-/**
- * A refused start as { text, detail }. 409 and 507 are explained here; the
- * re-check that follows lists the reasons. Anything else is a failure like
- * any other action's.
- */
-function startFailure(err) {
-  if (err.status === 507) return { text: '磁碟空間不足，無法開始匯出。', detail: '' };
-  if (err.status === 409) return { text: '無法開始匯出：可以匯出的內容已經改變，請看重新檢查的結果。', detail: '' };
-  return fmt.failureText('無法開始匯出', err);
+/** The answer last drawn, so a render that repeats it redraws nothing. */
+let drawn;
+
+/** Draws a drawer state: the controls and verdict of a new answer, then the rest. */
+function renderDrawer(state) {
+  $('exportOverlay').classList.toggle('open', state.open);
+  if (state.answer !== drawn) {
+    drawn = state.answer;
+    if (state.build) {
+      buildControls(state.answer, state.build.selection);
+      if (state.build.initial) $('exportAllowHoles').checked = !!state.build.selection.allow_holes;
+    }
+    renderVerdict(state.answer);
+  }
+  const err = $('exportError');
+  fillError(err, state.error ? state.error.text : '', state.error ? state.error.detail : '');
+  err.hidden = !state.error;
+  $('exportSubmit').disabled = !state.canSubmit;
+  $('exportLoading').hidden = !state.loading;
 }
 
-function refreshSubmit() {
-  $('exportSubmit').disabled = submitting || checking || recheck || !eligible || !$('exportVideo').value;
-  $('exportLoading').hidden = !(checking || recheck);
-}
+const drawer = createExportDrawer({
+  api: {
+    preflight: (id, selection) => api.preflightExport(id, selection),
+    start: (id, selection) => api.startExport(id, selection),
+  },
+  readSelection: currentSelection,
+  render: renderDrawer,
+  notify: (...args) => showMsg(...args),
+  changed: () => onChanged(),
+});
 
 export function openExport(id) {
   if (!configFor(id)) {
     showMsg('找不到這個頻道，請重新載入頁面。', 'err');
     return;
   }
-  session++;
-  channelId = id;
-  populated = false;
-  optionsSig = '';
-  checking = false;
-  recheck = false;
-  eligible = false;
-  submitting = false;
-
+  drawn = undefined;
   $('exportTitle').textContent = (configFor(id).title) || id;
   $('exportVideo').replaceChildren();
   $('exportAudio').replaceChildren();
   $('exportPeriod').replaceChildren();
   $('exportAllowHoles').checked = false;
-  renderVerdict(null);
-  setError('');
-  $('exportOverlay').classList.add('open');
-  refreshSubmit();
-  runPreflight();
-}
-
-export function closeExport() {
-  session++;
-  channelId = null;
-  $('exportOverlay').classList.remove('open');
-}
-
-/**
- * Asks the server about the form as it is now. One request at a time: a change
- * made while one is out only marks the form dirty, and one more request, with
- * the latest values, runs when the first lands. Its answer is not drawn, since
- * it describes a form that no longer exists.
- */
-async function runPreflight() {
-  if (!channelId) return;
-  if (checking) {
-    recheck = true;
-    refreshSubmit();
-    return;
-  }
-  const mine = session;
-  const id = channelId;
-  // The first call sends nothing, so the server picks its default selection.
-  const sel = populated ? currentSelection() : {};
-  checking = true;
-  recheck = false;
-  eligible = false;
-  refreshSubmit();
-  let answer = null;
-  try {
-    answer = await api.preflightExport(id, sel);
-  } catch (err) {
-    if (mine === session) {
-      const failure = fmt.failureText('無法檢查可以匯出的內容', err);
-      setError(failure.text, 'preflight', failure.detail);
-    }
-  } finally {
-    if (mine === session) checking = false;
-  }
-  if (mine !== session) return;
-  if (recheck) {
-    runPreflight();
-    return;
-  }
-  if (answer) {
-    if (errorSource === 'preflight') setError('');
-    applyPreflight(answer);
-  }
-  refreshSubmit();
+  drawer.open(id);
 }
 
 /** Appends an <option>; the label is text, never markup. */
@@ -215,27 +143,6 @@ function buildControls(p, sel) {
   $('exportPeriodField').hidden = (p.periods || []).length <= 1;
 }
 
-function applyPreflight(p) {
-  p.options = p.options || [];
-  const sig = JSON.stringify([
-    p.options.map(o => [o.rep_id, o.kind, o.selectable, o.segments, o.bytes, o.problem && o.problem.code, o.encrypted]),
-    p.periods,
-  ]);
-  if (!populated) {
-    // First answer: the form starts as the server's default selection.
-    const d = p.default || p.selection || {};
-    buildControls(p, d);
-    $('exportAllowHoles').checked = !!d.allow_holes;
-    populated = true;
-    optionsSig = sig;
-  } else if (sig !== optionsSig) {
-    buildControls(p, currentSelection());
-    optionsSig = sig;
-  }
-  renderVerdict(p);
-  eligible = !!p.eligible;
-}
-
 /** Reasons, holes, the "export anyway" box and the size line. */
 function renderVerdict(p) {
   const reasons = (p && p.reasons) || [];
@@ -277,78 +184,30 @@ function fillList(ul, lines) {
   });
 }
 
-async function submitExport() {
-  if (!channelId || submitting || checking || recheck || !eligible) return;
-  const mine = session;
-  const id = channelId;
-  const sel = currentSelection();
-  submitting = true;
-  setError('');
-  refreshSubmit();
-  try {
-    await api.startExport(id, sel);
-    showMsg('已開始匯出', 'ok');
-    if (mine === session) closeExport();
-    onChanged();
-  } catch (err) {
-    // 409 (no longer exportable) and 507 (disk). The error goes in the drawer,
-    // where the operator is, and survives the re-check below; the toast only
-    // when the drawer has since been closed or reopened.
-    const failure = startFailure(err);
-    if (mine !== session) showMsg(failure.text, 'err', { detail: failure.detail });
-    if (mine === session) {
-      setError(failure.text, 'start', failure.detail);
-      submitting = false;
-      eligible = false;
-      runPreflight();
-    }
-  } finally {
-    submitting = false;
-    if (mine === session) refreshSubmit();
-  }
-}
-
 // ── actions on one Export ───────────────────────────────────────────────────
 
 /** id → last-seen Job, so a button needs to carry only the id. */
 const jobs = new Map();
 
-export async function cancelExport(id) {
-  try {
-    await api.cancelExport(id);
-    showMsg('已要求取消匯出', 'ok');
-  } catch (err) {
-    const failure = fmt.failureText('無法取消匯出', err);
-    showMsg(failure.text, 'err', { detail: failure.detail });
-  }
-  onChanged();
+const actions = exportActions({
+  api: { cancel: id => api.cancelExport(id), remove: id => api.deleteExport(id) },
+  confirm: options => confirmAction(options),
+  notify: (...args) => showMsg(...args),
+  changed: () => onChanged(),
+});
+
+export function cancelExport(id) {
+  return actions.cancel(id);
 }
 
-export async function deleteExport(id) {
-  const job = jobs.get(id);
-  const ok = await confirmAction({
-    title: '刪除匯出檔？',
-    body: [`「${(job && job.filename) || id}」會從磁碟移除，無法復原。`],
-    confirmLabel: '刪除',
-    destructive: true,
-  });
-  if (!ok) return;
-  try {
-    await api.deleteExport(id);
-    showMsg('已刪除匯出檔', 'ok');
-  } catch (err) {
-    const failure = fmt.failureText('無法刪除匯出檔', err);
-    showMsg(failure.text, 'err', { detail: failure.detail });
-  }
-  onChanged();
+export function deleteExport(id) {
+  return actions.remove(id, jobs.get(id));
 }
 
 // ── lists ───────────────────────────────────────────────────────────────────
 
 /** ul element → (export id → { root, refs }). */
 const lists = new WeakMap();
-
-const STATE_TAG = { queued: 'stopped', running: 'ingesting', completed: 'ok', failed: 'failed', canceled: 'stopped' };
 
 function newRow(job) {
   const frag = $('exportRowTpl').content.cloneNode(true);
@@ -363,31 +222,22 @@ function newRow(job) {
 
 function patchRow(row, job, showChannel) {
   const r = row.refs;
-  const tagClass = `tag ${STATE_TAG[job.state] || ''}`;
-  if (r.state.className !== tagClass) r.state.className = tagClass;
-  patchText(r.state, fmt.exportStateLabel(job.state));
-  patchText(r.name, job.filename);
-  r.name.setAttribute('title', job.filename || '');
+  const v = exportRowView(job, showChannel);
+  if (r.state.className !== v.tag.cls) r.state.className = v.tag.cls;
+  patchText(r.state, v.tag.text);
+  patchText(r.name, v.name);
+  r.name.setAttribute('title', v.name || '');
 
-  patchHidden(r.channel, !showChannel);
-  patchText(r.channel, showChannel ? job.channel_id : '');
+  patchHidden(r.channel, v.channel === null);
+  patchText(r.channel, v.channel === null ? '' : v.channel);
+  patchText(r.size, v.size);
+  patchText(r.time, v.time);
+  patchHidden(r.error, !v.error);
+  patchText(r.error, v.error);
 
-  let size = '';
-  if (job.state === 'completed') size = fmt.bytes(job.size_bytes);
-  else if (job.state === 'running' && job.progress && job.progress.total_bytes > 0) {
-    size = `${fmt.bytes(job.progress.done_bytes)} / ${fmt.bytes(job.progress.total_bytes)}`;
-  } else if (job.state === 'queued' || job.state === 'running') size = `預估最多 ${fmt.bytes(job.estimated_bytes)}`;
-  patchText(r.size, size);
-  patchText(r.time, fmt.shortTime(job.created_at));
-
-  const err = job.state === 'failed' ? fmt.exportErrorText(job.error) : '';
-  patchHidden(r.error, !err);
-  patchText(r.error, err);
-
-  const active = fmt.exportActive(job);
-  patchHidden(r.download, job.state !== 'completed');
-  patchHidden(r.cancel, !active);
-  patchHidden(r.del, active);
+  patchHidden(r.download, !v.actions.download);
+  patchHidden(r.cancel, !v.actions.cancel);
+  patchHidden(r.del, !v.actions.delete);
 }
 
 function reconcile(ul, list, showChannel) {
@@ -428,16 +278,7 @@ export function renderExports(all, channels) {
   jobs.clear();
   all.forEach(j => jobs.set(j.id, j));
 
-  const byChannel = new Map();
-  const orphans = [];
-  all.forEach(j => {
-    if (j.channel_id in channels) {
-      if (!byChannel.has(j.channel_id)) byChannel.set(j.channel_id, []);
-      byChannel.get(j.channel_id).push(j);
-    } else {
-      orphans.push(j);
-    }
-  });
+  const { byChannel, orphans } = groupExports(all, channels);
 
   document.querySelectorAll('#channelList .ch-card').forEach(card => {
     const list = byChannel.get(card.dataset.channelId) || [];
@@ -459,24 +300,20 @@ export function initExports() {
   const form = $('exportForm');
 
   overlay.addEventListener('click', e => {
-    if (e.target === e.currentTarget) closeExport();
+    if (e.target === e.currentTarget) drawer.close();
   });
   document.addEventListener('click', e => {
-    if (e.target.closest('[data-action="close-export"]')) closeExport();
+    if (e.target.closest('[data-action="close-export"]')) drawer.close();
   });
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && isOpen()) closeExport();
+    if (e.key === 'Escape' && isOpen()) drawer.close();
   });
 
   // A change of any control asks again. `input` would fire on every keystroke of
   // nothing here: the controls are selects and checkboxes, so `change` suffices.
-  form.addEventListener('change', () => {
-    eligible = false;
-    refreshSubmit();
-    runPreflight();
-  });
+  form.addEventListener('change', () => drawer.formChanged());
   form.addEventListener('submit', e => {
     e.preventDefault();
-    submitExport();
+    drawer.submit();
   });
 }

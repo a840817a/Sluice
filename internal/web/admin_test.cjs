@@ -4,18 +4,17 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 // The modules tests import natively, loaded once before any test runs.
-let fmt, cardViewModule, cardView, channelForm, dashboard;
+let fmt, cardViewModule, cardView, channelForm, dashboard, exportDrawer;
 before(async () => {
   fmt = await import('./static/admin/js/format.mjs');
   cardViewModule = await import('./static/admin/js/card-view.mjs');
   ({ cardView } = cardViewModule);
   channelForm = await import('./static/admin/js/channel-form.mjs');
   dashboard = await import('./static/admin/js/dashboard.mjs');
+  exportDrawer = await import('./static/admin/js/export-drawer.mjs');
 });
 // What cardView writes to each ref of channel c, titled T.
 const view = status => cardView('c', { title: 'T' }, status).refs;
-const source = file => fs.readFileSync(`${__dirname}/static/admin/js/${file}`, 'utf8')
-  .replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
 // Values built inside the vm context have another realm's prototypes.
 const plain = v => JSON.parse(JSON.stringify(v));
 const deferred = () => {
@@ -462,7 +461,10 @@ function fakeEl(tag = 'div') {
   return e;
 }
 
-function exportsHarness() {
+// exports.js on a fake document that holds the elements it looks up by id, with
+// the real export-drawer.mjs, cards.js and format.mjs. The api and the confirm
+// dialog are fakes the test answers.
+function exportsDom() {
   const nodes = new Map(), calls = [], messages = [];
   const node = id => { if (!nodes.has(id)) nodes.set(id, fakeEl()); return nodes.get(id); };
   const request = name => (...args) => { const d = deferred(); calls.push({ name, args, ...d }); return d.promise; };
@@ -475,26 +477,31 @@ function exportsHarness() {
   } } };
   nodes.set('exportRowTpl', rowTpl);
   const cardsOnPage = [];
-  const ctx = vm.createContext({
-    document: {
-      getElementById: node, createElement: fakeEl,
-      querySelectorAll: () => cardsOnPage, addEventListener() {},
+  const document = {
+    getElementById: node, createElement: fakeEl,
+    querySelectorAll: () => cardsOnPage, addEventListener() {},
+  };
+  const api = {
+    preflightExport: request('preflight'), startExport: request('start'),
+    cancelExport: request('cancel'), deleteExport: request('delete'),
+    exportFileURL: id => `/admin/api/exports/${id}/file`,
+  };
+  const cards = domHarness('cards.js', { document, imports: { './card-view.mjs': cardViewModule, './format.mjs': fmt } });
+  const dialog = { confirmAction: o => dialog.answer(o), answer: async () => true };
+  const ctx = domHarness('exports.js', {
+    document,
+    imports: {
+      './api.js': api,
+      './cards.js': { configFor: id => ({ title: `<b>${id}</b>` }), fillError: cards.fillError, patchHidden: cards.patchHidden, patchText: cards.patchText },
+      './dialog.js': dialog,
+      './export-drawer.mjs': exportDrawer,
+      './format.mjs': fmt,
     },
-    api: {
-      preflightExport: request('preflight'), startExport: request('start'),
-      cancelExport: request('cancel'), deleteExport: request('delete'),
-      exportFileURL: id => `/admin/api/exports/${id}/file`,
-    },
-    configFor: id => ({ title: `<b>${id}</b>` }), confirmAction: async () => true, fmt,
   });
-  const stubConfigFor = ctx.configFor;
-  vm.runInContext(source('cards.js'), ctx); // the patch helpers exports.js shares
-  ctx.configFor = stubConfigFor;
-  vm.runInContext(source('exports.js'), ctx);
   ctx.configure({ message: (...a) => messages.push(a), changed() {} });
   ctx.initExports();
   const change = () => node('exportForm').listeners.change();
-  return { ctx, node, calls, messages, change, cardsOnPage,
+  return { ctx, node, calls, messages, change, cardsOnPage, dialog,
     submit: () => node('exportForm').listeners.submit({ preventDefault() {} }) };
 }
 
@@ -508,7 +515,7 @@ const answer = (extra = {}) => ({
 });
 
 test('the drawer starts from the default, writes Representation ids as text, and enables Start', async () => {
-  const h = exportsHarness();
+  const h = exportsDom();
   h.ctx.openExport('ch');
   assert.equal(h.node('exportTitle').textContent, '<b>ch</b>');
   assert.deepEqual(plain(h.calls[0].args), ['ch', {}], 'the first preflight sends nothing');
@@ -528,8 +535,19 @@ test('the drawer starts from the default, writes Representation ids as text, and
   assert.equal(h.node('exportProblems').hidden, true);
 });
 
+test('the first answer sets the allow-holes box from the default, and later answers leave it to the form', async () => {
+  const h = exportsDom();
+  h.ctx.openExport('ch');
+  h.calls[0].resolve(answer({ default: { video_rep: 'v2', audio_reps: [], allow_holes: true } })); await new Promise(r => setImmediate(r));
+  assert.equal(h.node('exportAllowHoles').checked, true);
+  assert.equal(h.node('exportVideo').value, 'v2');
+  h.node('exportAllowHoles').checked = false; h.change();
+  h.calls[1].resolve(answer({ default: { allow_holes: true } })); await new Promise(r => setImmediate(r));
+  assert.equal(h.node('exportAllowHoles').checked, false, 'only the first answer is the default');
+});
+
 test('a muxed video says it carries audio, and the drawer lists what the file will hold, as text', async () => {
-  const h = exportsHarness();
+  const h = exportsDom();
   h.ctx.openExport('ch');
   const muxed = rep('m<b>', 'video', { muxed: true, audio_codec: 'mp4a', width: 160, height: 90 });
   h.calls[0].resolve(answer({
@@ -548,36 +566,155 @@ test('a muxed video says it carries audio, and the drawer lists what the file wi
   assert.equal(h.node('exportIncludedBox').hidden, false);
 });
 
+// The drawer state machine on a form the test edits: rig.selection is what the
+// form describes, states every render the drawer asked for.
+const tick = () => new Promise(r => setImmediate(r));
+function drawerRig() {
+  const calls = [], states = [], notices = [], changes = [];
+  const request = name => (...args) => { const d = deferred(); calls.push({ name, args, ...d }); return d.promise; };
+  const rig = { selection: { video_rep: 'v<img src=x>', audio_reps: ['a1'], period_id: '', allow_holes: false } };
+  const drawer = exportDrawer.createExportDrawer({
+    api: { preflight: request('preflight'), start: request('start') },
+    readSelection: () => rig.selection,
+    render: state => states.push(state),
+    notify: (...args) => notices.push(args),
+    changed: () => changes.push(1),
+  });
+  return Object.assign(rig, { drawer, calls, states, notices, changes, last: () => states[states.length - 1] });
+}
+
 test('preflight is single-flight: changes made meanwhile cost one more request, with the latest form', async () => {
-  const h = exportsHarness();
-  h.ctx.openExport('ch');
-  h.calls[0].resolve(answer()); await new Promise(r => setImmediate(r));
-  h.change();
+  const h = drawerRig();
+  h.drawer.open('ch');
+  h.calls[0].resolve(answer()); await tick();
+  h.drawer.formChanged();
   assert.equal(h.calls.length, 2);
-  assert.equal(h.node('exportSubmit').disabled, true, 'no Start while the answer is out');
-  h.node('exportVideo').value = 'v2'; h.change(); h.change();
+  assert.equal(h.last().canSubmit, false, 'no Start while the answer is out');
+  h.selection = { ...h.selection, video_rep: 'v2' }; h.drawer.formChanged(); h.drawer.formChanged();
   assert.equal(h.calls.length, 2, 'no request piles up');
-  h.calls[1].resolve(answer({ reasons: [{ code: 'holes' }], eligible: false })); await new Promise(r => setImmediate(r));
+  h.calls[1].resolve(answer({ reasons: [{ code: 'holes' }], eligible: false })); await tick();
   assert.equal(h.calls.length, 3);
   assert.equal(plain(h.calls[2].args[1]).video_rep, 'v2');
-  assert.equal(h.node('exportReasonBox').hidden, true, 'the answer to a form that no longer exists is not drawn');
+  assert.deepEqual(h.last().answer.reasons, [], 'the answer to a form that no longer exists is not drawn');
   h.calls[2].resolve(answer({ reasons: [{ code: 'codec_params_differ', detail: 'x', rep_id: 'v2' }], eligible: false }));
-  await new Promise(r => setImmediate(r));
-  assert.equal(h.node('exportReasonBox').hidden, false);
-  assert.match(h.node('exportReasons').children[0].textContent, /編碼參數不同.*Representation v2；x/);
-  assert.equal(h.node('exportSubmit').disabled, true);
+  await tick();
+  assert.match(fmt.reasonText(h.last().answer.reasons[0]), /編碼參數不同.*Representation v2；x/);
+  assert.equal(h.last().canSubmit, false);
 });
 
 test('an answer for a closed drawer is dropped', async () => {
-  const h = exportsHarness();
-  h.ctx.openExport('ch'); h.ctx.closeExport();
-  h.calls[0].resolve(answer()); await new Promise(r => setImmediate(r));
-  assert.equal(h.node('exportVideo').children.length, 0);
-  assert.equal(h.node('exportOverlay').classList.contains('open'), false);
+  const h = drawerRig();
+  h.drawer.open('ch'); h.drawer.close();
+  const drawn = h.states.length;
+  h.calls[0].resolve(answer()); await tick();
+  assert.equal(h.states.length, drawn, 'nothing is drawn after the drawer closed');
+  assert.equal(h.last().answer, null);
+  assert.equal(h.last().open, false);
+});
+
+test('an answer for a drawer that was reopened for another channel is dropped', async () => {
+  const h = drawerRig();
+  h.drawer.open('a');
+  h.drawer.open('b');
+  assert.deepEqual(h.calls.map(c => c.args[0]), ['a', 'b']);
+  h.calls[0].resolve(answer()); await tick();
+  assert.equal(h.last().answer, null, 'the answer about a does not land on b');
+  assert.equal(h.last().checking, true, 'b is still waiting for its own');
+  h.calls[1].resolve(answer({ options: [rep('b1', 'video')], default: { video_rep: 'b1' } })); await tick();
+  assert.equal(h.last().answer.options[0].rep_id, 'b1');
+});
+
+test('the first preflight sends nothing, and an answer decides how the controls are built', async () => {
+  const h = drawerRig();
+  h.drawer.open('ch');
+  assert.deepEqual(plain(h.calls[0].args), ['ch', {}], 'the server picks its default selection');
+  assert.equal(h.last().loading, true);
+  h.calls[0].resolve(answer()); await tick();
+  const first = h.states.filter(s => s.build);
+  assert.equal(first.length, 1, 'the controls are built once for the first answer');
+  assert.equal(first[0].build.initial, true);
+  assert.equal(first[0].build.selection.video_rep, 'v<img src=x>', 'from the default selection');
+  assert.equal(h.last().build, null);
+
+  h.drawer.formChanged();
+  assert.deepEqual(plain(h.calls[1].args[1]), plain(h.selection), 'later requests carry the form');
+  h.calls[1].resolve(answer()); await tick();
+  assert.equal(h.states.filter(s => s.build).length, 1, 'the same options leave the controls alone');
+  h.drawer.formChanged();
+  h.selection = { ...h.selection, video_rep: 'v2' };
+  h.calls[2].resolve(answer({ options: [rep('v2', 'video'), rep('a1', 'audio')] })); await tick();
+  const rebuilt = h.states.filter(s => s.build);
+  assert.equal(rebuilt.length, 2, 'other options rebuild them');
+  assert.deepEqual(plain(rebuilt[1].build), { selection: plain(h.selection), initial: false }, 'keeping what the form says');
+});
+
+test('Start needs a go, a video, and no request in flight', async () => {
+  const h = drawerRig();
+  h.drawer.open('ch');
+  assert.equal(h.last().canSubmit, false);
+  h.calls[0].resolve(answer({ eligible: false })); await tick();
+  assert.equal(h.last().canSubmit, false, 'the answer says no');
+  h.drawer.submit();
+  assert.equal(h.calls.length, 1, 'and a submit without a go sends nothing');
+  h.drawer.formChanged();
+  h.calls[1].resolve(answer()); await tick();
+  assert.equal(h.last().canSubmit, true);
+  h.selection = { ...h.selection, video_rep: '' };
+  h.drawer.formChanged();
+  h.calls[2].resolve(answer()); await tick();
+  assert.equal(h.last().canSubmit, false, 'no video chosen');
+});
+
+test('a refused start says why in the drawer, and the re-check that follows keeps it', async () => {
+  const h = drawerRig();
+  h.drawer.open('ch');
+  h.calls[0].resolve(answer()); await tick();
+  h.drawer.submit();
+  assert.equal(h.last().submitting, true);
+  assert.equal(h.last().canSubmit, false);
+  h.calls[1].reject(Object.assign(new Error('export refused: not enough free space'), { status: 507 })); await tick();
+  assert.deepEqual(plain(h.last().error), { text: '磁碟空間不足，無法開始匯出。', source: 'start', detail: '' });
+  assert.equal(h.last().open, true);
+  assert.equal(h.calls[2].name, 'preflight');
+  assert.equal(h.last().canSubmit, false);
+  assert.equal(h.notices.length, 0, 'nothing goes to the toast behind the drawer');
+
+  // The re-check succeeds. It used to clear every error, so the refusal
+  // vanished before anyone read it.
+  h.calls[2].resolve(answer()); await tick();
+  assert.equal(h.last().error.text, '磁碟空間不足，無法開始匯出。', 'the re-check does not wipe the refusal');
+
+  // The next attempt starts clean.
+  h.drawer.submit();
+  assert.equal(h.last().error, null);
+});
+
+test('a refused start that lands after the drawer closed goes to the toast', async () => {
+  const h = drawerRig();
+  h.drawer.open('ch');
+  h.calls[0].resolve(answer()); await tick();
+  h.drawer.submit();
+  h.drawer.close();
+  h.calls[1].reject(Object.assign(new Error('export refused: the selection changed'), { status: 409 })); await tick();
+  assert.deepEqual(plain(h.notices), [['無法開始匯出：可以匯出的內容已經改變，請看重新檢查的結果。', 'err', { detail: '' }]]);
+  assert.equal(h.calls.length, 2, 'and no re-check is sent for a drawer nobody sees');
+  assert.equal(h.last().error, null);
+});
+
+test('a failed preflight shows its error, and the next answer clears it', async () => {
+  const h = drawerRig();
+  h.drawer.open('ch');
+  h.calls[0].reject(new Error('boom')); await tick();
+  assert.equal(h.last().error.source, 'preflight');
+  assert.match(h.last().error.text, /^無法檢查可以匯出的內容/);
+  assert.equal(h.last().checking, false);
+  h.drawer.formChanged();
+  h.calls[1].resolve(answer()); await tick();
+  assert.equal(h.last().error, null);
 });
 
 test('holes offer 仍要匯出 only when overridable, and the box stays once ticked', async () => {
-  const h = exportsHarness();
+  const h = exportsDom();
   const holes = [{ rep_id: 'v2', period_id: '0', count: 3, ranges: [{ from: 3, to: 4 }, { from: 9, to: 9 }] }];
   h.ctx.openExport('ch');
   h.calls[0].resolve(answer({ eligible: false, overridable: true, reasons: [{ code: 'holes' }], holes }));
@@ -601,36 +738,36 @@ test('holes offer 仍要匯出 only when overridable, and the box stays once tic
   h.calls[2].resolve({ id: 'e1' }); await new Promise(r => setImmediate(r));
   assert.equal(h.node('exportOverlay').classList.contains('open'), false);
 
-  const ok = exportsHarness();
+  const ok = exportsDom();
   ok.ctx.openExport('ch');
   ok.calls[0].resolve(answer({ overridable: false })); await new Promise(r => setImmediate(r));
   assert.equal(ok.node('exportAllowHolesRow').hidden, true);
 });
 
-test('a refused start says why in the drawer, and the re-check that follows keeps it', async () => {
-  const tick = () => new Promise(r => setImmediate(r));
-  const h = exportsHarness();
+test('the drawer draws its state: overlay, loading, error and Start', async () => {
+  const h = exportsDom();
   h.ctx.openExport('ch');
-  h.calls[0].resolve(answer()); await tick();
-  h.submit();
-  h.calls[1].reject(Object.assign(new Error('export refused: not enough free space'), { status: 507 })); await tick();
-  const band = h.node('exportError');
-  assert.equal(band.textContent, '磁碟空間不足，無法開始匯出。');
-  assert.equal(band.hidden, false);
   assert.equal(h.node('exportOverlay').classList.contains('open'), true);
-  assert.equal(h.calls[2].name, 'preflight');
+  assert.equal(h.node('exportLoading').hidden, false);
+  h.calls[0].reject(new Error('boom')); await new Promise(r => setImmediate(r));
+  assert.equal(h.node('exportError').hidden, false);
+  assert.match(h.node('exportError').textContent, /^無法檢查可以匯出的內容/);
+  assert.equal(h.node('exportLoading').hidden, true);
   assert.equal(h.node('exportSubmit').disabled, true);
-  assert.equal(h.messages.length, 0, 'nothing goes to the toast behind the drawer');
 
-  // The re-check succeeds. It used to clear every error, so the refusal
-  // vanished before anyone read it.
-  h.calls[2].resolve(answer()); await tick();
-  assert.equal(band.hidden, false, 'the re-check does not wipe the refusal');
-  assert.equal(band.textContent, '磁碟空間不足，無法開始匯出。');
+  h.change();
+  h.calls[1].resolve(answer()); await new Promise(r => setImmediate(r));
+  assert.equal(h.node('exportError').hidden, true, 'an answer clears a preflight error');
+  assert.equal(h.node('exportSubmit').disabled, false);
 
-  // The next attempt starts clean.
   h.submit();
-  assert.equal(band.hidden, true);
+  h.calls[2].reject(Object.assign(new Error('export refused: not enough free space'), { status: 507 })); await new Promise(r => setImmediate(r));
+  assert.equal(h.node('exportError').textContent, '磁碟空間不足，無法開始匯出。');
+  assert.equal(h.node('exportError').hidden, false);
+  assert.equal(h.node('exportOverlay').classList.contains('open'), true);
+  assert.equal(h.messages.length, 0, 'nothing goes to the toast behind the drawer');
+  h.node('exportOverlay').listeners.click({ target: h.node('exportOverlay'), currentTarget: h.node('exportOverlay') });
+  assert.equal(h.node('exportOverlay').classList.contains('open'), false, 'a click on the backdrop closes it');
 });
 
 function exportCard(id) {
@@ -644,8 +781,8 @@ function exportCard(id) {
 const job = (id, state, extra = {}) => ({ id, channel_id: 'ch', state, filename: `<img src=x ${id}>.mp4`, estimated_bytes: 5000,
   size_bytes: 4096, created_at: '2026-11-01T10:00:00Z', ...extra });
 
-test('Export lists: per-card rows, orphan list, buttons by state, all text', () => {
-  const h = exportsHarness();
+test('Export lists: per-card rows, orphan list, buttons by state, all text', async () => {
+  const h = exportsDom();
   const c = exportCard('ch'); h.cardsOnPage.push(c.card);
   const jobs = [
     job('e3', 'running', { progress: { done_bytes: 1024, total_bytes: 4096 } }),
@@ -654,6 +791,10 @@ test('Export lists: per-card rows, orphan list, buttons by state, all text', () 
     job('o1', 'completed', { channel_id: 'gone' }),
   ];
   h.ctx.renderExports(plain(jobs), { ch: {} });
+  let asked = null;
+  h.dialog.answer = async o => { asked = o; return false; };
+  await h.ctx.deleteExport('e1');
+  assert.match(asked.body.join(''), /<img src=x e1>\.mp4/, 'a delete button finds its Export by id');
   assert.equal(c.box.hidden, false);
   assert.equal(c.summary.textContent, '匯出檔案（3）');
   const rows = c.ul.children.map(li => Object.fromEntries(li.querySelectorAll().map(r => [r.dataset.f, r])));
@@ -683,23 +824,52 @@ test('Export lists: per-card rows, orphan list, buttons by state, all text', () 
 });
 
 test('deleting an Export asks first and cancel/delete report the server message', async () => {
-  const h = exportsHarness();
-  h.ctx.renderExports(plain([job('e1', 'completed')]), { ch: {} });
-  let asked = null;
-  h.ctx.confirmAction = async o => { asked = o; return false; };
-  await h.ctx.deleteExport('e1');
+  const calls = [], messages = [];
+  let asked = null, agree = false;
+  const request = name => (...args) => { const d = deferred(); calls.push({ name, args, ...d }); return d.promise; };
+  const actions = exportDrawer.exportActions({
+    api: { cancel: request('cancel'), remove: request('delete') },
+    confirm: async o => { asked = o; return agree; },
+    notify: (...a) => messages.push(a),
+    changed() {},
+  });
+  await actions.remove('e1', job('e1', 'completed'));
   assert.match(asked.body.join(''), /<img src=x e1>\.mp4/);
   assert.equal(asked.destructive, true, 'deleting a file is shown as destructive');
-  assert.equal(h.calls.length, 0, 'declining sends nothing');
-  h.ctx.confirmAction = async () => true;
-  const del = h.ctx.deleteExport('e1');
+  assert.equal(calls.length, 0, 'declining sends nothing');
+  agree = true;
+  const del = actions.remove('e1', job('e1', 'completed'));
   await new Promise(r => setImmediate(r)); // the request follows the awaited answer
-  h.calls[0].reject(new Error('export is still running')); await del;
-  assert.deepEqual(plain(h.messages.pop()), ['無法刪除匯出檔。', 'err', { detail: 'export is still running' }],
+  calls[0].reject(new Error('export is still running')); await del;
+  assert.deepEqual(plain(messages.pop()), ['無法刪除匯出檔。', 'err', { detail: 'export is still running' }],
     'what failed in Chinese; the untranslated server words go on their own line');
-  const cancel = h.ctx.cancelExport('e1');
-  assert.equal(h.calls[1].name, 'cancel');
-  h.calls[1].resolve({}); await cancel;
+  const cancel = actions.cancel('e1');
+  assert.equal(calls[1].name, 'cancel');
+  calls[1].resolve({}); await cancel;
+  assert.deepEqual(plain(messages.pop()), ['已要求取消匯出', 'ok']);
+});
+
+test('Exports are grouped by their channel, and a row shows only what its state allows', () => {
+  const { groupExports, exportRowView } = exportDrawer;
+  const list = [job('e3', 'running'), job('o1', 'completed', { channel_id: 'gone' }), job('e1', 'completed')];
+  const { byChannel, orphans } = groupExports(list, { ch: {} });
+  assert.deepEqual([...byChannel.keys()], ['ch']);
+  assert.deepEqual(byChannel.get('ch').map(j => j.id), ['e3', 'e1']);
+  assert.deepEqual(orphans.map(j => j.id), ['o1']);
+
+  const running = exportRowView(job('e3', 'running', { progress: { done_bytes: 1024, total_bytes: 4096 } }), false);
+  assert.deepEqual(plain(running.actions), { cancel: true, delete: false, download: false });
+  assert.equal(running.size, '1.0 KiB / 4.0 KiB');
+  assert.equal(running.channel, null, 'inside its own card the row names no channel');
+  assert.equal(running.tag.cls, 'tag ingesting');
+  const done = exportRowView(job('e1', 'completed'), true);
+  assert.deepEqual(plain(done.actions), { cancel: false, delete: true, download: true });
+  assert.equal(done.channel, 'ch');
+  assert.equal(done.size, '4.0 KiB');
+  const failed = exportRowView(job('e2', 'failed', { error: { code: 'disk_full', detail: '<script>' } }), false);
+  assert.equal(failed.error, '磁碟已滿：<script>');
+  assert.equal(failed.tag.cls, 'tag failed');
+  assert.equal(exportRowView(job('e4', 'queued'), false).size, '預估最多 4.9 KiB');
 });
 
 test('the card shows Export only for a running VOD channel, and its progress as text', () => {
