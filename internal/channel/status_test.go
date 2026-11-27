@@ -233,3 +233,31 @@ func TestManagerChannelsListsEveryConfiguredChannel(t *testing.T) {
 		t.Errorf("ch3, configured but stopped = %+v", c)
 	}
 }
+
+// A config stored before intake filled in its defaults is reported with them,
+// so the admin UI reads what the channel does, while the store keeps what it
+// was given.
+func TestChannelInfoFillsInDefaults(t *testing.T) {
+	m := newTestManager(t, configForTest(t))
+	if err := m.store.Put("old", Config{SourceURL: "http://127.0.0.1:1/m.mpd"}); err != nil {
+		t.Fatal(err)
+	}
+	one, ok := m.Channel("old")
+	if !ok {
+		t.Fatal("Channel: not found")
+	}
+	for name, got := range map[string]Config{"Channel": one.Config.Config, "Channels": m.Channels()["old"].Config.Config} {
+		if got.SourceType != SourceDASH || got.KeyMode != KeyModePassthrough {
+			t.Errorf("%s: source_type %q, key_mode %q; want dash, passthrough", name, got.SourceType, got.KeyMode)
+		}
+		for field, v := range map[string]*bool{"enable_playready": got.EnablePlayReady, "enable_widevine": got.EnableWidevine, "keep_all_segments": got.KeepAllSegments} {
+			if v == nil || !*v {
+				t.Errorf("%s: %s = %v, want true", name, field, v)
+			}
+		}
+	}
+	stored, _ := m.store.Get("old")
+	if stored.SourceType != "" || stored.KeyMode != "" || stored.EnablePlayReady != nil || stored.EnableWidevine != nil || stored.KeepAllSegments != nil {
+		t.Errorf("store = %+v, want the defaults left out", stored)
+	}
+}

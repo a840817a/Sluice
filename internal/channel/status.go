@@ -24,7 +24,9 @@ type ChannelInfo struct {
 func (m *Manager) channelInfo(id string, cfg Config, rt *Runtime) ChannelInfo {
 	st := channelStatus(id, cfg, rt)
 	st.Export = m.latestExport(id)
-	info := ChannelInfo{Config: cfg.Public(), Status: st}
+	// The defaults are filled in for the reader only: a config stored before
+	// intake filled them in stays as it is in the store.
+	info := ChannelInfo{Config: cfg.withDefaults().Public(), Status: st}
 	if rt != nil {
 		info.RestartFields = restartFields(rt.Mode())
 	}
