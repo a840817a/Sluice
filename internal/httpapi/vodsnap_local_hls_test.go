@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -9,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	ch "github.com/a840817a/sluice/internal/channel"
 	"github.com/a840817a/sluice/internal/config"
@@ -68,38 +66,22 @@ func TestVODTransitionWritesResolvableLocalPlaylists(t *testing.T) {
 	origin := startVODHLSOrigin(t, 4)
 
 	dataDir := t.TempDir()
-	cfg := config.Config{
-		Server: config.ServerConfig{BaseURL: "http://gw.test"},
-		Store:  config.StoreConfig{DataDir: dataDir},
-		Worker: config.WorkerConfig{FetchWorkers: 2, MaxRetriesStatic: 2},
-		Window: config.WindowConfig{Depth: time.Hour},
-	}
-
-	mgr := newTestManager(t, cfg)
-	t.Cleanup(func() { _ = mgr.Stop("hlslocal") })
-
-	if _, err := createChannel(mgr, context.Background(), "hlslocal", ch.Config{
+	f := newFixture(t, withDataDir(dataDir), withConfig(func(c *config.Config) {
+		c.Worker = config.WorkerConfig{FetchWorkers: 2, MaxRetriesStatic: 2}
+	}))
+	f.createChannel("hlslocal", ch.Config{
 		SourceType: ch.SourceHLS,
 		SourceURL:  origin.URL + "/master.m3u8",
 		Enabled:    true,
-	}); err != nil {
-		t.Fatalf("start: %v", err)
-	}
+	})
 
 	channelDir := filepath.Join(dataDir, "hlslocal")
 	masterPath := filepath.Join(channelDir, "local.m3u8")
 
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		if _, err := os.Stat(masterPath); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no local master at %s after 30s (channel mode %v)",
-				masterPath, mgr.Get("hlslocal").Serving().Mode)
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	waitFor(t, "the local master at "+masterPath, func() bool {
+		_, err := os.Stat(masterPath)
+		return err == nil
+	})
 
 	master, err := os.ReadFile(masterPath)
 	if err != nil {

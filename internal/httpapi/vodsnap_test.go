@@ -1,12 +1,10 @@
 package httpapi
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	ch "github.com/a840817a/sluice/internal/channel"
 	"github.com/a840817a/sluice/internal/config"
@@ -18,41 +16,22 @@ func TestVODTransitionSnapshotsManifestToDisk(t *testing.T) {
 	origin := startClearDASHOrigin(t)
 
 	dataDir := t.TempDir()
-	cfg := config.Config{
-		Server: config.ServerConfig{BaseURL: "http://gw.test"},
-		Store:  config.StoreConfig{DataDir: dataDir},
-		Worker: config.WorkerConfig{FetchWorkers: 2, MaxRetriesStatic: 2},
-		Window: config.WindowConfig{Depth: time.Hour},
-	}
-
-	mgr := newTestManager(t, cfg)
-	t.Cleanup(func() { _ = mgr.Stop("vodsnap") })
-
-	if _, err := createChannel(mgr, context.Background(), "vodsnap", ch.Config{
+	f := newFixture(t, withDataDir(dataDir), withConfig(func(c *config.Config) {
+		c.Worker = config.WorkerConfig{FetchWorkers: 2, MaxRetriesStatic: 2}
+	}))
+	f.createChannel("vodsnap", ch.Config{
 		SourceURL: origin.URL + "/manifest.mpd",
 		Enabled:   true,
-	}); err != nil {
-		t.Fatalf("start: %v", err)
-	}
+	})
 
 	// The origin's MPD is static, so the channel ingests everything and
 	// transitions to VOD on its own once the broker drains.
 	manifestPath := filepath.Join(dataDir, "vodsnap", "manifest.mpd")
 	originSnapshotPath := filepath.Join(dataDir, "vodsnap", "origin.mpd")
 
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		// VOD publication guarantees both required files are ready. Observing
-		// just the first rename would race the second required write.
-		if mgr.Get("vodsnap").Serving().Mode == ch.ModeVOD {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no VOD manifest at %s after 30s (channel mode %v)",
-				manifestPath, mgr.Get("vodsnap").Serving().Mode)
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	// VOD publication guarantees both required files are ready. Observing
+	// just the first rename would race the second required write.
+	f.waitMode("vodsnap", ch.ModeVOD.String())
 
 	data, err := os.ReadFile(manifestPath)
 	if err != nil {
