@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -183,6 +184,81 @@ func TestLoginFailureIsDelayedAndLogged(t *testing.T) {
 	a.handleLogin(httptest.NewRecorder(), loginReq(testAdminUser, testAdminPass))
 	if elapsed := time.Since(start); elapsed >= a.failDelay {
 		t.Errorf("correct login took %v, want no delay", elapsed)
+	}
+}
+
+// lockedBuffer is a log sink that background goroutines of a running gateway
+// may write to while a test reads it.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestWrongBasicCredentialsAreDelayedAndLogged(t *testing.T) {
+	f := newFixture(t)
+	var logs lockedBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	req := httptest.NewRequest(http.MethodGet, "/admin/api/channels", nil)
+	req.SetBasicAuth(testAdminUser, "wrong")
+	req.RemoteAddr = "203.0.113.9:4444"
+	start := time.Now()
+	w := f.do(req)
+	if elapsed := time.Since(start); elapsed < loginFailDelay {
+		t.Errorf("wrong Basic password answered after %v, want at least %v", elapsed, loginFailDelay)
+	}
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("got %d, want 401", w.Code)
+	}
+	if got := w.Header().Get("WWW-Authenticate"); got != "" {
+		t.Errorf("401 carries WWW-Authenticate %q", got)
+	}
+	logged := logs.String()
+	for _, want := range []string{"level=WARN", "203.0.113.9", testAdminUser} {
+		if !strings.Contains(logged, want) {
+			t.Errorf("log %q lacks %q", logged, want)
+		}
+	}
+	if strings.Contains(logged, "wrong") {
+		t.Errorf("log %q contains the attempted password", logged)
+	}
+}
+
+func TestBasicAuthWithoutAGuessIsNotDelayed(t *testing.T) {
+	f := newFixture(t)
+
+	start := time.Now()
+	w := f.do(httptest.NewRequest(http.MethodGet, "/admin/api/channels", nil))
+	if elapsed := time.Since(start); elapsed >= loginFailDelay/2 {
+		t.Errorf("request without credentials took %v, want no delay", elapsed)
+	}
+	if w.Code != http.StatusUnauthorized {
+		t.Errorf("no credentials: got %d, want 401", w.Code)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/admin/api/channels", nil)
+	req.SetBasicAuth(testAdminUser, testAdminPass)
+	start = time.Now()
+	w = f.do(req)
+	if elapsed := time.Since(start); elapsed >= loginFailDelay/2 {
+		t.Errorf("correct Basic credentials took %v, want no delay", elapsed)
+	}
+	if w.Code != http.StatusOK {
+		t.Errorf("correct Basic credentials: got %d, want 200", w.Code)
 	}
 }
 
