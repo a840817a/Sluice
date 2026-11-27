@@ -636,10 +636,10 @@ test('the card shows Export only for a running VOD channel, and its progress as 
     return refs;
   };
   const exports = refs => !refs.primaryBtn.hidden && refs.primaryBtn.attrs['data-action'] === 'export';
-  assert.equal(exports(render({ running: true, mode: 'vod' })), true);
-  assert.equal(exports(render({ running: true, mode: 'live' })), false);
-  assert.equal(exports(render({ running: false, mode: 'vod' })), false);
-  assert.equal(render({ running: true, mode: 'vod' }).exportBox.hidden, true);
+  assert.equal(exports(render({ running: true, mode: 'vod', actions: ['export'] })), true);
+  assert.equal(exports(render({ running: true, mode: 'live', actions: ['restart'] })), false);
+  assert.equal(exports(render({ running: false, mode: 'vod', actions: ['restart'] })), false);
+  assert.equal(render({ running: true, mode: 'vod', actions: ['export'] }).exportBox.hidden, true);
 
   const running = render({ running: true, mode: 'vod', export: { state: 'running', progress: { done_bytes: 25, total_bytes: 100 } } });
   assert.equal(running.exportBox.hidden, false);
@@ -675,27 +675,44 @@ function cardHarness() {
 test('each state shows at most one headline action and keeps every other action in the menu', () => {
   const render = cardHarness();
   const progress = { segments_stored: 1 };
+  const err = { stage: 's', message: 'm' };
+  // What the server offers in each state (channel/actions.go), written out.
+  const A = (...a) => a;
   const cases = [
     // status, headline as "action label" or null, menu items shown
-    [{ running: false, mode: 'live' }, 'restart 啟動', []],
-    [{ running: true, mode: 'live', progress }, null, ['restart', 'vod']],
-    [{ running: true, mode: 'live', progress: { ...progress, source_error: { stage: 's', message: 'm' } } }, 'restart 重啟', ['vod']],
-    [{ running: true, mode: 'static_ingesting', progress }, null, ['restart']],
-    [{ running: true, mode: 'transitioning', progress }, null, ['restart']],
-    [{ running: true, mode: 'vod', progress }, 'export 匯出', ['restart', 'restore']],
-    [{ running: true, mode: 'vod', progress: { ...progress, source_error: { stage: 's', message: 'm' } } }, 'restart 重啟', ['restore', 'export']],
-    [{ running: true, mode: 'vod_failed', progress }, 'vod 重試 VOD', ['restart']],
+    [{ running: false, mode: 'live', actions: A('restart') }, 'restart 啟動', []],
+    [{ running: false, mode: 'live', actions: A() }, null, []],
+    [{ running: false, mode: 'live', actions: A('restart', 'restore_to_live') }, 'restart 啟動', ['restore']],
+    [{ running: true, mode: 'live', progress, actions: A('restart', 'transition_to_vod') }, null, ['restart', 'vod']],
+    [{ running: true, mode: 'live', progress: { ...progress, source_error: err }, actions: A('restart', 'transition_to_vod') }, 'restart 重啟', ['vod']],
+    [{ running: true, mode: 'static_ingesting', progress, actions: A('restart', 'transition_to_vod') }, null, ['restart', 'vod']],
+    [{ running: true, mode: 'transitioning', progress, actions: A('restart') }, null, ['restart']],
+    [{ running: true, mode: 'vod', progress, actions: A('restart', 'restore_to_live', 'export') }, 'export 匯出', ['restart', 'restore']],
+    [{ running: true, mode: 'vod', progress, actions: A('export') }, 'export 匯出', []],
+    [{ running: true, mode: 'vod', progress: { ...progress, source_error: err }, actions: A('restart', 'restore_to_live', 'export') }, 'restart 重啟', ['restore', 'export']],
+    [{ running: true, mode: 'vod_failed', progress, actions: A('restart', 'transition_to_vod') }, 'vod 重試 VOD', ['restart']],
+    // An action the server does not offer is not shown, whatever the mode says.
+    [{ running: true, mode: 'vod', progress, actions: A('restart', 'restore_to_live') }, null, ['restart', 'restore']],
+    [{ running: true, mode: 'vod', progress: { ...progress, source_error: err }, actions: A('restore_to_live') }, null, ['restore']],
+    [{ running: true, mode: 'vod_failed', progress, actions: A('restart') }, 'restart 重啟', []],
+    [{ running: true, mode: 'live', progress: { ...progress, source_error: err }, actions: A() }, null, []],
   ];
   for (const [status, headline, menu] of cases) {
     const refs = render(status);
     const got = refs.primaryBtn.hidden ? null : `${refs.primaryBtn.attrs['data-action']} ${refs.primaryBtn.textContent}`;
-    const name = `${status.running ? status.mode : 'stopped'}${status.progress?.source_error ? ' degraded' : ''}`;
+    const name = `${status.running ? status.mode : 'stopped'}${status.progress?.source_error ? ' degraded' : ''} [${status.actions}]`;
     assert.equal(got, headline, name);
     const shown = [['restart', refs.menuRestart], ['vod', refs.menuVod], ['restore', refs.menuRestore], ['export', refs.menuExport]]
       .filter(([, el]) => !el.hidden).map(([k]) => k);
     assert.deepEqual(shown, menu, name);
     assert.equal(refs.menuSep.hidden, menu.length === 0, `${name}: separator`);
   }
+});
+
+test('the content keys box follows the add_keys action', () => {
+  const render = cardHarness();
+  assert.equal(render({ running: true, mode: 'live', actions: ['restart', 'add_keys'] }).keysBox.hidden, false);
+  assert.equal(render({ running: true, mode: 'live', actions: ['restart'] }).keysBox.hidden, true);
 });
 
 test('a live card leads with its rate; an ingest without a total keeps the cumulative count', () => {

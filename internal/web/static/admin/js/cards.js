@@ -316,17 +316,22 @@ function renderTracks(card, tracks) {
 
 // ── card rendering ──────────────────────────────────────────────────────────
 
+/** Whether the server accepts action for this channel now (status.actions). */
+function canDo(status, action) {
+  return (status.actions || []).includes(action);
+}
+
 /**
  * The one action a channel's state calls for, or null when it is fine as it is.
  * Restart doubles as "start" on a stopped channel; a failed rebuild retries
  * with the same stopped ingest and recorded files; only a running VOD channel
- * has stored segments to export.
+ * has stored segments to export. Every action must be one the server offers.
  */
-function primaryAction(running, mode, degraded) {
-  if (!running) return { action: 'restart', label: '啟動' };
-  if (mode === 'vod_failed') return { action: 'vod', label: '重試 VOD' };
-  if (degraded) return { action: 'restart', label: '重啟' };
-  if (mode === 'vod') return { action: 'export', label: '匯出' };
+function primaryAction(status, degraded) {
+  if (!status.running) return canDo(status, 'restart') ? { action: 'restart', label: '啟動' } : null;
+  if (status.mode === 'vod_failed' && canDo(status, 'transition_to_vod')) return { action: 'vod', label: '重試 VOD' };
+  if (degraded && canDo(status, 'restart')) return { action: 'restart', label: '重啟' };
+  if (canDo(status, 'export')) return { action: 'export', label: '匯出' };
   return null;
 }
 
@@ -376,19 +381,19 @@ function renderCard(card, id, cfg, status) {
 
   // Play and edit are always on the card; the state may add one headline
   // action, and everything else lives in the "more" menu.
-  const primary = primaryAction(status.running, mode, degraded);
+  const primary = primaryAction(status, degraded);
   patchHidden(refs.primaryBtn, !primary);
   if (primary) {
     patchAttr(refs.primaryBtn, 'data-action', primary.action);
     patchText(refs.primaryBtn, primary.label);
   }
   const inMenu = action => action !== (primary && primary.action);
-  const showRestart = status.running && inMenu('restart');
-  const showVod = status.running && mode === 'live' && inMenu('vod');
-  const showRestore = status.running && mode === 'vod';
+  const showRestart = status.running && canDo(status, 'restart') && inMenu('restart');
+  const showVod = canDo(status, 'transition_to_vod') && inMenu('vod');
+  const showRestore = canDo(status, 'restore_to_live');
   // Export is a VOD channel's headline, unless a source error makes restart
   // the headline instead; then it must still be reachable here.
-  const showExport = status.running && mode === 'vod' && inMenu('export');
+  const showExport = canDo(status, 'export') && inMenu('export');
   patchHidden(refs.menuRestart, !showRestart);
   patchHidden(refs.menuVod, !showVod);
   patchHidden(refs.menuRestore, !showRestore);
@@ -397,8 +402,7 @@ function renderCard(card, id, cfg, status) {
 
   // Keys can be added to a DASH channel that decrypts; the list shows KIDs only.
   const kids = cfg.content_key_ids || [];
-  const takesKeys = (cfg.source_type || 'dash') === 'dash' && cfg.key_mode === 'decrypt';
-  patchHidden(refs.keysBox, !takesKeys);
+  patchHidden(refs.keysBox, !canDo(status, 'add_keys'));
   patchText(refs.keysSummary, `Content keys（${kids.length}）`);
   patchText(refs.keyIds, kids.join('\n'));
 
