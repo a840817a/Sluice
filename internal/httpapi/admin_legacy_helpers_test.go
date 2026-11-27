@@ -107,3 +107,22 @@ func adminExec(admin *AdminServer, method, path string, body interface{}, routeP
 	}
 	return w
 }
+
+// withParams injects chi URL params so chi.URLParam works without a full router.
+func withParams(req *http.Request, params map[string]string) *http.Request {
+	rctx := chi.NewRouteContext()
+	for k, v := range params {
+		rctx.URLParams.Add(k, v)
+	}
+	return req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+}
+
+func executeRequest(handler http.HandlerFunc, method, path string, routeParams map[string]string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, nil)
+	if len(routeParams) > 0 {
+		req = withParams(req, routeParams)
+	}
+	w := httptest.NewRecorder()
+	handler(w, req)
+	return w
+}

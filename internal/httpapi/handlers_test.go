@@ -1,115 +1,66 @@
 package httpapi
 
 import (
-	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	ch "github.com/a840817a/sluice/internal/channel"
-	"github.com/a840817a/sluice/internal/config"
-	"github.com/go-chi/chi/v5"
 )
 
-// newTestServer builds a Server backed by an empty Manager (no channels running).
-func newTestServer(t *testing.T) *Server {
-	mgr := newTestManager(t, config.Config{})
-	return NewServer(config.Config{}, mgr)
-}
-
-// withParams injects chi URL params so chi.URLParam works without a full router.
-func withParams(req *http.Request, params map[string]string) *http.Request {
-	rctx := chi.NewRouteContext()
-	for k, v := range params {
-		rctx.URLParams.Add(k, v)
-	}
-	return req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
-}
-
-func executeRequest(handler http.HandlerFunc, method, path string, routeParams map[string]string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(method, path, nil)
-	if len(routeParams) > 0 {
-		req = withParams(req, routeParams)
-	}
-	w := httptest.NewRecorder()
-	handler(w, req)
-	return w
-}
-
 func TestHandleManifest_ChannelNotFound(t *testing.T) {
-	srv := newTestServer(t)
-	w := executeRequest(srv.handleManifest, http.MethodGet, "/v1/channels/noexist/manifest.mpd",
-		map[string]string{"channelID": "noexist"})
-	if w.Code != http.StatusNotFound {
-		t.Errorf("expected 404, got %d", w.Code)
+	f := newFixture(t)
+	if code, _ := f.get("/v1/channels/noexist/manifest.mpd"); code != http.StatusNotFound {
+		t.Errorf("expected 404, got %d", code)
 	}
 }
 
 func TestHandleSegment_ChannelNotFound(t *testing.T) {
-	srv := newTestServer(t)
-	w := executeRequest(srv.handleSegment, http.MethodGet, "/v1/channels/noexist/segments/0/r0/000000001.m4s",
-		map[string]string{"channelID": "noexist", "periodID": "0", "repID": "r0", "segFile": "000000001.m4s"})
-	if w.Code != http.StatusNotFound {
-		t.Errorf("expected 404, got %d", w.Code)
+	f := newFixture(t)
+	if code, _ := f.get("/v1/channels/noexist/segments/0/r0/000000001.m4s"); code != http.StatusNotFound {
+		t.Errorf("expected 404, got %d", code)
 	}
 }
 
 func TestHandleSegment_MalformedSegFile(t *testing.T) {
-	srv := newTestServer(t)
-	w := executeRequest(srv.handleSegment, http.MethodGet, "/v1/channels/ch1/segments/0/r0/notanumber.m4s",
-		map[string]string{"channelID": "ch1", "periodID": "0", "repID": "r0", "segFile": "notanumber.m4s"})
-	if w.Code != http.StatusNotFound {
-		t.Errorf("expected 404 for malformed seg file, got %d", w.Code)
+	f := newFixture(t)
+	if code, _ := f.get("/v1/channels/ch1/segments/0/r0/notanumber.m4s"); code != http.StatusNotFound {
+		t.Errorf("expected 404 for malformed seg file, got %d", code)
 	}
 }
 
 func TestHandleInit_ChannelNotFound(t *testing.T) {
-	srv := newTestServer(t)
-	w := executeRequest(srv.handleInit, http.MethodGet, "/v1/channels/noexist/init/0/r0.mp4",
-		map[string]string{"channelID": "noexist", "periodID": "0", "initFile": "r0.mp4"})
-	if w.Code != http.StatusNotFound {
-		t.Errorf("expected 404, got %d", w.Code)
+	f := newFixture(t)
+	if code, _ := f.get("/v1/channels/noexist/init/0/r0.mp4"); code != http.StatusNotFound {
+		t.Errorf("expected 404, got %d", code)
 	}
 }
 
 func TestHandleLicense_DisabledDRM(t *testing.T) {
-	dir := t.TempDir()
-	cfg := config.Config{Store: config.StoreConfig{DataDir: dir}}
-	mgr := newTestManager(t, cfg)
-	if _, err := createChannel(mgr, context.Background(), "ch1", ch.Config{
-		SourceURL:           "http://example.com/live.mpd",
+	f := newFixture(t)
+	f.createChannel("ch1", ch.Config{
+		SourceURL:           "http://127.0.0.1:0/live.mpd",
 		PlayReadyLicenseURL: "http://example.com/pr",
 		EnablePlayReady:     ch.BoolPtr(false),
 		Enabled:             true,
-	}); err != nil {
-		t.Fatalf("start channel: %v", err)
-	}
-	t.Cleanup(func() { _ = mgr.Stop("ch1") })
+	})
 
-	srv := NewServer(cfg, mgr)
-	w := executeRequest(srv.handleLicense("playready"), http.MethodPost, "/v1/channels/ch1/license/playready",
-		map[string]string{"channelID": "ch1"})
+	w := f.do(httptest.NewRequest(http.MethodPost, "/v1/channels/ch1/license/playready", nil))
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for disabled PlayReady, got %d: %s", w.Code, w.Body.String())
 	}
 }
 
 func TestHandleChannelHealth_UnknownChannel(t *testing.T) {
-	srv := newTestServer(t)
-	w := executeRequest(srv.handleChannelHealth, http.MethodGet, "/v1/channels/noexist/health",
-		map[string]string{"channelID": "noexist"})
-
+	f := newFixture(t)
+	w := f.do(httptest.NewRequest(http.MethodGet, "/v1/channels/noexist/health", nil))
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", w.Code)
 	}
-	var resp struct {
+	resp := decode[struct {
 		ChannelID string `json:"channel_id"`
 		Running   bool   `json:"running"`
-	}
-	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
-		t.Fatalf("decode error: %v", err)
-	}
+	}](t, w)
 	if resp.Running {
 		t.Error("expected running=false for unknown channel")
 	}
