@@ -187,16 +187,6 @@ type ParsedSegmentBase struct {
 	InitRange                 string // byte range of the init (moov) segment, e.g. "0-698"
 }
 
-// segmentDuration returns the duration of one segment in seconds.
-// Uses the fixed Duration field for number-based templates.
-// For timeline-based templates returns 0 (caller must compute per-entry).
-func (t *ParsedSegmentTemplate) segmentDuration() time.Duration {
-	if t.Duration == 0 || t.Timescale == 0 {
-		return 0
-	}
-	return time.Duration(float64(t.Duration) / float64(t.Timescale) * float64(time.Second))
-}
-
 // effectiveTemplate returns a merged SegmentTemplate: rep-level fields take
 // precedence, but any zero-value fields fall back to the AdaptationSet level.
 // This handles the common pattern where timescale sits on the AdaptationSet
