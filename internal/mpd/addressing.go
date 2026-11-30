@@ -363,8 +363,8 @@ func segmentNumbersFromDuration(p *ParsedMPD, period *ParsedPeriod, tmpl *Parsed
 		end = last
 	} else {
 		// Dynamic: compute live window from wall clock.
-		// Do NOT guard on segmentDuration() here — it returns 0 when Timescale is
-		// absent (MPD default = 1), which would wrongly skip all tasks.
+		// Do NOT guard on Duration/Timescale here: Timescale is 0 when the MPD
+		// omits it (default 1), and such a guard would wrongly skip all tasks.
 		// liveTimelineCount handles both d==0 and timescale==0 internally.
 		count := liveTimelineCount(p, period, tmpl.Duration, tmpl.Timescale, now)
 		if count == 0 {
