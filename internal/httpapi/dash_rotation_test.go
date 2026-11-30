@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -529,8 +530,8 @@ func liveCENCPastFixtures(tsbd string) func(string) string {
 // passed, fetches those two and nothing else. Segment 5 is not asked for
 // though the origin serves it by then, and the VOD grows by the two
 // withheld segments only. A timeShiftBufferDepth of one second and none
-// (which the gateway takes as 30 seconds) are both long past when the key
-// arrives.
+// (which the gateway takes as 30 seconds), in the last MPD the channel read
+// before its VOD, are both long past when the key arrives.
 func TestDASHDecryptLiveKeyRotationAfterVOD(t *testing.T) {
 	for _, tc := range []struct {
 		name, tsbd string
@@ -541,7 +542,10 @@ func TestDASHDecryptLiveKeyRotationAfterVOD(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			o := startCENCOrigin(t, "cenc", liveCENCPastFixtures(tc.tsbd))
+			// Ingest runs under an hour's window, so that how fast it keeps
+			// up decides nothing; the MPD the VOD freezes on has the window
+			// under test.
+			o := startCENCOrigin(t, "cenc", liveCENCPastFixtures("PT1H"))
 			for _, n := range []int{3, 4} {
 				o.extra.Store(fmt.Sprintf("v/seg-%d.m4s", n), rotatedVideo(t, o, n))
 			}
@@ -552,6 +556,12 @@ func TestDASHDecryptLiveKeyRotationAfterVOD(t *testing.T) {
 			waitFor(t, "video segments 5 and 6 to be requested", func() bool {
 				return o.requests("v/seg-5.m4s") > 0 && o.requests("v/seg-6.m4s") > 0
 			})
+			var short atomic.Int32
+			narrow := liveCENCPastFixtures(tc.tsbd)
+			o.setEdit(func(mpd string) string { short.Add(1); return narrow(mpd) })
+			// Polls are sequential: once a second one is served, the first
+			// was accepted, and the channel's last MPD has the short window.
+			waitFor(t, "the channel to poll the MPD with the window under test", func() bool { return short.Load() >= 2 })
 			postAdmin(f, "transition-to-vod", http.StatusAccepted)
 			f.waitMode("c", ch.ModeVOD.String())
 			if _, mpd := f.get("/v1/channels/c/manifest.mpd"); videoTimeline(t, mpd) != 2 {
