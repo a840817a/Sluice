@@ -16,6 +16,7 @@ import (
 	"github.com/a840817a/sluice/internal/cenc"
 	"github.com/a840817a/sluice/internal/cenc/cenctest"
 	ch "github.com/a840817a/sluice/internal/channel"
+	"github.com/a840817a/sluice/internal/config"
 	"github.com/a840817a/sluice/internal/dashdecrypt"
 	"github.com/a840817a/sluice/internal/store"
 )
@@ -597,6 +598,40 @@ func TestDASHDecryptLiveKeyRotationAfterVOD(t *testing.T) {
 				t.Errorf("VOD names %d video segments, want %d", videoTimeline(t, mpd), cencReps[0].segments)
 			}
 		})
+	}
+}
+
+// On a channel that deletes what it ages out, a period every segment of
+// which was withheld is one its VOD publishes nothing of. Adding the key
+// does not fetch it, since it would come back as a block of withheld
+// segments alone, but it does not forget it either: its segments stay
+// recorded in decrypt.json. Only the index letting the period go, which it
+// never did here, ends them.
+func TestDASHDecryptRefetchKeepsAPeriodTheVODLacks(t *testing.T) {
+	video, audio := cencReps[0], cencReps[1]
+	o := startCENCOrigin(t, "cenc", nil)
+	for n := 1; n <= 5; n++ {
+		if n <= video.segments {
+			o.extra.Store(fmt.Sprintf("%s/seg-%d.m4s", video.id, n), rotatedSegment(t, o, video, cencVideoKey, n))
+		}
+		o.extra.Store(fmt.Sprintf("%s/seg-%d.m4s", audio.id, n), rotatedSegment(t, o, audio, cencAudioKey, n))
+	}
+	f := newFixture(t, withConfig(func(c *config.Config) { c.Store.Cleanup = config.CleanupOnExpire }))
+	cfg := cencChannelConfig(o, cencVideoKey, cencAudioKey)
+	cfg.KeepAllSegments = ch.BoolPtr(false)
+	f.createChannel("c", cfg)
+	f.waitMode("c", ch.ModeVOD.String())
+	waitFor(t, "decrypt.json to record both tracks' withheld segments", func() bool {
+		return recordsRotationKID(f, video, "0") && recordsRotationKID(f, audio, "1")
+	})
+	fetched := o.requests("v/seg-1.m4s")
+
+	addKeys(f, cencRotationKey)
+	stays(t, "both tracks' withheld segments recorded and not fetched", time.Second, func() bool {
+		return recordsRotationKID(f, video, "0") && recordsRotationKID(f, audio, "1") && o.requests("v/seg-1.m4s") == fetched
+	})
+	if code, _ := f.get(segmentURL(video, 1)); code == http.StatusOK {
+		t.Error("video segment 1 served: the VOD grew by a period it did not hold")
 	}
 }
 

@@ -13,9 +13,10 @@ import (
 // A VOD of a channel that deleted what it aged out holds, of a period, what
 // it publishes and the withheld segments that adjoin it by media time,
 // directly or through each other: those withheld before the first segment
-// stored, past the last, or in a gap. An older block, a period the VOD
-// holds nothing of, are not fetched into it: they would come back alone
-// before a gap. Time decides, not segment numbers, which AdaptationSets
+// stored, past the last, or in a gap. An older block is not fetched into
+// it: it would come back alone before a gap. A period the VOD holds
+// nothing of cannot be judged, and is skipped, neither fetched nor
+// forgotten. Time decides, not segment numbers, which AdaptationSets
 // count differently, so an AdaptationSet the VOD publishes nothing of is
 // judged by the period's other ones.
 func TestBeforeVOD(t *testing.T) {
@@ -50,7 +51,7 @@ func TestBeforeVOD(t *testing.T) {
 		audio(10), audio(11), audio(49), audio(50), audio(54),
 		task("gone", "0", 5, 10, 12),
 	}
-	inside, outside := beforeVOD(withheld, ci.Snapshot(), span)
+	inside, outside, skipped := beforeVOD(withheld, ci.Snapshot(), span)
 	key := func(ts []*queue.SegmentTask) []string {
 		var out []string
 		for _, t := range ts {
@@ -61,7 +62,10 @@ func TestBeforeVOD(t *testing.T) {
 	if got, want := key(inside), []string{"p/0/48", "p/0/49", "p/0/60", "p/0/61", "p/1/49", "p/1/50", "p/1/54"}; !slices.Equal(got, want) {
 		t.Errorf("inside = %v, want %v", got, want)
 	}
-	if got, want := key(outside), []string{"gone/0/5", "p/0/30", "p/1/10", "p/1/11"}; !slices.Equal(got, want) {
+	if got, want := key(outside), []string{"p/0/30", "p/1/10", "p/1/11"}; !slices.Equal(got, want) {
 		t.Errorf("outside = %v, want %v", got, want)
+	}
+	if got, want := key(skipped), []string{"gone/0/5"}; !slices.Equal(got, want) {
+		t.Errorf("skipped = %v, want %v", got, want)
 	}
 }
