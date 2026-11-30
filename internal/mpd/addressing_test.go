@@ -296,3 +296,75 @@ func TestIndexedSegmentsNumbersFromOne(t *testing.T) {
 		offset += uint64(sizes[i])
 	}
 }
+
+// SegmentLocation locates a segment by what Segments named it with, as
+// Segments locates it, without the MPD listing the others: a $Time$
+// template needs its time, a SegmentList its number, and a SegmentBase the
+// range its index gave.
+func TestSegmentLocationMatchesSegments(t *testing.T) {
+	for _, tc := range []struct{ name, raw string }{
+		{"number template", addressingMPD("static", `mediaPresentationDuration="PT4S"`, `
+    <AdaptationSet mimeType="video/mp4">
+      <BaseURL>https://a.test/v/</BaseURL><BaseURL>https://b.test/v/</BaseURL>
+      <SegmentTemplate timescale="1" duration="2" startNumber="5" initialization="init.mp4" media="$RepresentationID$/$Number%05d$.m4s"/>
+      <Representation id="v0" bandwidth="1"/>
+    </AdaptationSet>`)},
+		{"time template", addressingMPD("static", `mediaPresentationDuration="PT4S"`, `
+    <AdaptationSet mimeType="video/mp4">
+      <SegmentTemplate timescale="10" startNumber="1" initialization="init.mp4" media="t-$Time$.m4s">
+        <SegmentTimeline><S t="100" d="20"/><S d="20"/></SegmentTimeline>
+      </SegmentTemplate>
+      <Representation id="v0" bandwidth="1"/>
+    </AdaptationSet>`)},
+		{"segment list", addressingMPD("static", `mediaPresentationDuration="PT4S"`, `
+    <AdaptationSet mimeType="video/mp4">
+      <Representation id="v0" bandwidth="1">
+        <SegmentList timescale="1" duration="2" startNumber="3">
+          <Initialization sourceURL="init.mp4"/>
+          <SegmentURL media="a.m4s"/><SegmentURL media="b.m4s" mediaRange="10-19"/>
+        </SegmentList>
+      </Representation>
+    </AdaptationSet>`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := firstAddressing(t, tc.raw)
+			segs, _ := a.Segments(addressingNow)
+			if len(segs) != 2 {
+				t.Fatalf("Segments = %+v, want 2", segs)
+			}
+			for _, s := range segs {
+				got, ok := a.SegmentLocation(s.Number, s.Time, ByteRange{})
+				if !ok || got.URL != s.Media.URL || got.Range != s.Media.Range || !slices.Equal(got.Fallbacks, s.Media.Fallbacks) {
+					t.Errorf("SegmentLocation(%d, %d) = %+v, %v; want %+v", s.Number, s.Time, got, ok, s.Media)
+				}
+			}
+		})
+	}
+
+	list := firstAddressing(t, addressingMPD("static", `mediaPresentationDuration="PT4S"`, `
+    <AdaptationSet mimeType="video/mp4">
+      <Representation id="v0" bandwidth="1">
+        <SegmentList timescale="1" duration="2" startNumber="3"><SegmentURL media="a.m4s"/></SegmentList>
+      </Representation>
+    </AdaptationSet>`))
+	for _, n := range []uint64{2, 4} {
+		if got, ok := list.SegmentLocation(n, 0, ByteRange{}); ok {
+			t.Errorf("SegmentList SegmentLocation(%d) = %+v, want none: it lists 3 only", n, got)
+		}
+	}
+
+	base := firstAddressing(t, addressingMPD("static", `mediaPresentationDuration="PT4S"`, `
+    <AdaptationSet mimeType="video/mp4">
+      <Representation id="v0" bandwidth="1">
+        <BaseURL>video.mp4</BaseURL>
+        <SegmentBase timescale="90000" indexRange="500-599"/>
+      </Representation>
+    </AdaptationSet>`))
+	r := ByteRange{600, 699}
+	if got, ok := base.SegmentLocation(1, 0, r); !ok || got.URL != "https://o.test/live/video.mp4" || got.Range != r {
+		t.Errorf("SegmentBase SegmentLocation = %+v, %v; want video.mp4 bytes 600-699", got, ok)
+	}
+	if got, ok := base.SegmentLocation(1, 0, ByteRange{}); ok {
+		t.Errorf("SegmentBase SegmentLocation with no range = %+v, want none", got)
+	}
+}

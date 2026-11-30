@@ -124,6 +124,7 @@ func (p *Processor) Run(ctx context.Context, pool *fetch.Pool) {
 		abandon: func(res fetch.Result, err error) {
 			p.prog.RecordSegmentError(StageInit, err.Error(), res.Task.RepID, res.Task.SegNo)
 			slog.Warn("segment abandoned: init is not ready", "rep", res.Task.RepID, "seg", res.Task.SegNo, "err", err)
+			p.inits.protection.Abandoned(res.Task, err)
 		},
 		now:       time.Now,
 		tick:      ticker.C,

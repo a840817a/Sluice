@@ -87,8 +87,8 @@ type channelRuntime struct {
 	// restoredDesc is the DASH description such a runtime read back from
 	// disk; its watcher never runs (description).
 	restoredDesc atomic.Pointer[dashingest.Description]
-	// refetch holds what a DASH decrypt channel fetches again into its VOD
-	// once keys are added (launchRefetch).
+	// refetch coalesces the requests to fetch a DASH decrypt channel's
+	// withheld segments into its VOD (launchRefetch).
 	refetch refetchQueue
 	// vodWarnings lists the restart-safety steps that failed during the last
 	// VOD transition. They do not block completion, which is served from the
@@ -397,15 +397,15 @@ func (m *Manager) start(parentCtx context.Context, id string, cfg Config) (*chan
 	m.runtimes[id] = rt
 	m.launchConversions(lifecycleCtx, rt)
 
+	// Segments withheld for keys that are held now, added while the channel
+	// was stopped or not yet fetched into its VOD, are fetched once it
+	// serves its VOD: at once for a VOD, after its transition otherwise.
+	if decrypt != nil && len(decrypt.Refetchable()) > 0 {
+		m.launchRefetch(rt)
+	}
+
 	// VOD channels are fully served from disk; no ingest goroutines needed.
-	// Only segments withheld for keys added while the channel was stopped
-	// are fetched, once it serves its VOD.
 	if cfg.IsVOD {
-		if decrypt != nil {
-			if reps := decrypt.Retriable(); len(reps) > 0 {
-				m.launchRefetch(rt, reps)
-			}
-		}
 		m.mu.Unlock()
 		slog.Info("channel started", "id", id)
 		return rt, nil

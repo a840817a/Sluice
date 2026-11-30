@@ -18,10 +18,11 @@ import (
 // refused, or whose segments were dropped, for want of one of them is offered
 // again (dashdecrypt.Registry.AddKeys, Watcher.Rediscover). A live origin's
 // next poll does so; a static one is enumerated once more while the channel
-// still ingests. A VOD fetches those segments of them it lacks once and
-// publishes them (refetchIntoVOD), and so does one that is still to finish
-// its VOD transition, once it has. A stopped channel is not started: its
-// next start fetches them, by ingesting again or, in VOD, as above.
+// still ingests. A VOD fetches once each segment it withheld whose keys are
+// now all held and publishes them (refetchIntoVOD), and so does one that is
+// still to finish its VOD transition, once it has. A stopped channel is not
+// started: its next start fetches them, by ingesting again or, in VOD, as
+// above.
 func (m *Manager) AddContentKeys(ctx context.Context, id string, keys []string) ([]string, error) {
 	op, err := m.admit(id, opEdit)
 	if err != nil {

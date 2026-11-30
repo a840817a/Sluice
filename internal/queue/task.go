@@ -76,6 +76,9 @@ type DASHFields struct {
 	// ingest needs every representation's key ID before its first init is
 	// stored. Tasks of one AdaptationSet share the slice; nobody modifies it.
 	ASInits []InitRef
+	// Time is the segment's MPD time in its timescale, which $Time$
+	// addressing names it by; zero when its MPD does not give it.
+	Time uint64
 }
 
 // SegmentTask describes a single segment that needs to be fetched.

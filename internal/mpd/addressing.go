@@ -288,6 +288,31 @@ func (a *Addressing) Segments(now time.Time) ([]Segment, bool) {
 	return nil, false
 }
 
+// SegmentLocation locates one segment without listing the others, by what
+// Segments or IndexedSegments named it: its number, its MPD time, which
+// $Time$ addressing needs, and its byte range, which only a SegmentBase's
+// index says. It reports false when the addressing cannot locate it: a
+// number outside a SegmentList, or a SegmentBase segment with no range or
+// no BaseURL.
+func (a *Addressing) SegmentLocation(number, time uint64, r ByteRange) (Location, bool) {
+	switch a.scheme {
+	case SchemeTemplate:
+		return a.locate(a.tmpl.segmentURL(number, time, a.rep.ID), ByteRange{}), true
+	case SchemeList:
+		if number < a.list.StartNumber || number-a.list.StartNumber >= uint64(len(a.list.Segments)) {
+			return Location{}, false
+		}
+		s := a.list.Segments[number-a.list.StartNumber]
+		return a.locate(s.URL, rangeOf(s.MediaRange)), true
+	case SchemeBase:
+		if !a.declared || r == (ByteRange{}) {
+			return Location{}, false
+		}
+		return a.locate("", r), true
+	}
+	return Location{}, false
+}
+
 // HighestListed is the highest segment number the MPD lists at now, for the
 // schemes whose segments the MPD itself numbers.
 func (a *Addressing) HighestListed(now time.Time) (uint64, bool) {

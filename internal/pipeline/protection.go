@@ -30,6 +30,9 @@ type Protection interface {
 	// KeyEpoch changes each time content keys are added; it is constant for
 	// a channel that never adds any.
 	KeyEpoch() uint64
+	// Abandoned reports that task's segment, fetched, was dropped unstored
+	// because its init could not be made usable, for err.
+	Abandoned(task *queue.SegmentTask, err error)
 	// wait returns once nothing Segment started in the background is still
 	// running.
 	wait()
@@ -51,6 +54,8 @@ func (clearProtection) StoreInit(_ context.Context, _ *queue.SegmentTask, orig [
 }
 
 func (clearProtection) KeyEpoch() uint64 { return 0 }
+
+func (clearProtection) Abandoned(*queue.SegmentTask, error) {}
 
 func (clearProtection) wait() {}
 
@@ -156,8 +161,8 @@ func decryptAES128(ctx context.Context, keys KeyFetcher, task *queue.SegmentTask
 // DASHDecrypt decrypts, in place, the fMP4 media of the AdaptationSets r
 // decrypts, and stores the init r decides on. A segment it cannot decrypt is
 // dropped, since its AdaptationSet is stored clear; one whose samples rotate
-// to a KID without a key is fetched again once the key is added
-// (dashdecrypt.Registry.AddKeys).
+// to a KID without a key is recorded as withheld and fetched again once the
+// key is added (dashdecrypt.Registry.AddKeys, Refetchable).
 func DASHDecrypt(r *dashdecrypt.Registry) Protection { return dashDecrypt{r: r} }
 
 type dashDecrypt struct {
@@ -182,3 +187,8 @@ func (p dashDecrypt) StoreInit(ctx context.Context, task *queue.SegmentTask, ori
 }
 
 func (p dashDecrypt) KeyEpoch() uint64 { return p.r.KeyEpoch() }
+
+// Abandoned lets the registry withhold a segment whose representation's
+// init it refused for want of a key, so it is fetched again once the key
+// is held (dashdecrypt.Registry.SegmentAbandoned).
+func (p dashDecrypt) Abandoned(task *queue.SegmentTask, err error) { p.r.SegmentAbandoned(task, err) }

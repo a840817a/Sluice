@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -381,10 +380,18 @@ func TestDASHDecryptStaticKeyRotationAfterVOD(t *testing.T) {
 		})
 		postAdmin(f, "restart", http.StatusOK)
 		waitRefetchedIntoVOD(f, o)
-		// Fetched, the KID leaves decrypt.json, so the next start has
-		// nothing to fetch again.
-		if recordsRotationKID(f, cencReps[0], "0") {
-			t.Errorf("%s still records the withheld KID after the refetch", dashdecrypt.StateFileName)
+		// Fetched and republished, the segments leave decrypt.json, so the
+		// next start has nothing to fetch again. That write follows the
+		// saved manifests, so it is waited for too.
+		waitFor(t, "decrypt.json to drop the rotation KID", func() bool { return !recordsRotationKID(f, cencReps[0], "0") })
+		was := o.requests("v/seg-3.m4s")
+		postAdmin(f, "restart", http.StatusOK)
+		f.waitMode("c", ch.ModeVOD.String())
+		stays(t, "video segment 3 not requested by a later start", 300*time.Millisecond, func() bool { return o.requests("v/seg-3.m4s") == was })
+		for n := 1; n <= 4; n++ {
+			if !servedClear(f, o, n) {
+				t.Errorf("video segment %d not served after the later start", n)
+			}
 		}
 	})
 }
@@ -499,107 +506,97 @@ func TestDASHDecryptRefetchRepublishesWhatAStopLeft(t *testing.T) {
 	waitFor(t, "decrypt.json to drop the rotation KID", func() bool { return !recordsRotationKID(f, cencReps[0], "0") })
 }
 
-// liveCENCByDuration makes the fixtures' MPD a live one addressed by
-// SegmentTemplate@duration from ast, so the origin lists one more segment
-// of each track every half second, past the four the fixtures hold.
-func liveCENCByDuration(ast string) func(string) string {
-	timeline := regexp.MustCompile(`(?s)">\s*<SegmentTimeline>.*?</SegmentTimeline>\s*</SegmentTemplate>`)
+// liveCENCPastFixtures is liveCENC(false) with timeShiftBufferDepth tsbd,
+// or none when empty, whose video timeline lists two segments past the
+// four the fixtures hold, so the origin answers those 404.
+func liveCENCPastFixtures(tsbd string) func(string) string {
+	live := liveCENC(false)
 	return func(mpd string) string {
-		mpd = strings.Replace(mpd, `type="static"`, `type="dynamic" availabilityStartTime="`+ast+`" `+
-			`minimumUpdatePeriod="PT1S" timeShiftBufferDepth="PT1H"`, 1)
-		mpd = strings.Replace(mpd, ` mediaPresentationDuration="PT2.000S"`, "", 1)
-		mpd = strings.Replace(mpd, `timescale="12288"`, `timescale="12288" duration="6144"`, 1)
-		mpd = strings.Replace(mpd, `timescale="48000"`, `timescale="48000" duration="24000"`, 1)
-		return timeline.ReplaceAllString(mpd, `"/>`)
+		mpd = live(mpd)
+		depth := ""
+		if tsbd != "" {
+			depth = ` timeShiftBufferDepth="` + tsbd + `"`
+		}
+		mpd = strings.Replace(mpd, ` timeShiftBufferDepth="PT1H"`, depth, 1)
+		return strings.Replace(mpd, `<S d="6144" r="3"/>`, `<S d="6144" r="5"/>`, 1)
 	}
 }
 
 // A live channel moved to VOD while its video segments 3 and 4 are
-// withheld, whose origin keeps listing segments past the VOD's end: adding
-// the key fetches only those two, and the VOD grows by them and nothing
-// else, however far the origin's live edge has moved.
+// withheld, and while the origin answered 404 for segments 5 and 6 it
+// listed: adding the key, long after the live window that listed them has
+// passed, fetches those two and nothing else. Segment 5 is not asked for
+// though the origin serves it by then, and the VOD grows by the two
+// withheld segments only. A timeShiftBufferDepth of one second and none
+// (which the gateway takes as 30 seconds) are both long past when the key
+// arrives.
 func TestDASHDecryptLiveKeyRotationAfterVOD(t *testing.T) {
-	ast := time.Now().Add(-2250 * time.Millisecond).UTC().Format("2006-01-02T15:04:05.000Z")
-	o := startCENCOrigin(t, "cenc", liveCENCByDuration(ast))
-	for _, n := range []int{3, 4} {
-		o.extra.Store(fmt.Sprintf("v/seg-%d.m4s", n), rotatedVideo(t, o, n))
-	}
-	f := newFixture(t)
-	f.createChannel("c", cencChannelConfig(o, cencVideoKey, cencAudioKey))
-	waitWithheld(f, o)
-	waitFor(t, "video segments 1 and 2 to be served", func() bool { return servedClear(f, o, 1) && servedClear(f, o, 2) })
-	waitFor(t, "the origin's live edge to pass the fixtures", func() bool { return o.requests("v/seg-6.m4s") > 0 })
-	postAdmin(f, "transition-to-vod", http.StatusAccepted)
-	f.waitMode("c", ch.ModeVOD.String())
-	_, before := f.get("/v1/channels/c/manifest.mpd")
-	if n := videoTimeline(t, before); n != 2 {
-		t.Fatalf("VOD before the key names %d video segments, want 2", n)
-	}
-	_, beforePeriods := summarizeDASH(t, before)
-
-	const probe = 200
-	requested := func() map[string]int {
-		out := make(map[string]int)
-		for _, rep := range cencReps {
-			for n := 1; n <= probe; n++ {
-				p := fmt.Sprintf("%s/seg-%d.m4s", rep.id, n)
-				out[p] = o.requests(p)
+	for _, tc := range []struct {
+		name, tsbd string
+		window     time.Duration
+	}{
+		{"short timeShiftBufferDepth", "PT1S", time.Second},
+		{"no timeShiftBufferDepth", "", 30 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			o := startCENCOrigin(t, "cenc", liveCENCPastFixtures(tc.tsbd))
+			for _, n := range []int{3, 4} {
+				o.extra.Store(fmt.Sprintf("v/seg-%d.m4s", n), rotatedVideo(t, o, n))
 			}
-		}
-		return out
-	}
-	was := requested()
-	addKeys(f, cencRotationKey)
-	waitFor(t, "video segments 3 and 4 to be served clear", func() bool { return servedClear(f, o, 3) && servedClear(f, o, 4) })
-	waitFor(t, "the VOD manifest to name four video segments", func() bool {
-		_, mpd := f.get("/v1/channels/c/manifest.mpd")
-		return videoTimeline(t, mpd) == 4
-	})
-	// Give a refetch that would wrongly run past the VOD's end time to show.
-	time.Sleep(300 * time.Millisecond)
-	for p, n := range requested() {
-		switch {
-		case p == "v/seg-3.m4s" || p == "v/seg-4.m4s":
-			if n <= was[p] {
-				t.Errorf("%s requested %d times, want more than %d", p, n, was[p])
+			f := newFixture(t)
+			f.createChannel("c", cencChannelConfig(o, cencVideoKey, cencAudioKey))
+			waitWithheld(f, o)
+			waitFor(t, "video segments 1 and 2 to be served", func() bool { return servedClear(f, o, 1) && servedClear(f, o, 2) })
+			waitFor(t, "video segments 5 and 6 to be requested", func() bool {
+				return o.requests("v/seg-5.m4s") > 0 && o.requests("v/seg-6.m4s") > 0
+			})
+			postAdmin(f, "transition-to-vod", http.StatusAccepted)
+			f.waitMode("c", ch.ModeVOD.String())
+			if _, mpd := f.get("/v1/channels/c/manifest.mpd"); videoTimeline(t, mpd) != 2 {
+				t.Fatalf("VOD before the key names %d video segments, want 2", videoTimeline(t, mpd))
 			}
-		case strings.HasPrefix(p, "v/") && was[p] > 0:
-			// Listed when ingest stopped, so inside the VOD, and not
-			// stored: the origin has no such file. Fetching it again
-			// adds nothing.
-		case n != was[p]:
-			t.Errorf("%s requested %d times after the key, want %d: nothing the origin listed after the VOD froze is fetched", p, n, was[p])
-		}
-	}
-	_, after := f.get("/v1/channels/c/manifest.mpd")
-	// The audio the A/V barrier held back while video 3 and 4 were missing
-	// joins them; nothing past the fixtures' four segments of each does.
-	_, afterPeriods := summarizeDASH(t, after)
-	if want := cencReps[0].segments + cencReps[1].segments; len(beforePeriods) != 1 || len(afterPeriods) != 1 || afterPeriods[0].Segments != want {
-		t.Errorf("VOD periods %+v after the key (%+v before), want one with %d segments", afterPeriods, beforePeriods, want)
-	}
-	if ws := decryptWarningsOf(f); len(ws) != 0 {
-		t.Errorf("decrypt warnings = %+v, want none", ws)
-	}
+			// Past the deadline any task planned from the live MPD at the
+			// instant ingest stopped would carry.
+			time.Sleep(tc.window + 500*time.Millisecond)
 
-	// The origin has no file for the segments past the fixtures', so v is
-	// still not whole: a restart tries once more, planning the saved MPD at
-	// the instant the VOD froze, which it read back from disk.
-	if !recordsRotationKID(f, cencReps[0], "0") {
-		t.Fatalf("%s dropped the rotation KID though v is not whole", dashdecrypt.StateFileName)
-	}
-	was = requested()
-	retried := "v/seg-5.m4s"
-	if was[retried] == 0 {
-		t.Fatalf("%s never requested before the VOD", retried)
-	}
-	postAdmin(f, "restart", http.StatusOK)
-	waitFor(t, retried+" to be requested again after the restart", func() bool { return o.requests(retried) > was[retried] })
-	time.Sleep(300 * time.Millisecond)
-	for p, n := range requested() {
-		if was[p] == 0 && n != 0 {
-			t.Errorf("%s requested %d times after the restart, want none: the origin listed it after the VOD froze", p, n)
-		}
+			const probe = 20
+			requested := func() map[string]int {
+				out := make(map[string]int)
+				for _, rep := range cencReps {
+					for n := 1; n <= probe; n++ {
+						p := fmt.Sprintf("%s/seg-%d.m4s", rep.id, n)
+						out[p] = o.requests(p)
+					}
+				}
+				return out
+			}
+			was := requested()
+			o.extra.Store("v/seg-5.m4s", o.fixture(t, "cenc", cencReps[0], "seg-4.m4s"))
+			addKeys(f, cencRotationKey)
+			waitRefetchedIntoVOD(f, o)
+			waitFor(t, "decrypt.json to drop the rotation KID", func() bool { return !recordsRotationKID(f, cencReps[0], "0") })
+			// Give a refetch that would wrongly ask for more time to show.
+			time.Sleep(300 * time.Millisecond)
+			for p, n := range requested() {
+				switch p {
+				case "v/seg-3.m4s", "v/seg-4.m4s":
+					if n <= was[p] {
+						t.Errorf("%s requested %d times, want more than %d", p, n, was[p])
+					}
+				default:
+					if n != was[p] {
+						t.Errorf("%s requested %d times after the key, want %d: only withheld segments are fetched", p, n, was[p])
+					}
+				}
+			}
+			if code, _ := f.get(segmentURL(cencReps[0], 5)); code == http.StatusOK {
+				t.Error("video segment 5 served: the VOD grew by a segment it did not withhold")
+			}
+			if _, mpd := f.get("/v1/channels/c/manifest.mpd"); videoTimeline(t, mpd) != cencReps[0].segments {
+				t.Errorf("VOD names %d video segments, want %d", videoTimeline(t, mpd), cencReps[0].segments)
+			}
+		})
 	}
 }
 

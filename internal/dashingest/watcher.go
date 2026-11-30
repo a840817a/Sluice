@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
 	"sync"
 	"time"
 
@@ -211,56 +210,19 @@ func (w *Watcher) Rediscover(repKeys []string) {
 // rediscoverStatic pushes the segments of static MPD p for the
 // representations want names that are not on disk.
 func (w *Watcher) rediscoverStatic(ctx context.Context, p *imdp.ParsedMPD, want map[string]bool) {
-	tasks, _ := w.unstored(ctx, p, time.Now(), want)
-	for _, t := range tasks {
-		if !w.broker.PushPreserving(ctx, t) {
-			return
-		}
-	}
-}
-
-// Unstored returns the segment tasks p lists at instant at for the
-// representations repKeys name (queue.RepKey) that are not on disk, in
-// presentation order, and those of repKeys whose segments it could not
-// list: a SegmentBase representation whose index could not be read. It
-// enqueues nothing: it is how a channel that no longer ingests, a VOD,
-// finds what to fetch for them.
-//
-// at places a dynamic MPD's live window, so a VOD plans its last MPD at
-// the instant that MPD was planned while the channel ingested
-// (Description.LiveAt), which lists what the VOD covers and nothing the
-// origin added after it. A static MPD lists the same whatever at is.
-func (w *Watcher) Unstored(ctx context.Context, p *imdp.ParsedMPD, at time.Time, repKeys []string) (tasks []*queue.SegmentTask, unlisted []string) {
-	want := make(map[string]bool, len(repKeys))
-	for _, k := range repKeys {
-		want[k] = true
-	}
-	return w.unstored(ctx, p, at, want)
-}
-
-func (w *Watcher) unstored(ctx context.Context, p *imdp.ParsedMPD, at time.Time, want map[string]bool) ([]*queue.SegmentTask, []string) {
-	mpdURL := w.cfg.Origin.SourceURL
-	fetches := slices.DeleteFunc(segmentBaseFetches(p, mpdURL, w.channelID), func(f sidxFetch) bool { return !want[f.repKey] })
-	indexes := w.fetchIndexes(ctx, fetches)
-	var unlisted []string
-	for rk, res := range indexes {
-		if res.err != nil {
-			unlisted = append(unlisted, rk)
-		}
-	}
-	pl := planMPD(planInput{mpd: p, mpdURL: mpdURL, channelID: w.channelID, now: at, indexes: indexes})
-	var out []*queue.SegmentTask
-	for _, t := range pl.tasks {
+	for _, t := range w.discoverTasks(ctx, p, time.Now(), nil).tasks {
 		if !want[t.RepKey()] {
 			continue
 		}
 		loc := store.RepLocation{DataDir: w.cfg.Store.DataDir, ChannelID: w.channelID,
 			PeriodID: t.PeriodID, MediaType: t.MediaType, ASID: t.ASID, RepID: t.RepID}
-		if !store.SegmentOnDisk(loc.Dir(), t.SegNo) {
-			out = append(out, t)
+		if store.SegmentOnDisk(loc.Dir(), t.SegNo) {
+			continue
+		}
+		if !w.broker.PushPreserving(ctx, t) {
+			return
 		}
 	}
-	return out, unlisted
 }
 
 // OriginType reports the presentation type of the most recently fetched MPD

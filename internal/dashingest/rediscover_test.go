@@ -117,32 +117,3 @@ func TestRediscoverDynamicCoversTheWindow(t *testing.T) {
 		t.Errorf("poll after Rediscover queued %v, want 10, 13, 16 and 17", got)
 	}
 }
-
-// Unstored plans a dynamic MPD at the instant it is given, not at the wall
-// clock: an MPD addressed by SegmentTemplate@duration lists the segments
-// available then, and none the origin added since.
-func TestUnstoredPlansAtTheGivenInstant(t *testing.T) {
-	ast := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	p, err := imdp.Parse([]byte(`<?xml version="1.0"?>
-<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="2026-01-01T00:00:00Z" minimumUpdatePeriod="PT2S" timeShiftBufferDepth="PT600S">
-  <Period id="p0" start="PT0S">
-    <AdaptationSet mimeType="video/mp4">
-      <SegmentTemplate timescale="1" duration="2" startNumber="1" initialization="init.mp4" media="$Number$.m4s"/>
-      <Representation id="v0" bandwidth="1"/>
-    </AdaptationSet>
-  </Period>
-</MPD>`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	w := NewWatcher(config.Config{Store: config.StoreConfig{DataDir: t.TempDir()}}, "ch", nil,
-		index.NewChannelIndex(index.PublishImmediately, index.Retention{}), queue.NewBroker(10))
-	tasks, unlisted := w.Unstored(context.Background(), p, ast.Add(10*time.Second), []string{queue.RepKey("ch", "p0", "0", "v0")})
-	var got []uint64
-	for _, task := range tasks {
-		got = append(got, task.SegNo)
-	}
-	if !slices.Equal(got, []uint64{1, 2, 3, 4, 5, 6}) || len(unlisted) != 0 {
-		t.Errorf("Unstored at 10 s offered %v (unlisted %v), want segments 1 to 6, as a poll then lists", got, unlisted)
-	}
-}

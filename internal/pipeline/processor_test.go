@@ -112,7 +112,11 @@ func TestRunWaitsForKeyWarming(t *testing.T) {
 type keyedInits struct {
 	clearProtection
 	epoch atomic.Uint64
+	// abandoned holds the segment number Abandoned was last told of.
+	abandoned atomic.Uint64
 }
+
+func (p *keyedInits) Abandoned(task *queue.SegmentTask, _ error) { p.abandoned.Store(task.SegNo) }
 
 func (p *keyedInits) StoreInit(_ context.Context, _ *queue.SegmentTask, orig []byte, _ func() bool, _ dashdecrypt.FetchInit, write func([]byte) error) error {
 	if p.epoch.Load() == 0 {
@@ -125,6 +129,7 @@ func (p *keyedInits) KeyEpoch() uint64 { return p.epoch.Load() }
 
 // An init refused for want of a key is prepared again for later media once
 // the protection reports keys were added, even media without a live deadline.
+// The protection is told of the media the refusal dropped.
 func TestRunRetriesAnInitOnceKeysAreAdded(t *testing.T) {
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/init" {
@@ -141,6 +146,9 @@ func TestRunRetriesAnInitOnceKeysAreAdded(t *testing.T) {
 	awaitInitCondition(t, "media waiting on a refused init was not settled", pl.broker.Idle)
 	if rep := pl.ci.FindRep("0", "0", "v0"); rep != nil && len(rep.Published()) != 0 {
 		t.Fatal("media was stored without its init")
+	}
+	if got := pr.abandoned.Load(); got != 1 {
+		t.Errorf("protection told of abandoned segment %d, want 1", got)
 	}
 
 	pr.epoch.Add(1)
