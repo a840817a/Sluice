@@ -399,8 +399,12 @@ func TestDASHDecryptSurvivesRestart(t *testing.T) {
 	if w := f.admin(http.MethodPost, "/admin/api/channels/c/restart", nil); w.Code != http.StatusOK {
 		t.Fatalf("POST restart: %d %s", w.Code, w.Body)
 	}
-	f.waitServed(segmentURL(cencReps[0], 4))
-	f.waitServed(segmentURL(cencReps[1], 4))
+	// Segments publish as each lands, so wait for every one asserted below.
+	for _, rep := range cencReps {
+		for n := 1; n <= 4; n++ {
+			f.waitServed(segmentURL(rep, n))
+		}
+	}
 	for _, rep := range cencReps {
 		assertDecrypted(t, f, o, rep, 4)
 	}
