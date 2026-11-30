@@ -3,7 +3,7 @@
 import * as api from './api.js';
 import { summarize } from './card-view.mjs';
 import { fillError, renderCards } from './cards.js';
-import { createPoller, matchesFilter, nextFilter, summaryView } from './dashboard.mjs';
+import { createPoller, markFilter, matchesFilter, nextFilter, summaryView } from './dashboard.mjs';
 import * as forms from './forms.js';
 import * as exportsUI from './exports.js';
 import { initMenus } from './menu.js';
@@ -160,10 +160,7 @@ function initFilters() {
   const tile = document.getElementById('degradedTile');
   const setFilter = name => {
     activeFilter = name;
-    chips.querySelectorAll('[data-filter]').forEach(b => {
-      b.classList.toggle('on', b.dataset.filter === name);
-    });
-    tile.setAttribute('aria-pressed', String(name === 'degraded'));
+    markFilter(chips.querySelectorAll('[data-filter]'), tile, name);
     applyFilter();
   };
   chips.addEventListener('click', e => {

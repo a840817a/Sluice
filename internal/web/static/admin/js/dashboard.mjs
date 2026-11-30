@@ -1,6 +1,7 @@
 // What the dashboard decides: when to poll and what a failure means, which
 // cards a filter shows, and what the summary tiles say. Nothing here touches
-// the DOM; main.js supplies the fetch and applies what these return.
+// the DOM, except markFilter; main.js supplies the fetch and applies what these
+// return.
 
 import * as fmt from './format.mjs';
 
@@ -166,6 +167,16 @@ export function matchesFilter({ mode, degraded, search }, filter, query) {
 export function nextFilter(current, clicked) {
   if (clicked !== 'tile') return clicked;
   return current === 'degraded' ? 'all' : 'degraded';
+}
+
+/**
+ * Shows which filter is active: the chip named `name` gets `on`, and the
+ * 需要處理 tile is pressed exactly while the 異常 filter is. `pills` are the
+ * elements carrying data-filter. The only function here that writes the DOM.
+ */
+export function markFilter(pills, tile, name) {
+  for (const b of pills) b.classList.toggle('on', b.dataset.filter === name);
+  tile.setAttribute('aria-pressed', String(name === 'degraded'));
 }
 
 /**
