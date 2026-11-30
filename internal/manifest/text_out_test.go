@@ -1,0 +1,65 @@
+package manifest
+
+import (
+	"regexp"
+	"testing"
+
+	"github.com/a840817a/sluice/internal/index"
+	"github.com/a840817a/sluice/internal/index/indextest"
+	imdp "github.com/a840817a/sluice/internal/mpd"
+)
+
+// A DASH channel's subtitles are served alongside its video and audio: a
+// text AdaptationSet, and one whose media type the parser cannot tell (stpp
+// in application/mp4 without a contentType), each get a timeline of the
+// segments the A/V barrier index published for them.
+func TestTextAdaptationSetsAreServedWithTheirSegments(t *testing.T) {
+	raw := `<?xml version="1.0" encoding="utf-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT6S" minBufferTime="PT2S" profiles="urn:mpeg:dash:profile:isoff-live:2011">
+  <Period id="p0">
+    <AdaptationSet mimeType="video/mp4" contentType="video">
+      <Representation id="v0" codecs="avc1.64001e" bandwidth="790142" width="640" height="360">
+        <SegmentTemplate timescale="1000" duration="2000" initialization="v/init.mp4" media="v/$Number$.m4s" startNumber="1"/>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet mimeType="audio/mp4" contentType="audio">
+      <Representation id="a0" codecs="mp4a.40.2" bandwidth="128000">
+        <SegmentTemplate timescale="1000" duration="2000" initialization="a/init.mp4" media="a/$Number$.m4s" startNumber="1"/>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet mimeType="application/mp4" contentType="text" lang="en">
+      <Representation id="t0" codecs="wvtt" bandwidth="1000">
+        <SegmentTemplate timescale="1000" duration="2000" initialization="t/init.mp4" media="t/$Number$.m4s" startNumber="1"/>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet mimeType="application/mp4" lang="de">
+      <Representation id="s0" codecs="stpp" bandwidth="1000">
+        <SegmentTemplate timescale="1000" duration="2000" initialization="s/init.mp4" media="s/$Number$.m4s" startNumber="1"/>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>`
+	p, err := imdp.Parse([]byte(raw))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	ci := index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})
+	var segs []indextest.Seg
+	for _, as := range p.Periods[0].AdaptationSets {
+		ref := index.RepRef{PeriodID: "p0", ASID: as.ID, RepID: as.Representations[0].ID, MediaType: string(as.MediaType)}
+		for no := uint64(1); no <= 3; no++ {
+			segs = append(segs, indextest.Segs(ref, index.SegmentState{
+				SegNo: no, StartPTS: int64(no-1) * 2000, EndPTS: int64(no) * 2000, Timescale: 1000,
+			})...)
+		}
+	}
+	indextest.Publish(t, ci, segs...)
+
+	xml := generateOrFail(t, raw, ci.Snapshot())
+	for _, id := range []string{"t0", "s0"} {
+		re := regexp.MustCompile(`(?s)<Representation id="` + id + `".*?<S t="0" d="2000" r="2"/>.*?</Representation>`)
+		if !re.MatchString(xml) {
+			t.Errorf("Representation %s is not served with its three segments:\n%s", id, xml)
+		}
+	}
+}

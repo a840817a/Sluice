@@ -146,3 +146,49 @@ func TestBarrier_PartialReady(t *testing.T) {
 		t.Errorf("expected 2 published (partial ready), got %d", n)
 	}
 }
+
+// The A/V barrier only coordinates video and audio. Any other AdaptationSet —
+// text, or one whose media type the parser could not tell — publishes each
+// segment as soon as it commits, and neither waits for nor holds back video
+// and audio.
+func TestBarrierPublishesNonAVAdaptationSetsOnCommit(t *testing.T) {
+	seg := func(no uint64) SegmentState {
+		return SegmentState{SegNo: no, StartPTS: int64(no-1) * 2000, EndPTS: int64(no) * 2000, Timescale: 1000}
+	}
+	type track struct {
+		mediaType string
+		segs      int
+		published int
+	}
+	for _, tc := range []struct {
+		name   string
+		tracks []track
+	}{
+		{"video, audio and text", []track{{MediaVideo, 3, 3}, {MediaAudio, 3, 3}, {MediaText, 2, 2}}},
+		{"video and text", []track{{MediaVideo, 3, 3}, {MediaText, 2, 2}}},
+		{"text only", []track{{MediaText, 3, 3}}},
+		{"video, audio and unknown", []track{{MediaVideo, 3, 3}, {MediaAudio, 3, 3}, {"unknown", 3, 3}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ci := NewChannelIndex(PublishAVBarrier, Retention{})
+			refs := make([]RepRef, len(tc.tracks))
+			for i, tr := range tc.tracks {
+				refs[i] = RepRef{PeriodID: "p", ASID: string(rune('0' + i)), RepID: "r", MediaType: tr.mediaType}
+			}
+			// Commit segment by segment across the tracks, as live ingest does.
+			for no := uint64(1); no <= 3; no++ {
+				for i, tr := range tc.tracks {
+					if int(no) <= tr.segs {
+						ci.Commit(refs[i], seg(no))
+					}
+				}
+			}
+			snap := ci.Snapshot()
+			for i, tr := range tc.tracks {
+				if got := len(snap.Published("p", refs[i].ASID, "r")); got != tr.published {
+					t.Errorf("%s AdaptationSet: %d of %d segments published, want %d", tr.mediaType, got, tr.segs, tr.published)
+				}
+			}
+		})
+	}
+}
