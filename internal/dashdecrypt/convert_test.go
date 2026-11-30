@@ -742,3 +742,81 @@ func TestConvertibleNeedsEveryRepresentationsInit(t *testing.T) {
 		})
 	}
 }
+
+// An AdaptationSet that is decrypted is never reported as ciphertext. Whether
+// its conversion first lacked a key or failed, the earlier outcome leaves no
+// missing_key or conversion_failed warning once a later conversion succeeds.
+func TestConvertedAdaptationSetLeavesNoCiphertextWarning(t *testing.T) {
+	noCiphertextWarning := func(t *testing.T, r *Registry, as ASKey) {
+		t.Helper()
+		if !r.isDecrypted(as) {
+			t.Fatalf("%v not decrypted", as)
+		}
+		for _, w := range r.Warnings(nil, true) {
+			if w.AdaptationSet == as.ASID && (w.Kind == KindMissingKey || w.Kind == KindConversionFailed) {
+				t.Errorf("decrypted AdaptationSet still reported: %+v", w)
+			}
+		}
+		// Warnings alone cannot tell: keys are never removed, so a stale
+		// entry's KIDs are held by now and stateWarnings skips them. The
+		// entries themselves must be gone.
+		r.mu.RLock()
+		defer r.mu.RUnlock()
+		if _, ok := r.kept[as]; ok {
+			t.Errorf("decrypted AdaptationSet still kept: %v", r.kept[as])
+		}
+		if _, ok := r.lacked[as]; ok {
+			t.Errorf("decrypted AdaptationSet still lacks keys: %v", r.lacked[as])
+		}
+		if _, ok := r.failed[as]; ok {
+			t.Errorf("decrypted AdaptationSet still failed: %v", r.failed[as])
+		}
+	}
+
+	t.Run("lacked key then converted", func(t *testing.T) {
+		dataDir := t.TempDir()
+		loc := storeCiphertextAudio(t, dataDir, 1)
+		audio, missing := mustKey(t, audioKey), mustKey(t, missingKey)
+		if err := store.Write(loc.SegmentPath(2, store.ExtFMP4), rotated(t, audioFixture, "seg-2.m4s", audio, missing)); err != nil {
+			t.Fatal(err)
+		}
+		r := loadedRegistry(t, dataDir, audioKey)
+		c := onlyConversion(t, r)
+		if err := r.convertAS(context.Background(), c, run); err == nil {
+			t.Fatal("convertAS without the rotation key succeeded")
+		}
+		if _, ok := warningOf(r.Warnings(nil, true), KindMissingKey); !ok {
+			t.Fatalf("warnings = %+v, want missing_key before the key is added", r.Warnings(nil, true))
+		}
+		r.AddKeys([]cenc.Key{missing}, nil)
+		if err := r.convertAS(context.Background(), onlyConversion(t, r), run); err != nil {
+			t.Fatalf("convertAS with the key: %v", err)
+		}
+		noCiphertextWarning(t, r, c.AS)
+	})
+
+	t.Run("failure then converted", func(t *testing.T) {
+		dataDir := t.TempDir()
+		loc := storeCiphertextAudio(t, dataDir, 1, 2)
+		good := audioFile(t, "cenc", "seg-2.m4s")
+		if err := store.Write(loc.SegmentPath(2, store.ExtFMP4), good[:100]); err != nil {
+			t.Fatal(err)
+		}
+		r := loadedRegistry(t, dataDir, audioKey)
+		c := onlyConversion(t, r)
+		if err := r.convertAS(context.Background(), c, run); err == nil {
+			t.Fatal("convertAS of a corrupt segment succeeded")
+		}
+		if _, ok := warningOf(r.Warnings(nil, true), KindConversionFailed); !ok {
+			t.Fatalf("warnings = %+v, want conversion_failed before the retry", r.Warnings(nil, true))
+		}
+		if err := store.Write(loc.SegmentPath(2, store.ExtFMP4), good); err != nil {
+			t.Fatal(err)
+		}
+		r.AddKeys([]cenc.Key{mustKey(t, videoKey)}, nil)
+		if err := r.convertAS(context.Background(), onlyConversion(t, r), run); err != nil {
+			t.Fatalf("convertAS after the repair: %v", err)
+		}
+		noCiphertextWarning(t, r, c.AS)
+	})
+}
