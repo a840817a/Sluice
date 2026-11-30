@@ -31,7 +31,6 @@ func TestParseManifest(t *testing.T) {
 					continue
 				}
 				lastSeg := tmpl.lastSegmentNumber(period.Duration)
-				fmt.Printf("      Rep %q bw=%d segDur=%s last=%d\n", rep.ID, rep.Bandwidth, tmpl.segmentDuration(), lastSeg)
 				fmt.Printf("        initURL: %s\n", tmpl.initURL(rep.ID))
 				fmt.Printf("        seg1URL: %s\n", tmpl.segmentURL(1, 0, rep.ID))
 				fmt.Printf("        seg%dURL: %s\n", lastSeg, tmpl.segmentURL(lastSeg, 0, rep.ID))
