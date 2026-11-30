@@ -139,6 +139,7 @@ type ParsedContentProtection struct {
 // ParsedSegmentTemplate holds the info needed to compute segment URLs and numbers.
 type ParsedSegmentTemplate struct {
 	presentationTimeOffsetSet bool
+	startNumberSet            bool // StartNumber came from the attribute, not the default of 1
 	Timescale                 uint64
 	Duration                  uint64 // per-segment duration in timescale units; 0 if using SegmentTimeline
 	StartNumber               uint64
@@ -218,7 +219,7 @@ func (r *ParsedRepresentation) effectiveTemplate(parent *ParsedAdaptationSet) *P
 	if merged.Duration == 0 {
 		merged.Duration = parent.SegTemplate.Duration
 	}
-	if merged.StartNumber == 0 {
+	if !merged.startNumberSet {
 		merged.StartNumber = parent.SegTemplate.StartNumber
 	}
 	if merged.Media == "" {
@@ -635,6 +636,7 @@ func parseSegmentTemplate(st *gompeg.SegmentTemplate) *ParsedSegmentTemplate {
 	}
 	if st.StartNumber != nil {
 		pst.StartNumber = *st.StartNumber
+		pst.startNumberSet = true
 	} else {
 		pst.StartNumber = 1
 	}

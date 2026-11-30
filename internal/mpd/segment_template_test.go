@@ -86,6 +86,42 @@ func TestTemplatePresentationTimeOffsetInheritance(t *testing.T) {
 	}
 }
 
+// startNumber defaults to 1 only when no level sets it; a Representation that
+// omits it inherits the AdaptationSet's value, and one that sets it (even to
+// 1) overrides.
+func TestTemplateStartNumberInheritance(t *testing.T) {
+	for _, tc := range []struct {
+		name, asAttrs, repAttrs string
+		want                    uint64
+	}{
+		{"inherited from AdaptationSet", `startNumber="3"`, "", 3},
+		{"neither level sets it", "", "", 1},
+		{"representation overrides", `startNumber="3"`, `startNumber="5"`, 5},
+		{"representation explicit 1 overrides", `startNumber="3"`, `startNumber="1"`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := Parse([]byte(`<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT20S"><Period><AdaptationSet><SegmentTemplate timescale="1" duration="10" ` + tc.asAttrs + `/><Representation id="v"><SegmentTemplate media="$Number$.m4s" ` + tc.repAttrs + `/></Representation></AdaptationSet></Period></MPD>`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			period := p.Periods[0]
+			as := period.AdaptationSets[0]
+			rep := as.Representations[0]
+			if got := rep.effectiveTemplate(as).StartNumber; got != tc.want {
+				t.Fatalf("effective StartNumber=%d, want %d", got, tc.want)
+			}
+			ad := p.Addressing("http://x/m.mpd", period, as, rep)
+			if got := ad.Timing().StartNumber; got != tc.want {
+				t.Errorf("Timing().StartNumber=%d, want %d", got, tc.want)
+			}
+			segs, _ := ad.Segments(time.Now())
+			if len(segs) != 2 || segs[0].Number != tc.want || segs[1].Number != tc.want+1 {
+				t.Errorf("segments=%+v, want 2 numbered from %d", segs, tc.want)
+			}
+		})
+	}
+}
+
 func TestListAndBasePresentationTimeOffsetInheritance(t *testing.T) {
 	for _, kind := range []string{"SegmentList", "SegmentBase"} {
 		for _, tc := range []struct {
