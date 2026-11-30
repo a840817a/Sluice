@@ -117,3 +117,23 @@ func TestRediscoverDynamicCoversTheWindow(t *testing.T) {
 		t.Errorf("poll after Rediscover queued %v, want 10, 13, 16 and 17", got)
 	}
 }
+
+// Unstored offers only what lies inside the time the index holds of a
+// period, whichever representation holds it: v1's segments 2 to 4 span 2 s
+// to 8 s, so v0's segments 2 to 4 are offered and 1 and 5 are not, though
+// the MPD lists them and none is on disk.
+func TestUnstoredStaysInsideHeldExtent(t *testing.T) {
+	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
+	for n := int64(2); n <= 4; n++ {
+		ci.Commit(index.RepRef{PeriodID: "p0", ASID: "0", RepID: "v1", MediaType: "video"},
+			index.SegmentState{SegNo: uint64(n), StartPTS: 2 * (n - 1), EndPTS: 2 * n, Timescale: 1})
+	}
+	w := NewWatcher(config.Config{Store: config.StoreConfig{DataDir: t.TempDir()}}, "ch", nil, ci, queue.NewBroker(10))
+	var got []uint64
+	for _, task := range w.Unstored(context.Background(), staticMPD(t), []string{queue.RepKey("ch", "p0", "0", "v0")}) {
+		got = append(got, task.SegNo)
+	}
+	if !slices.Equal(got, []uint64{2, 3, 4}) {
+		t.Errorf("Unstored offered v0's segments %v, want 2 to 4", got)
+	}
+}

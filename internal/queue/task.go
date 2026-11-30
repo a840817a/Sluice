@@ -76,6 +76,10 @@ type DASHFields struct {
 	// ingest needs every representation's key ID before its first init is
 	// stored. Tasks of one AdaptationSet share the slice; nobody modifies it.
 	ASInits []InitRef
+	// Start is where the MPD places the segment, in media time and Timescale
+	// units, presentationTimeOffset included: what the segment's tfdt
+	// should carry.
+	Start uint64
 }
 
 // SegmentTask describes a single segment that needs to be fetched.

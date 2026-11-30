@@ -118,8 +118,10 @@ type Registry struct {
 	// adds any key for an entry that lists none.
 	failed map[ASKey][]cenc.KID
 	// unwithheld holds the representations whose withheld KIDs load found
-	// keys for, so dropped from their state (Retriable).
-	unwithheld []refusedRep
+	// keys for, so dropped from their state though not yet from
+	// decrypt.json, each with its AdaptationSet's directory (Retriable,
+	// Refetched).
+	unwithheld map[refusedRep]string
 	// wake holds a pending wake-up of the converter (nudge).
 	wake chan struct{}
 	// wakeOnStore holds the representations whose init prepareInit found
@@ -158,6 +160,7 @@ func newRegistry(dataDir, channelID string, keys cenc.KeySet) *Registry {
 		notes:       make(map[warningKey]Warning),
 		seen:        make(map[cenc.KID]bool),
 		failed:      make(map[ASKey][]cenc.KID),
+		unwithheld:  make(map[refusedRep]string),
 		wake:        make(chan struct{}, 1),
 		wakeOnStore: make(map[repKey]bool),
 		locks:       make(map[ASKey]*sync.Mutex),
@@ -236,13 +239,50 @@ func (r *Registry) Retriable() []string {
 		held = append(held, kid)
 	}
 	retriable := r.retriable(held)
-	for _, rep := range r.unwithheld {
+	for rep := range r.unwithheld {
 		if !slices.Contains(retriable, rep) {
 			retriable = append(retriable, rep)
 		}
 	}
 	r.mu.RUnlock()
 	return r.repKeys(retriable)
+}
+
+// Refetched reports that what Retriable listed of repKeys was fetched
+// again, or found nothing left to fetch. The withheld KIDs load dropped for
+// them leave decrypt.json too, so the next start does not list them again.
+// A failure to write is logged: that start only fetches again.
+func (r *Registry) Refetched(repKeys []string) {
+	dirs := make(map[ASKey]string)
+	r.mu.Lock()
+	for rep, dir := range r.unwithheld {
+		if slices.Contains(repKeys, queue.RepKey(r.channelID, rep.AS.PeriodID, rep.AS.ASID, rep.RepID)) {
+			dirs[rep.AS] = dir
+			delete(r.unwithheld, rep)
+		}
+	}
+	r.mu.Unlock()
+	for as, dir := range dirs {
+		r.rewriteState(as, dir)
+	}
+}
+
+// rewriteState writes as's state, as the registry holds it, to its
+// decrypt.json in dir.
+func (r *Registry) rewriteState(as ASKey, dir string) {
+	// Every writer of a decrypted AdaptationSet's decrypt.json holds its
+	// lock, so the state read under it stays current until written.
+	defer r.asLock(as)()
+	r.mu.RLock()
+	st, ok := r.decrypted[as]
+	r.mu.RUnlock()
+	if !ok {
+		return
+	}
+	if err := writeState(dir, st); err != nil {
+		slog.Warn("withheld segments fetched but still recorded on disk", "channel", r.channelID,
+			"period", as.PeriodID, "as", as.ASID, "err", err)
+	}
 }
 
 // repKeys names reps as queue.RepKey does.
@@ -411,7 +451,7 @@ func (r *Registry) loadAS(key ASKey, as store.ASDir) {
 			n := len(kids)
 			kids = slices.DeleteFunc(kids, func(k cenc.KID) bool { _, ok := r.keys[k]; return ok })
 			if len(kids) < n {
-				r.unwithheld = append(r.unwithheld, refusedRep{AS: key, RepID: id})
+				r.unwithheld[refusedRep{AS: key, RepID: id}] = as.Reps[0].ASDir()
 			}
 			if len(kids) == 0 {
 				delete(st.Withheld, id)

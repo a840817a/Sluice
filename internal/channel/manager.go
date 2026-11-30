@@ -87,6 +87,9 @@ type channelRuntime struct {
 	// restoredDesc is the DASH description such a runtime read back from
 	// disk; its watcher never runs (description).
 	restoredDesc atomic.Pointer[dashingest.Description]
+	// refetch holds what a DASH decrypt channel fetches again into its VOD
+	// once keys are added (launchRefetch).
+	refetch refetchQueue
 	// vodWarnings lists the restart-safety steps that failed during the last
 	// VOD transition. They do not block completion, which is served from the
 	// in-memory index regardless; they tell an operator what a restart may lose.

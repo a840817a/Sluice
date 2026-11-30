@@ -261,6 +261,7 @@ func planSegmentBase(in planInput) ([]*queue.SegmentTask, InitLists) {
 						Deadline:       deadline,
 						Duration:       seg.Duration,
 						Timescale:      seg.Timescale,
+						DASHFields:     queue.DASHFields{Start: seg.Time},
 					})
 				}
 			}
@@ -309,6 +310,7 @@ func planListed(in planInput) ([]*queue.SegmentTask, bool, InitLists) {
 		url        string
 		duration   uint64
 		timescale  uint32
+		start      uint64
 		rangeStart uint64
 		rangeEnd   uint64 // 0 = full download
 		// init byte range (SegmentList with <Initialization range="...">)
@@ -343,6 +345,7 @@ func planListed(in planInput) ([]*queue.SegmentTask, bool, InitLists) {
 					})
 				}
 
+				timing := a.Timing()
 				segs, segsTruncated := a.Segments(now)
 				truncated = truncated || segsTruncated
 				for _, seg := range segs {
@@ -366,6 +369,7 @@ func planListed(in planInput) ([]*queue.SegmentTask, bool, InitLists) {
 						url:            seg.Media.URL,
 						duration:       seg.Duration,
 						timescale:      seg.Timescale,
+						start:          segmentStart(timing, seg),
 						rangeStart:     seg.Media.Range.Start,
 						rangeEnd:       seg.Media.Range.End,
 						initRangeStart: init.Range.Start,
@@ -416,9 +420,19 @@ func planListed(in planInput) ([]*queue.SegmentTask, bool, InitLists) {
 			Deadline:       deadline,
 			Duration:       e.duration,
 			Timescale:      e.timescale,
-			DASHFields:     queue.DASHFields{ASInits: e.asInits},
+			DASHFields:     queue.DASHFields{ASInits: e.asInits, Start: e.start},
 		})
 	}
 
 	return tasks, truncated, inits
+}
+
+// segmentStart is where timing places seg, in media time: by its number
+// when the representation declares a segment duration, and otherwise by
+// the time its SegmentTimeline or index gives it.
+func segmentStart(timing imdp.Timing, seg imdp.Segment) uint64 {
+	if timing.Duration > 0 && seg.Number >= timing.StartNumber {
+		return timing.PresentationTimeOffset + (seg.Number-timing.StartNumber)*timing.Duration
+	}
+	return seg.Time
 }

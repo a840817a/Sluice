@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -217,16 +218,55 @@ func (w *Watcher) rediscoverStatic(ctx context.Context, p *imdp.ParsedMPD, want 
 	}
 }
 
-// Unstored returns the segment tasks static MPD p lists for the
-// representations repKeys name (queue.RepKey) that are not on disk, in
-// presentation order. It enqueues nothing: it is how a channel that no
-// longer ingests, a VOD, finds what to fetch for them.
+// Unstored returns the segment tasks MPD p lists for the representations
+// repKeys name (queue.RepKey) that are not on disk but lie inside what the
+// watcher's index holds, in presentation order. It enqueues nothing: it is
+// how a channel that no longer ingests, a VOD, finds what to fetch for
+// them, and it must never extend that VOD.
+//
+// Inside means that a segment's middle falls within the time its period's
+// stored segments span, across every representation: a segment of one
+// track can be missing at the end of a period whose other tracks reach
+// further. p may be dynamic, a live channel's last MPD, which lists every
+// segment up to now; the index bounds those to what the channel ingested.
 func (w *Watcher) Unstored(ctx context.Context, p *imdp.ParsedMPD, repKeys []string) []*queue.SegmentTask {
 	want := make(map[string]bool, len(repKeys))
 	for _, k := range repKeys {
 		want[k] = true
 	}
-	return w.unstored(ctx, p, want)
+	held := heldExtents(w.ci)
+	return slices.DeleteFunc(w.unstored(ctx, p, want), func(t *queue.SegmentTask) bool {
+		e, ok := held[t.PeriodID]
+		if !ok || t.Timescale == 0 {
+			return true
+		}
+		mid := (float64(t.Start) + float64(t.Duration)/2) / float64(t.Timescale)
+		return mid < e.start || mid >= e.end
+	})
+}
+
+// extent is a span of media time, in seconds.
+type extent struct{ start, end float64 }
+
+// heldExtents returns, per period ID, the span of media time every segment
+// ci holds there covers, whatever its status.
+func heldExtents(ci *index.ChannelIndex) map[string]extent {
+	out := make(map[string]extent)
+	if ci == nil {
+		return out
+	}
+	ci.ForEachRep(func(ref index.RepRef, rep *index.RepresentationState) {
+		for _, s := range rep.Held() {
+			start, end := s.StartSec(), s.EndSec()
+			e, ok := out[ref.PeriodID]
+			if !ok {
+				e = extent{start, end}
+			}
+			e.start, e.end = min(e.start, start), max(e.end, end)
+			out[ref.PeriodID] = e
+		}
+	})
+	return out
 }
 
 func (w *Watcher) unstored(ctx context.Context, p *imdp.ParsedMPD, want map[string]bool) []*queue.SegmentTask {

@@ -38,7 +38,10 @@ type Location struct {
 	Range     ByteRange
 }
 
-// Segment is one media segment an MPD lists for a Representation.
+// Segment is one media segment an MPD lists for a Representation. Time is
+// its start in media time where the MPD or the index gives one: a
+// SegmentTimeline's, or a SegmentBase subsegment's from its sidx; it is 0
+// for a segment addressed by number.
 type Segment struct {
 	Number, Time, Duration uint64
 	Timescale              uint32
@@ -231,21 +234,24 @@ func (a *Addressing) IndexedSegments(sidx []byte) ([]Segment, error) {
 	if !ok {
 		return nil, fmt.Errorf("representation %s has no index", a.rep.ID)
 	}
-	timescale, _, entries, err := validate.ParseSidxBytes(sidx, idx.Range.End+1)
+	timescale, earliest, entries, err := validate.ParseSidxBytes(sidx, idx.Range.End+1)
 	if err != nil {
 		return nil, err
 	}
 	file := a.locate("", ByteRange{})
 	segs := make([]Segment, 0, len(entries))
+	t := earliest
 	for i, e := range entries {
 		media := file
 		media.Range = ByteRange{e.Offset, e.Offset + e.Size - 1}
 		segs = append(segs, Segment{
 			Number:    uint64(i + 1),
+			Time:      t,
 			Duration:  uint64(e.Duration),
 			Timescale: timescale,
 			Media:     media,
 		})
+		t += uint64(e.Duration)
 	}
 	return segs, nil
 }
