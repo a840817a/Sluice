@@ -114,9 +114,16 @@ type keyedInits struct {
 	epoch atomic.Uint64
 	// abandoned holds the segment number Abandoned was last told of.
 	abandoned atomic.Uint64
+	stored    atomic.Uint64
 }
 
 func (p *keyedInits) Abandoned(task *queue.SegmentTask, _ error) { p.abandoned.Store(task.SegNo) }
+
+// Stored records the segment Stored was last told of, and where the index
+// still holds the representation from, as segment*1000 + from.
+func (p *keyedInits) Stored(task *queue.SegmentTask, from func() uint64) {
+	p.stored.Store(task.SegNo*1000 + from())
+}
 
 func (p *keyedInits) StoreInit(_ context.Context, _ *queue.SegmentTask, orig []byte, _ func() bool, _ dashdecrypt.FetchInit, write func([]byte) error) error {
 	if p.epoch.Load() == 0 {
@@ -129,7 +136,8 @@ func (p *keyedInits) KeyEpoch() uint64 { return p.epoch.Load() }
 
 // An init refused for want of a key is prepared again for later media once
 // the protection reports keys were added, even media without a live deadline.
-// The protection is told of the media the refusal dropped.
+// The protection is told of the media the refusal dropped, and of the
+// media stored.
 func TestRunRetriesAnInitOnceKeysAreAdded(t *testing.T) {
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/init" {
@@ -157,5 +165,8 @@ func TestRunRetriesAnInitOnceKeysAreAdded(t *testing.T) {
 	rep := pl.ci.FindRep("0", "0", "v0")
 	if rep == nil || len(rep.Published()) != 1 || rep.Published()[0].SegNo != 2 {
 		t.Fatal("the init was not prepared again once keys were added")
+	}
+	if got := pr.stored.Load(); got != 2000 {
+		t.Errorf("protection told of stored segment %d from %d, want 2 from 0: nothing was let go of", got/1000, got%1000)
 	}
 }

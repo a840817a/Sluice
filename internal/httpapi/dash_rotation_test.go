@@ -600,6 +600,39 @@ func TestDASHDecryptLiveKeyRotationAfterVOD(t *testing.T) {
 	}
 }
 
+// Withheld segments a refetch stored stay recorded while the VOD's
+// manifests could not be saved naming them, and leave the record only once
+// a later start has saved them.
+func TestDASHDecryptRefetchKeepsRecordUntilRepublished(t *testing.T) {
+	o, release := rotatingStaticOrigin(t)
+	release()
+	f := newFixture(t)
+	f.createChannel("c", cencChannelConfig(o, cencVideoKey, cencAudioKey))
+	f.waitMode("c", ch.ModeVOD.String())
+	waitFor(t, "decrypt.json to record the withheld segments", func() bool { return recordsRotationKID(f, cencReps[0], "0") })
+	chDir := store.ChannelDir(f.DataDir, "c")
+	if err := os.Chmod(chDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(chDir, 0o700) })
+
+	addKeys(f, cencRotationKey)
+	waitFor(t, "video segments 3 and 4 to be served clear", func() bool { return servedClear(f, o, 3) && servedClear(f, o, 4) })
+	if saved, err := os.ReadFile(filepath.Join(chDir, "manifest.mpd")); err == nil && videoTimeline(t, saved) == 4 {
+		t.Skip("the channel directory is still writable (running as root?)")
+	}
+	stays(t, "decrypt.json to keep the rotation KID while the manifests are unsaved", 1500*time.Millisecond, func() bool {
+		return recordsRotationKID(f, cencReps[0], "0")
+	})
+
+	if err := os.Chmod(chDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	postAdmin(f, "restart", http.StatusOK)
+	waitRefetchedIntoVOD(f, o)
+	waitFor(t, "decrypt.json to drop the rotation KID", func() bool { return !recordsRotationKID(f, cencReps[0], "0") })
+}
+
 // A live channel restarted while segments are withheld reads the withheld
 // KID back from decrypt.json: the missing_key warning survives even though
 // the origin no longer lists those segments, and adding the key ends it
@@ -613,6 +646,8 @@ func TestDASHDecryptWithheldSurvivesRestart(t *testing.T) {
 	f := newFixture(t)
 	f.createChannel("c", cencChannelConfig(o, cencVideoKey, cencAudioKey))
 	waitWithheld(f, o)
+	// Written while the channel runs, not only when it stops.
+	waitFor(t, "decrypt.json to record the withheld segments", func() bool { return recordsRotationKID(f, cencReps[0], "0") })
 	if err := f.mgr.Stop("c"); err != nil {
 		t.Fatal(err)
 	}

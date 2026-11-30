@@ -9,7 +9,8 @@ import (
 // planned once (its period, AdaptationSet, representation, segment number
 // and, where its addressing needs them, its MPD time and byte range), into
 // tasks that fetch it, from the origin MPD that described its period: Live
-// for a period it lists, else the copy saved for the period (VOD). Nothing
+// for a period it lists, else, or when Live's addressing no longer names
+// the segment, the copy saved for the period (VOD). Nothing
 // is planned and the clock is not read, so it locates a segment a dynamic
 // MPD has since left behind as well as one it still lists. mpdURL is the
 // URL the MPD was fetched from.
@@ -28,13 +29,26 @@ func (d *Description) Locate(mpdURL string, tasks []*queue.SegmentTask) (located
 	for _, p := range final.Periods {
 		periods[p.ID] = p
 	}
-	for _, t := range tasks {
-		period, ok := periods[t.PeriodID]
+	saved := make(map[string]*imdp.ParsedPeriod)
+	savedCopy := func(id string) *imdp.ParsedPeriod {
+		p, ok := saved[id]
 		if !ok {
-			period, _ = d.unlistedPeriod(final, t.PeriodID)
-			periods[t.PeriodID] = period
+			p, _ = d.unlistedPeriod(final, id)
+			saved[id] = p
+		}
+		return p
+	}
+	for _, t := range tasks {
+		period, listed := periods[t.PeriodID]
+		if !listed {
+			period = savedCopy(t.PeriodID)
 		}
 		out, ok := locateTask(final, mpdURL, period, t)
+		if !ok && listed {
+			// A dynamic MPD's SegmentList may have slid past the segment
+			// since: the copy saved for the period may still list it.
+			out, ok = locateTask(final, mpdURL, savedCopy(t.PeriodID), t)
+		}
 		if !ok {
 			unlocated = append(unlocated, t)
 			continue
@@ -97,11 +111,17 @@ func locateTask(p *imdp.ParsedMPD, mpdURL string, period *imdp.ParsedPeriod, t *
 		RangeStart:   media.Range.Start,
 		RangeEnd:     media.Range.End,
 		Duration:     t.Duration,
-		Timescale:    uint32(a.Timing().Timescale),
+		Timescale:    t.Timescale,
 		DASHFields:   queue.DASHFields{ASInits: inits, Time: t.Time},
 	}
 	if out.MediaType == "" {
 		out.MediaType = string(as.MediaType)
+	}
+	// Duration is in the timescale the segment was planned with, which for
+	// a SegmentBase is its index's rather than the MPD's; the record keeps
+	// both. One recorded without them takes the MPD's.
+	if out.Timescale == 0 {
+		out.Timescale = uint32(a.Timing().Timescale)
 	}
 	if out.Duration == 0 {
 		out.Duration = a.Timing().Duration

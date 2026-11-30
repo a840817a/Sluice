@@ -33,6 +33,10 @@ type Protection interface {
 	// Abandoned reports that task's segment, fetched, was dropped unstored
 	// because its init could not be made usable, for err.
 	Abandoned(task *queue.SegmentTask, err error)
+	// Stored reports that task's segment was stored and committed; from
+	// returns the segment number below which the index has let go of its
+	// representation's segments, or 0 (retainedFrom).
+	Stored(task *queue.SegmentTask, from func() uint64)
 	// wait returns once nothing Segment started in the background is still
 	// running.
 	wait()
@@ -56,6 +60,8 @@ func (clearProtection) StoreInit(_ context.Context, _ *queue.SegmentTask, orig [
 func (clearProtection) KeyEpoch() uint64 { return 0 }
 
 func (clearProtection) Abandoned(*queue.SegmentTask, error) {}
+
+func (clearProtection) Stored(*queue.SegmentTask, func() uint64) {}
 
 func (clearProtection) wait() {}
 
@@ -168,6 +174,8 @@ func DASHDecrypt(r *dashdecrypt.Registry) Protection { return dashDecrypt{r: r} 
 type dashDecrypt struct {
 	clearProtection
 	r *dashdecrypt.Registry
+	// refetch is set for the pipeline of a VOD's refetch.
+	refetch bool
 }
 
 func (p dashDecrypt) Segment(_ context.Context, task *queue.SegmentTask, data []byte) ([]byte, bool, error) {
@@ -192,3 +200,20 @@ func (p dashDecrypt) KeyEpoch() uint64 { return p.r.KeyEpoch() }
 // init it refused for want of a key, so it is fetched again once the key
 // is held (dashdecrypt.Registry.SegmentAbandoned).
 func (p dashDecrypt) Abandoned(task *queue.SegmentTask, err error) { p.r.SegmentAbandoned(task, err) }
+
+// Stored ends the withheld record of a segment a live ingest stored after
+// all, and under a bounded record those below from
+// (dashdecrypt.Registry.SegmentStored). A refetch into a VOD leaves its
+// segments recorded until the VOD is republished (DASHDecryptRefetch).
+func (p dashDecrypt) Stored(task *queue.SegmentTask, from func() uint64) {
+	if !p.refetch {
+		p.r.SegmentStored(task, from())
+	}
+}
+
+// DASHDecryptRefetch is DASHDecrypt for the pipeline that fetches withheld
+// segments into a VOD: storing one does not end its record, which the VOD
+// ends once it has republished its manifests (Registry.Refetched).
+func DASHDecryptRefetch(r *dashdecrypt.Registry) Protection {
+	return dashDecrypt{r: r, refetch: true}
+}

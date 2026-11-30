@@ -23,7 +23,6 @@ package dashdecrypt
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,7 +31,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -84,49 +82,6 @@ type asState struct {
 	Withheld map[string][]withheldSegment `json:"withheld,omitempty"`
 }
 
-// withheldSegment is one segment of a representation that was dropped
-// unstored for want of a key: what rebuilds its request from the origin
-// MPD that listed it, without planning that MPD again, and the KIDs it
-// needs. The period, AdaptationSet and representation are those of the
-// decrypt.json it is in.
-type withheldSegment struct {
-	// Number is the segment number (queue.SegmentTask.SegNo): $Number$, a
-	// SegmentList's position from its startNumber, or a SegmentBase's
-	// position in its index from 1.
-	Number uint64 `json:"number"`
-	// Time is the MPD time $Time$ addressing names it by, and Duration its
-	// duration, both in the representation's timescale.
-	Time     uint64 `json:"time,omitempty"`
-	Duration uint64 `json:"duration,omitempty"`
-	// RangeStart and RangeEnd are its byte range in the file, which only a
-	// SegmentBase's index says; InitRangeStart and InitRangeEnd the init's,
-	// for a SegmentBase whose MPD gives none.
-	RangeStart     uint64 `json:"range_start,omitempty"`
-	RangeEnd       uint64 `json:"range_end,omitempty"`
-	InitRangeStart uint64 `json:"init_range_start,omitempty"`
-	InitRangeEnd   uint64 `json:"init_range_end,omitempty"`
-	// KIDs are the KIDs it was dropped for want of, sorted.
-	KIDs []cenc.KID `json:"kids"`
-}
-
-// withheldKIDs returns every KID one of segs needs, sorted.
-func withheldKIDs(segs []withheldSegment) []cenc.KID {
-	var out []cenc.KID
-	for _, s := range segs {
-		for _, k := range s.KIDs {
-			if !slices.Contains(out, k) {
-				out = append(out, k)
-			}
-		}
-	}
-	sortKIDs(out)
-	return out
-}
-
-func sortKIDs(kids []cenc.KID) {
-	slices.SortFunc(kids, func(a, b cenc.KID) int { return bytes.Compare(a[:], b[:]) })
-}
-
 // FetchInit fetches the init segment ref locates from the origin.
 type FetchInit func(ctx context.Context, ref queue.InitRef) ([]byte, error)
 
@@ -168,6 +123,12 @@ type Registry struct {
 	// registry loaded or withheld a segment of, which with its ASKey
 	// places its directory.
 	mediaTypes map[ASKey]string
+	// dirty holds the AdaptationSets whose withheld segments changed since
+	// their decrypt.json was last written (Flush).
+	dirty map[ASKey]bool
+	// withheldCap, when not 0, is the most withheld segments kept per
+	// representation (BoundWithheld).
+	withheldCap int
 	// wake holds a pending wake-up of the converter (nudge).
 	wake chan struct{}
 	// wakeOnStore holds the representations whose init prepareInit found
@@ -207,6 +168,7 @@ func newRegistry(dataDir, channelID string, keys cenc.KeySet) *Registry {
 		seen:        make(map[cenc.KID]bool),
 		failed:      make(map[ASKey][]cenc.KID),
 		mediaTypes:  make(map[ASKey]string),
+		dirty:       make(map[ASKey]bool),
 		wake:        make(chan struct{}, 1),
 		wakeOnStore: make(map[repKey]bool),
 		locks:       make(map[ASKey]*sync.Mutex),
@@ -271,110 +233,6 @@ func (r *Registry) AddKeys(keys []cenc.Key, reoffer func(repKeys []string)) {
 		return
 	}
 	reoffer(r.repKeys(retriable))
-}
-
-// Refetchable returns, as tasks, the withheld segments whose every KID now
-// has a key: what a VOD is to fetch again (Withheld). Each task names its
-// period, AdaptationSet, representation, media type and segment, and
-// carries what the record kept of its MPD addressing (its MPD time,
-// duration and byte ranges); where to fetch it from is for the origin MPD
-// to say. A segment that still lacks a key is not listed. They come in
-// representation and segment order.
-func (r *Registry) Refetchable() []*queue.SegmentTask {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	var out []*queue.SegmentTask
-	for as, st := range r.decrypted {
-		for id, segs := range st.Withheld {
-			for _, s := range segs {
-				if slices.ContainsFunc(s.KIDs, func(k cenc.KID) bool { _, held := r.keys[k]; return !held }) {
-					continue
-				}
-				out = append(out, &queue.SegmentTask{
-					ChannelID: r.channelID, PeriodID: as.PeriodID, ASID: as.ASID, RepID: id,
-					MediaType: r.mediaTypes[as], SegNo: s.Number, Duration: s.Duration,
-					RangeStart: s.RangeStart, RangeEnd: s.RangeEnd,
-					InitRangeStart: s.InitRangeStart, InitRangeEnd: s.InitRangeEnd,
-					DASHFields: queue.DASHFields{Time: s.Time},
-				})
-			}
-		}
-	}
-	slices.SortFunc(out, func(a, b *queue.SegmentTask) int {
-		if c := strings.Compare(a.RepKey(), b.RepKey()); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.SegNo, b.SegNo)
-	})
-	return out
-}
-
-// Refetched reports that the segments of stored, as Refetchable named them,
-// are stored and the VOD's manifests name them: they leave decrypt.json,
-// and so do their KIDs once no withheld segment of the representation
-// needs them. A failure to write is logged; the segments stay recorded, and
-// the next refetch finds them on disk.
-func (r *Registry) Refetched(stored []*queue.SegmentTask) {
-	byAS := make(map[ASKey]map[string][]uint64)
-	for _, t := range stored {
-		as := asKeyOf(t)
-		if byAS[as] == nil {
-			byAS[as] = make(map[string][]uint64)
-		}
-		byAS[as][t.RepID] = append(byAS[as][t.RepID], t.SegNo)
-	}
-	for as, reps := range byAS {
-		r.settle(as, reps)
-	}
-}
-
-// settle drops from as's withheld segments those reps names, and writes
-// decrypt.json if that changed anything.
-func (r *Registry) settle(as ASKey, reps map[string][]uint64) {
-	// Every writer of a decrypted AdaptationSet's decrypt.json holds its
-	// lock, so the state read under it stays current until written.
-	defer r.asLock(as)()
-	r.mu.RLock()
-	st, ok := r.decrypted[as]
-	mediaType := r.mediaTypes[as]
-	changed := false
-	var next asState
-	if ok {
-		next = st.clone()
-		for id, numbers := range reps {
-			left := slices.DeleteFunc(next.Withheld[id], func(s withheldSegment) bool { return slices.Contains(numbers, s.Number) })
-			if len(left) == len(st.Withheld[id]) {
-				continue
-			}
-			changed = true
-			if len(left) == 0 {
-				delete(next.Withheld, id)
-			} else {
-				next.Withheld[id] = left
-			}
-		}
-		if len(next.Withheld) == 0 {
-			next.Withheld = nil
-		}
-	}
-	r.mu.RUnlock()
-	if !changed {
-		return
-	}
-	if err := writeState(r.asDir(as, mediaType), next); err != nil {
-		slog.Warn("withheld segments fetched but still recorded on disk", "channel", r.channelID,
-			"period", as.PeriodID, "as", as.ASID, "err", err)
-		return
-	}
-	r.mu.Lock()
-	r.decrypted[as] = next
-	r.mu.Unlock()
-}
-
-// asDir is the directory of AdaptationSet as, of media type mediaType.
-func (r *Registry) asDir(as ASKey, mediaType string) string {
-	return store.RepLocation{DataDir: r.dataDir, ChannelID: r.channelID, PeriodID: as.PeriodID,
-		MediaType: mediaType, ASID: as.ASID}.ASDir()
 }
 
 // repKeys names reps as queue.RepKey does.
@@ -833,22 +691,8 @@ func (st asState) clone() asState {
 	return out
 }
 
-// cloneWithheld returns a copy of m that shares nothing with it, or nil for
-// an empty m.
-func cloneWithheld(m map[string][]withheldSegment) map[string][]withheldSegment {
-	if len(m) == 0 {
-		return nil
-	}
-	out := make(map[string][]withheldSegment, len(m))
-	for id, segs := range m {
-		c := make([]withheldSegment, len(segs))
-		for i, s := range segs {
-			s.KIDs = slices.Clone(s.KIDs)
-			c[i] = s
-		}
-		out[id] = c
-	}
-	return out
+func sortKIDs(kids []cenc.KID) {
+	slices.SortFunc(kids, func(a, b cenc.KID) int { return bytes.Compare(a[:], b[:]) })
 }
 
 // cloneKIDLists returns a copy of m that shares nothing with it, or nil for
@@ -982,72 +826,6 @@ func (r *Registry) segmentDecrypted(kids []cenc.KID) {
 	r.mu.Unlock()
 }
 
-// withhold records task's segment in its decrypted AdaptationSet's
-// decrypt.json as withheld for want of the keys of kids, which count as
-// used, adding them to those it was recorded with before. decrypt.json is
-// written only when that changes the record, once per segment.
-func (r *Registry) withhold(task *queue.SegmentTask, kids []cenc.KID) {
-	as := asKeyOf(task)
-	// plan returns as's state and the record of task's segment with kids,
-	// and whether that differs from what it holds. Caller holds r.mu.
-	plan := func() (asState, withheldSegment, bool) {
-		st, ok := r.decrypted[as]
-		if !ok {
-			return st, withheldSegment{}, false
-		}
-		rec := withheldSegment{Number: task.SegNo, Time: task.Time, Duration: task.Duration,
-			RangeStart: task.RangeStart, RangeEnd: task.RangeEnd,
-			InitRangeStart: task.InitRangeStart, InitRangeEnd: task.InitRangeEnd}
-		var before []cenc.KID
-		if i := slices.IndexFunc(st.Withheld[task.RepID], func(s withheldSegment) bool { return s.Number == task.SegNo }); i >= 0 {
-			before = st.Withheld[task.RepID][i].KIDs
-		}
-		rec.KIDs = slices.Clone(before)
-		for _, k := range kids {
-			if !slices.Contains(rec.KIDs, k) {
-				rec.KIDs = append(rec.KIDs, k)
-			}
-		}
-		sortKIDs(rec.KIDs)
-		return st, rec, before == nil || !slices.Equal(before, rec.KIDs)
-	}
-	// The common case, a segment offered again that is already recorded
-	// with every KID seen, takes one read lock.
-	r.mu.RLock()
-	_, _, changed := plan()
-	unseen := slices.ContainsFunc(kids, func(k cenc.KID) bool { return !r.seen[k] })
-	r.mu.RUnlock()
-	if !changed && !unseen {
-		return
-	}
-	// Every writer of a decrypted AdaptationSet's decrypt.json holds its
-	// lock, so the state read under it stays current until written.
-	defer r.asLock(as)()
-	r.mu.Lock()
-	r.markSeen(kids)
-	r.mediaTypes[as] = task.MediaType
-	st, rec, changed := plan()
-	r.mu.Unlock()
-	if !changed {
-		return
-	}
-	next := st.clone()
-	if next.Withheld == nil {
-		next.Withheld = make(map[string][]withheldSegment)
-	}
-	segs := slices.DeleteFunc(next.Withheld[task.RepID], func(s withheldSegment) bool { return s.Number == rec.Number })
-	at, _ := slices.BinarySearchFunc(segs, rec.Number, func(s withheldSegment, n uint64) int { return cmp.Compare(s.Number, n) })
-	next.Withheld[task.RepID] = slices.Insert(segs, at, rec)
-	if err := writeState(location(r.dataDir, r.channelID, task).ASDir(), next); err != nil {
-		// The warning still says what is withheld; only a restart forgets.
-		slog.Warn("withheld segment not recorded on disk", "channel", r.channelID,
-			"period", as.PeriodID, "as", as.ASID, "rep", task.RepID, "segment", task.SegNo, "err", err)
-	}
-	r.mu.Lock()
-	r.decrypted[as] = next
-	r.mu.Unlock()
-}
-
 func (r *Registry) record(as ASKey, w Warning) {
 	r.mu.Lock()
 	r.recordLocked(as, w)
@@ -1137,7 +915,7 @@ func repDirsHoldFiles(asDir string) bool {
 }
 
 func writeState(asDir string, st asState) error {
-	data, err := json.MarshalIndent(st, "", "  ")
+	data, err := json.Marshal(st)
 	if err != nil {
 		return err
 	}

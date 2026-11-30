@@ -28,6 +28,46 @@ func TestPlanCarriesSegmentTime(t *testing.T) {
 	}
 }
 
+// A segment of a period the last MPD still lists, whose SegmentList has
+// slid past it since, is located from the copy saved for the period. A
+// SegmentBase segment keeps the timescale its index gave its duration in,
+// not the MPD's.
+func TestLocateFallsBackAndKeepsTheRecordedTimescale(t *testing.T) {
+	dataDir := t.TempDir()
+	saved := []byte(`<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="2026-01-01T00:00:00Z">
+<Period id="p" start="PT0S"><AdaptationSet mimeType="video/mp4"><Representation id="v" bandwidth="1">
+<SegmentList timescale="1" duration="2" startNumber="1"><SegmentURL media="s1.m4s"/><SegmentURL media="s2.m4s"/></SegmentList>
+</Representation></AdaptationSet></Period></MPD>`)
+	if err := store.Write(store.PeriodOriginMPDPath(dataDir, "ch", "p"), saved); err != nil {
+		t.Fatal(err)
+	}
+	final, err := imdp.Parse([]byte(`<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="2026-01-01T00:00:00Z">
+<Period id="p" start="PT0S"><AdaptationSet mimeType="video/mp4"><Representation id="v" bandwidth="1">
+<SegmentList timescale="1" duration="2" startNumber="9"><SegmentURL media="s9.m4s"/></SegmentList>
+</Representation></AdaptationSet>
+<AdaptationSet mimeType="audio/mp4"><Representation id="b" bandwidth="1"><BaseURL>b.mp4</BaseURL>
+<SegmentBase timescale="1000" indexRange="100-199"><Initialization range="0-99"/></SegmentBase>
+</Representation></AdaptationSet></Period></MPD>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := NewDescription(dataDir, "ch", nil)
+	d.Accept(nil, final, nil, time.Now())
+	located, unlocated := d.Locate("https://o.test/m.mpd", []*queue.SegmentTask{
+		{ChannelID: "ch", PeriodID: "p", ASID: "0", RepID: "v", SegNo: 2},
+		{ChannelID: "ch", PeriodID: "p", ASID: "1", RepID: "b", SegNo: 3, Duration: 180000, Timescale: 90000, RangeStart: 500, RangeEnd: 599},
+	})
+	if len(located) != 2 || len(unlocated) != 0 {
+		t.Fatalf("located %+v, unlocated %+v; want both located", located, unlocated)
+	}
+	if v := located[0]; v.URL != "https://o.test/s2.m4s" {
+		t.Errorf("slid SegmentList segment 2 at %q, want s2.m4s from the saved copy", v.URL)
+	}
+	if b := located[1]; b.Timescale != 90000 || b.Duration != 180000 || b.URL != "https://o.test/b.mp4" || b.RangeStart != 500 {
+		t.Errorf("SegmentBase segment = %+v, want timescale 90000 as recorded", b)
+	}
+}
+
 // Locate builds a fetchable task for a recorded segment from the MPD that
 // described its period, whether the last MPD lists it or only the copy
 // saved in its directory does, and with no deadline, whatever the clock

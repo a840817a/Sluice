@@ -10,7 +10,8 @@ import (
 	"github.com/a840817a/sluice/internal/dashdecrypt"
 )
 
-// launchConversions starts rt's converter, if rt decrypts. Like every
+// launchConversions starts rt's converter, and the writer of its withheld
+// segments (dashdecrypt.Registry.RunFlusher), if rt decrypts. Like every
 // goroutine of the runtime it is counted in rt.wg, so m.mu must be held with
 // rt published. A VOD channel's saved manifest is rewritten after each
 // AdaptationSet it converts.
@@ -18,7 +19,11 @@ func (m *Manager) launchConversions(ctx context.Context, rt *channelRuntime) {
 	if rt.decrypt == nil {
 		return
 	}
-	rt.wg.Add(1)
+	rt.wg.Add(2)
+	go func() {
+		defer rt.wg.Done()
+		rt.decrypt.RunFlusher(ctx)
+	}()
 	go func() {
 		defer rt.wg.Done()
 		rt.decrypt.RunConverter(ctx, rt.listedReps, rt.media.exclusive, func(_ dashdecrypt.ASKey, err error) {

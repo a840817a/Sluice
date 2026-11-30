@@ -7,6 +7,10 @@ import "time"
 // however recent it is.
 const liveRingCapacity = 120
 
+// LiveRingCapacity is liveRingCapacity, for those who bound what they keep
+// of a representation by what its index can hold.
+const LiveRingCapacity = liveRingCapacity
+
 // Window is a live channel's sliding window, measured back from a period's
 // live edge in media time.
 //

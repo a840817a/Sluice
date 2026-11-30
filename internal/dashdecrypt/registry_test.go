@@ -550,24 +550,29 @@ func TestWithheldRecordsEachSegment(t *testing.T) {
 		}
 	}
 	timed := segTask(4)
-	timed.Time, timed.Duration = 36864, 12288
+	timed.Time, timed.Duration, timed.Timescale = 36864, 12288, 12288
 	ranged := segTask(9)
 	ranged.RangeStart, ranged.RangeEnd, ranged.InitRangeStart, ranged.InitRangeEnd = 1000, 1999, 0, 799
-	withhold(timed)
-	withhold(ranged)
 	// Stored as ingest would, so load finds the AdaptationSet.
 	loc := store.RepLocation{DataDir: dir, ChannelID: "c", PeriodID: "p0", MediaType: "video", ASID: "0", RepID: "v0"}
 	if err := store.Write(loc.InitPath(), readFixture(t, "cenc", "video", "avc1", "init.mp4")); err != nil {
 		t.Fatal(err)
 	}
 	statePath := filepath.Join(loc.ASDir(), StateFileName)
+	withhold(timed)
+	withhold(ranged)
+	// The record is written by Flush, not on ingest's path.
+	if raw, _ := os.ReadFile(statePath); bytes.Contains(raw, []byte("withheld")) {
+		t.Errorf("%s written before Flush:\n%s", StateFileName, raw)
+	}
+	r.Flush()
 	before, err := os.ReadFile(statePath)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || !bytes.Contains(before, []byte(`"number":9`)) {
+		t.Fatalf("%s after Flush: %v\n%s", StateFileName, err, before)
 	}
 	withhold(segTask(4))
-	if after, _ := os.ReadFile(statePath); !bytes.Equal(before, after) {
-		t.Errorf("withholding segment 4 again rewrote %s:\n%s", StateFileName, after)
+	if len(r.dirty) != 0 {
+		t.Errorf("withholding segment 4 again left %v to write", r.dirty)
 	}
 
 	if got := r.Refetchable(); len(got) != 0 {
@@ -582,7 +587,7 @@ func TestWithheldRecordsEachSegment(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("Refetchable %v, want 4 and 9", segNos(got))
 	}
-	if g := got[0]; g.SegNo != 4 || g.Time != 36864 || g.Duration != 12288 || g.RepID != "v0" || g.PeriodID != "p0" ||
+	if g := got[0]; g.SegNo != 4 || g.Time != 36864 || g.Duration != 12288 || g.Timescale != 12288 || g.RepID != "v0" || g.PeriodID != "p0" ||
 		g.ASID != "0" || g.MediaType != "video" || g.ChannelID != "c" || !g.Deadline.IsZero() {
 		t.Errorf("segment 4 = %+v", g)
 	}
@@ -666,6 +671,7 @@ func TestWithheldSurvivesLoad(t *testing.T) {
 	if err := r.DecryptSegment(segTask(3), rotated(t, videoRep, "seg-1.m4s", video, missing)); err == nil {
 		t.Fatal("decrypted without the key")
 	}
+	r.Flush()
 	raw, err := os.ReadFile(filepath.Join(loc.ASDir(), StateFileName))
 	if err != nil {
 		t.Fatal(err)

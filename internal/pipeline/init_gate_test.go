@@ -322,6 +322,17 @@ func TestInitGate(t *testing.T) {
 		h.expect("abandon 1: media deadline expired while waiting for init", "deliver 2")
 	})
 
+	t.Run("media expired when its init failed is abandoned for the init's failure too", func(t *testing.T) {
+		h := startGate(t, 4)
+		h.send(fmp4Task(1, 10*time.Second), nil)
+		h.nextPrepare().done <- gone
+		h.expect("abandon 1: init gone")
+		expired := fmp4Task(2, 0)
+		expired.Deadline = gateEpoch.Add(-time.Second)
+		h.send(expired, nil)
+		h.expect("abandon 1: init gone", "abandon 2: media deadline expired while waiting for init: init gone")
+	})
+
 	t.Run("a full buffer stops reading media until an init completes", func(t *testing.T) {
 		h := startGate(t, 1)
 		h.send(fmp4Task(1, 0), nil)

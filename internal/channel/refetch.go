@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/a840817a/sluice/internal/index"
+	"github.com/a840817a/sluice/internal/pipeline"
 	"github.com/a840817a/sluice/internal/queue"
 	"github.com/a840817a/sluice/internal/store"
 )
@@ -104,10 +105,10 @@ func (m *Manager) launchRefetch(rt *channelRuntime) {
 //
 // A segment leaves the record (Registry.Refetched) only once it is on disk
 // and the VOD's manifests were saved naming it. One the origin fails to
-// serve stays recorded, and the next start or key added tries it once
-// more. A segment already on disk is not fetched but is republished, which
-// covers segments an earlier refetch stored before a Stop cut it short,
-// and those a live channel fetched again after the key was added.
+// serve stays recorded, and the next start, or the next key added that a
+// withheld segment needs, tries it once more. A segment already on disk is
+// not fetched but is republished, which covers segments an earlier refetch
+// stored before a Stop cut it short.
 //
 // The fetch runs without the media gate, which it takes only to rebuild
 // and publish, as a conversion takes it only for its swap. Writing without
@@ -126,6 +127,21 @@ func (m *Manager) refetchIntoVOD(ctx context.Context, rt *channelRuntime) {
 		return
 	}
 	cfg := rt.Config()
+	// A channel whose index deleted what it aged out holds nothing of its
+	// past before the oldest segment its VOD publishes; a segment withheld
+	// back then would come back alone before a gap. Ingest drops such
+	// records (Registry.SegmentStored, BoundWithheld); this drops what that
+	// let through, such as a record a crash kept.
+	if ret := pipeline.Retention(channelGatewayConfig(m.gwCfg, cfg)); ret.Bounded && ret.DeleteExpired {
+		if vodCI := rt.VODIndex(); vodCI != nil {
+			var outside []*queue.SegmentTask
+			withheld, outside = beforeVOD(withheld, vodCI.Snapshot())
+			if len(outside) > 0 {
+				slog.Info("withheld segments older than the VOD dropped", "channel", rt.ID, "segments", len(outside))
+				rt.decrypt.Refetched(outside)
+			}
+		}
+	}
 	onDisk := func(t *queue.SegmentTask) bool {
 		loc := store.RepLocation{DataDir: m.gwCfg.Store.DataDir, ChannelID: rt.ID,
 			PeriodID: t.PeriodID, MediaType: t.MediaType, ASID: t.ASID, RepID: t.RepID}
@@ -148,6 +164,8 @@ func (m *Manager) refetchIntoVOD(ctx context.Context, rt *channelRuntime) {
 		// out.
 		cfg.IsVOD = true
 		pl := newIngestPipeline(m.gwCfg, rt.ID, cfg, rt.decrypt)
+		// What it stores stays recorded until the VOD is republished.
+		pl.processor.SetProtection(pipeline.DASHDecryptRefetch(rt.decrypt))
 		poolCtx, poolCancel := context.WithCancel(ctx)
 		defer poolCancel()
 		in := newChannelIngest(func() {}, poolCancel, pl.broker, nil)
@@ -173,7 +191,7 @@ func (m *Manager) refetchIntoVOD(ctx context.Context, rt *channelRuntime) {
 		}
 	}
 	if len(stored) < len(withheld) {
-		slog.Warn("withheld segments not all fetched into the VOD; the next start or key added tries again",
+		slog.Warn("withheld segments not all fetched into the VOD; the next start or a key a withheld segment needs tries again",
 			"channel", rt.ID, "missing", len(withheld)-len(stored))
 	}
 	if len(stored) == 0 {
@@ -182,6 +200,44 @@ func (m *Manager) refetchIntoVOD(ctx context.Context, rt *channelRuntime) {
 	if m.republishVOD(ctx, rt) {
 		rt.decrypt.Refetched(stored)
 	}
+}
+
+// beforeVOD splits withheld into the segments a VOD can hold and those it
+// cannot: numbered more than a bounded index's ring below the oldest
+// segment snap publishes of their AdaptationSet, or of their period when it
+// publishes none of that AdaptationSet. No ring that held what the VOD
+// publishes also held such a segment, so it aged out before them. One
+// closer than that is kept, since nothing tells a segment withheld before
+// the first one stored from one that aged out, and so is one past the
+// newest (segments withheld up to the end are what the VOD lacks) and one
+// of a period snap publishes nothing of.
+func beforeVOD(withheld []*queue.SegmentTask, snap index.Snapshot) (inside, outside []*queue.SegmentTask) {
+	type asRef struct{ period, as string }
+	lowAS := make(map[asRef]uint64)
+	lowPeriod := make(map[string]uint64)
+	snap.ForEachRep(func(ref index.RepRef, published []index.SegmentState) {
+		for _, s := range published {
+			k := asRef{ref.PeriodID, ref.ASID}
+			if v, ok := lowAS[k]; !ok || s.SegNo < v {
+				lowAS[k] = s.SegNo
+			}
+			if v, ok := lowPeriod[ref.PeriodID]; !ok || s.SegNo < v {
+				lowPeriod[ref.PeriodID] = s.SegNo
+			}
+		}
+	})
+	for _, t := range withheld {
+		low, ok := lowAS[asRef{t.PeriodID, t.ASID}]
+		if !ok {
+			low, ok = lowPeriod[t.PeriodID]
+		}
+		if ok && t.SegNo+index.LiveRingCapacity < low {
+			outside = append(outside, t)
+		} else {
+			inside = append(inside, t)
+		}
+	}
+	return inside, outside
 }
 
 // republishVOD publishes rt's VOD again from what is on disk, as the VOD
