@@ -21,7 +21,7 @@ export function describeDecryptWarning(w) {
 /** Renders the origin's end-of-stream signal, or '' when it has not said. */
 export function sourceLabel(src) {
   if (!src) return '';
-  if (src.upstream_type) return `上游 ${src.upstream_type}`;
+  if (src.origin_type) return `來源 ${src.origin_type}`;
   if (src.poll_targets) {
     return `已結束 ${fmt.int(src.ended_targets || 0)}/${fmt.int(src.poll_targets)} 個播放清單`;
   }
@@ -185,7 +185,7 @@ function progressView(set, status) {
     // A capped total is a floor, so it is shown with a ≥ and drives no bar.
     if (p.total_capped) {
       set('progMain', { text: `${fmt.int(stored)} / ≥${fmt.int(total)}` });
-      set('progUnit', { text: '段（上游數量過大，總數為下限）' });
+      set('progUnit', { text: '段（來源數量過大，總數為下限）' });
       set('progBar', { hidden: true });
     } else {
       set('progMain', { text: `${fmt.int(stored)} / ${fmt.int(total)}` });
@@ -258,7 +258,7 @@ function progressView(set, status) {
   const srcErr = p.source_error;
   set('sourceError', { hidden: !srcErr });
   if (srcErr) {
-    set('sourceError', { text: `上游異常（${srcErr.stage}）：${srcErr.message}` });
+    set('sourceError', { text: `來源異常（${srcErr.stage}）：${srcErr.message}` });
   }
 
   const segErr = p.last_segment_error;

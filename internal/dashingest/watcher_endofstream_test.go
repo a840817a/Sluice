@@ -88,8 +88,8 @@ func TestRunReturnsWhenOriginGoesStatic(t *testing.T) {
 	// Let the watcher settle into its dynamic poll loop before the flip, so the
 	// test exercises the transition rather than the initially-static shortcut.
 	time.Sleep(300 * time.Millisecond)
-	if got := w.UpstreamType(); got != string(imdp.PresentationDynamic) {
-		t.Fatalf("UpstreamType() = %q before flip, want dynamic", got)
+	if got := w.OriginType(); got != string(imdp.PresentationDynamic) {
+		t.Fatalf("OriginType() = %q before flip, want dynamic", got)
 	}
 	flip.Store(true)
 
@@ -102,8 +102,8 @@ func TestRunReturnsWhenOriginGoesStatic(t *testing.T) {
 		t.Fatal("Run() did not return after the origin went static")
 	}
 
-	if got := w.UpstreamType(); got != string(imdp.PresentationStatic) {
-		t.Errorf("UpstreamType() = %q after flip, want static", got)
+	if got := w.OriginType(); got != string(imdp.PresentationStatic) {
+		t.Errorf("OriginType() = %q after flip, want static", got)
 	}
 }
 

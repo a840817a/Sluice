@@ -55,8 +55,8 @@ func TestExportDecryptsCiphertextWhoseKeyArrivedAfterVOD(t *testing.T) {
 	if err := f.mgr.Stop("c"); err != nil {
 		t.Fatal(err)
 	}
-	upstream := filepath.Join(store.ChannelDir(f.DataDir, "c"), "origin.mpd")
-	raw, err := os.ReadFile(upstream)
+	originMPD := filepath.Join(store.ChannelDir(f.DataDir, "c"), "origin.mpd")
+	raw, err := os.ReadFile(originMPD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestExportDecryptsCiphertextWhoseKeyArrivedAfterVOD(t *testing.T) {
 	unstored := strings.Replace(string(raw), audioEnd, "</Representation>\n"+
 		`      <Representation id="a2" codecs="mp4a.40.2" bandwidth="41625" audioSamplingRate="48000"/>`+
 		"\n    </AdaptationSet>", 1)
-	if err := os.WriteFile(upstream, []byte(unstored), 0o644); err != nil {
+	if err := os.WriteFile(originMPD, []byte(unstored), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	addKeys(f, cencAudioKey)
