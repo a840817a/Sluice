@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -104,7 +105,13 @@ func (g *initGate) run(ctx context.Context, results <-chan fetch.Result) {
 	}
 	finish := func(res fetch.Result, err error) {
 		if res.Task.ExpiredAt(g.now()) {
-			err = errors.New("media deadline expired while waiting for init")
+			// Why the init failed, if it did, still says why the media
+			// is dropped: a refusal for want of a key withholds it.
+			if err != nil {
+				err = fmt.Errorf("media deadline expired while waiting for init: %w", err)
+			} else {
+				err = errors.New("media deadline expired while waiting for init")
+			}
 		}
 		if err != nil {
 			g.abandon(res, err)

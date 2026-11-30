@@ -1,0 +1,756 @@
+package dashdecrypt
+
+// Withheld segments: those dropped unstored for want of a key, recorded per
+// segment in decrypt.json so a VOD can fetch exactly them once the keys are
+// held (asState.Withheld).
+//
+// The record changes on ingest's path, once per withheld segment, so it is
+// kept in memory (Registry.records), where recording a segment costs the
+// same however many are recorded, and written by Flush outside every lock
+// ingest takes: from RunFlusher, at most once an interval that grows with
+// the file (flushDelay), when the channel stops, and at once when a VOD
+// settles it. A crash loses at most the last interval's changes: a segment
+// withheld then is not fetched into a later VOD, one a live poll stored
+// then is found on disk.
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"log/slog"
+	"maps"
+	"math"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/a840817a/sluice/internal/cenc"
+	"github.com/a840817a/sluice/internal/queue"
+	"github.com/a840817a/sluice/internal/store"
+	"github.com/a840817a/sluice/internal/validate"
+)
+
+// withheldSegment is one segment of a representation that was dropped
+// unstored for want of a key: what rebuilds its request from the origin
+// MPD that listed it, without planning that MPD again, when it plays, and
+// the KIDs it needs. The period, AdaptationSet and representation are those
+// of the decrypt.json it is in.
+type withheldSegment struct {
+	// Number is the segment number (queue.SegmentTask.SegNo): $Number$, a
+	// SegmentList's position from its startNumber, or a SegmentBase's
+	// position in its index from 1.
+	Number uint64 `json:"number"`
+	// Time is the MPD time $Time$ addressing names it by, and Duration its
+	// duration, both in Timescale: the MPD's, or for a SegmentBase its
+	// index's.
+	Time      uint64 `json:"time,omitempty"`
+	Duration  uint64 `json:"duration,omitempty"`
+	Timescale uint32 `json:"timescale,omitempty"`
+	// Start is the segment's decode time (its tfdt) in StartTimescale, its
+	// track's: the clock the index times stored segments by. StartTimescale
+	// is 0 when it could not be read.
+	Start          uint64 `json:"start,omitempty"`
+	StartTimescale uint32 `json:"start_timescale,omitempty"`
+	// RangeStart and RangeEnd are its byte range in the file, which only a
+	// SegmentBase's index says; InitRangeStart and InitRangeEnd the init's,
+	// for a SegmentBase whose MPD gives none.
+	RangeStart     uint64 `json:"range_start,omitempty"`
+	RangeEnd       uint64 `json:"range_end,omitempty"`
+	InitRangeStart uint64 `json:"init_range_start,omitempty"`
+	InitRangeEnd   uint64 `json:"init_range_end,omitempty"`
+	// KIDs are the KIDs it was dropped for want of, sorted.
+	KIDs []cenc.KID `json:"kids"`
+
+	// gone marks an entry removed from the record (repRecord).
+	gone bool
+}
+
+// span is when s plays, in seconds of its track's clock, and false when its
+// start could not be read.
+func (s withheldSegment) span() (start, end float64, ok bool) {
+	if s.StartTimescale == 0 {
+		return 0, 0, false
+	}
+	start = float64(s.Start) / float64(s.StartTimescale)
+	end = start
+	if s.Timescale > 0 {
+		end += float64(s.Duration) / float64(s.Timescale)
+	}
+	return start, end, true
+}
+
+// UnmarshalJSON reads decrypt.json. A representation's withheld entry that
+// lists KIDs, as an earlier format kept, becomes WithheldKIDs: it names no
+// segment to fetch, but still what the representation lacks. One of any
+// other form is dropped with a warning: the AdaptationSet's decision must
+// still load.
+func (st *asState) UnmarshalJSON(data []byte) error {
+	type plain asState
+	var aux struct {
+		plain
+		Withheld map[string]json.RawMessage `json:"withheld,omitempty"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*st = asState(aux.plain)
+	st.Withheld = nil
+	for id, raw := range aux.Withheld {
+		var segs []withheldSegment
+		if err := json.Unmarshal(raw, &segs); err == nil {
+			if st.Withheld == nil {
+				st.Withheld = make(map[string][]withheldSegment)
+			}
+			st.Withheld[id] = segs
+			continue
+		}
+		var kids []cenc.KID
+		if err := json.Unmarshal(raw, &kids); err != nil {
+			slog.Warn("withheld entry of an unknown form dropped", "rep", id, "err", err)
+			continue
+		}
+		if st.WithheldKIDs == nil {
+			st.WithheldKIDs = make(map[string][]cenc.KID)
+		}
+		st.WithheldKIDs[id] = append(st.WithheldKIDs[id], kids...)
+	}
+	return nil
+}
+
+// repRecord is what one representation has withheld. segs only grows by
+// appending, in the order segments were withheld, and an entry removed is
+// marked gone, so a snapshot (Registry.snapshot) can keep a prefix of it
+// while ingest records more; an entry is changed in place only once no
+// snapshot shares segs, which is copied first otherwise. kids counts the
+// entries that need each KID, so what the representation lacks is known
+// without walking them.
+type repRecord struct {
+	segs []withheldSegment
+	// at maps a segment number to its entry in segs.
+	at   map[uint64]int
+	kids map[cenc.KID]int
+	// legacy holds KIDs withheld with no segment recorded (WithheldKIDs).
+	legacy []cenc.KID
+	// shared is set while a snapshot may hold segs.
+	shared bool
+}
+
+func newRepRecord() *repRecord {
+	return &repRecord{at: make(map[uint64]int), kids: make(map[cenc.KID]int)}
+}
+
+func (rec *repRecord) live() int { return len(rec.at) }
+
+func (rec *repRecord) empty() bool { return len(rec.at) == 0 && len(rec.legacy) == 0 }
+
+// own makes segs safe to change in place.
+func (rec *repRecord) own() {
+	if rec.shared {
+		rec.segs = slices.Clone(rec.segs)
+		rec.shared = false
+	}
+}
+
+// put records s, merging its KIDs into those an entry of its number has,
+// and reports whether that changed the record.
+func (rec *repRecord) put(s withheldSegment) bool {
+	i, ok := rec.at[s.Number]
+	if !ok {
+		sortKIDs(s.KIDs)
+		for _, k := range s.KIDs {
+			rec.kids[k]++
+		}
+		rec.at[s.Number] = len(rec.segs)
+		rec.segs = append(rec.segs, s)
+		return true
+	}
+	var add []cenc.KID
+	for _, k := range s.KIDs {
+		if !slices.Contains(rec.segs[i].KIDs, k) && !slices.Contains(add, k) {
+			add = append(add, k)
+		}
+	}
+	if len(add) == 0 {
+		return false
+	}
+	rec.own()
+	kids := append(slices.Clone(rec.segs[i].KIDs), add...)
+	sortKIDs(kids)
+	rec.segs[i].KIDs = kids
+	for _, k := range add {
+		rec.kids[k]++
+	}
+	return true
+}
+
+// has reports whether an entry records segment n with every KID of kids.
+func (rec *repRecord) has(n uint64, kids []cenc.KID) bool {
+	i, ok := rec.at[n]
+	return ok && !slices.ContainsFunc(kids, func(k cenc.KID) bool { return !slices.Contains(rec.segs[i].KIDs, k) })
+}
+
+// drop removes the entries gone reports, and reports whether it removed
+// any. segs is compacted once most of it is removed.
+func (rec *repRecord) drop(gone func(withheldSegment) bool) bool {
+	removed := 0
+	for n, i := range rec.at {
+		if !gone(rec.segs[i]) {
+			continue
+		}
+		if removed == 0 {
+			rec.own()
+		}
+		removed++
+		rec.segs[i].gone = true
+		for _, k := range rec.segs[i].KIDs {
+			if rec.kids[k]--; rec.kids[k] == 0 {
+				delete(rec.kids, k)
+			}
+		}
+		delete(rec.at, n)
+	}
+	if removed > 0 && len(rec.segs) > 2*len(rec.at)+16 {
+		kept := make([]withheldSegment, 0, len(rec.at))
+		for _, s := range rec.segs {
+			if !s.gone {
+				rec.at[s.Number] = len(kept)
+				kept = append(kept, s)
+			}
+		}
+		rec.segs = kept
+	}
+	return removed > 0
+}
+
+// entries returns the recorded segments of segs, in number order.
+func entries(segs []withheldSegment) []withheldSegment {
+	out := make([]withheldSegment, 0, len(segs))
+	for _, s := range segs {
+		if !s.gone {
+			out = append(out, s)
+		}
+	}
+	slices.SortFunc(out, func(a, b withheldSegment) int { return cmp.Compare(a.Number, b.Number) })
+	return out
+}
+
+// kidList returns every KID an entry, or the legacy list, needs, sorted.
+func (rec *repRecord) kidList() []cenc.KID {
+	out := slices.Collect(maps.Keys(rec.kids))
+	for _, k := range rec.legacy {
+		if !slices.Contains(out, k) {
+			out = append(out, k)
+		}
+	}
+	sortKIDs(out)
+	return out
+}
+
+// needsAny reports whether an entry, or the legacy list, needs a KID of
+// kids.
+func (rec *repRecord) needsAny(kids []cenc.KID) bool {
+	for _, k := range kids {
+		if rec.kids[k] > 0 || slices.Contains(rec.legacy, k) {
+			return true
+		}
+	}
+	return false
+}
+
+// recordOf returns the record of representation id of as, made if make is
+// set; nil otherwise when there is none. Caller holds r.mu, for writing
+// when make is set.
+func (r *Registry) recordOf(as ASKey, id string, make bool) *repRecord {
+	reps := r.records[as]
+	if reps == nil {
+		if !make {
+			return nil
+		}
+		reps = map[string]*repRecord{}
+		r.records[as] = reps
+	}
+	rec := reps[id]
+	if rec == nil && make {
+		rec = newRepRecord()
+		reps[id] = rec
+	}
+	return rec
+}
+
+// forget removes the record of representation id of as if it is empty.
+// Caller holds r.mu for writing.
+func (r *Registry) forget(as ASKey, id string) {
+	if rec := r.records[as][id]; rec != nil && rec.empty() {
+		delete(r.records[as], id)
+		if len(r.records[as]) == 0 {
+			delete(r.records, as)
+		}
+	}
+}
+
+// touch notes a change to as's state or records for the next write. Caller
+// holds r.mu for writing.
+func (r *Registry) touch(as ASKey) {
+	r.seq[as]++
+	r.dirty[as] = true
+}
+
+// loadWithheld puts the withheld segments and legacy KIDs of st, as read
+// from as's decrypt.json, in the records. A legacy KID whose key is held is
+// dropped, as an earlier version dropped it: this run's ingest offers its
+// segments again. Caller holds r.mu for writing.
+func (r *Registry) loadWithheld(as ASKey, st asState) {
+	for id, segs := range st.Withheld {
+		rec := r.recordOf(as, id, true)
+		for _, s := range segs {
+			r.markSeen(s.KIDs)
+			rec.put(s)
+		}
+		r.forget(as, id)
+	}
+	for id, kids := range st.WithheldKIDs {
+		r.markSeen(kids)
+		left := slices.DeleteFunc(slices.Clone(kids), func(k cenc.KID) bool { _, held := r.keys[k]; return held })
+		if len(left) == 0 {
+			continue
+		}
+		rec := r.recordOf(as, id, true)
+		rec.legacy = left
+		sortKIDs(rec.legacy)
+	}
+}
+
+// dropHeldLegacy ends the legacy KIDs whose keys are held. Caller holds
+// r.mu for writing.
+func (r *Registry) dropHeldLegacy() {
+	for as, reps := range r.records {
+		for id, rec := range reps {
+			n := len(rec.legacy)
+			rec.legacy = slices.DeleteFunc(rec.legacy, func(k cenc.KID) bool { _, held := r.keys[k]; return held })
+			if len(rec.legacy) != n {
+				r.touch(as)
+				r.forget(as, id)
+			}
+		}
+	}
+}
+
+// BoundWithheld bounds the withheld records by the channel's retention: a
+// segment leaves the record once the index has let go of the media time
+// it plays at, or of its whole period (SegmentStored), and at most n are
+// kept per representation, the most recently withheld. A channel whose
+// index deletes the segments it ages out sets it, since a VOD of it never
+// holds what it aged out; one that keeps every segment, whose VOD holds all
+// of it, does not. Call it before ingest runs.
+func (r *Registry) BoundWithheld(n int) {
+	r.mu.Lock()
+	r.bound = n
+	r.mu.Unlock()
+}
+
+// timing returns when task's segment, fetched as data, starts in its
+// track's clock: its tfdt and the timescale of its track's init, from the
+// stored init, or the refused one addRep read. The timescale is 0 when
+// either cannot be read.
+func (r *Registry) timing(task *queue.SegmentTask, data []byte) (uint64, uint32) {
+	info, err := validate.ValidateSegment(data)
+	if err != nil {
+		return 0, 0
+	}
+	key := repKey{asKeyOf(task), task.RepID}
+	r.mu.RLock()
+	ts, ok := r.trackTS[key]
+	r.mu.RUnlock()
+	if !ok {
+		var err error
+		if ts, err = validate.ReadInitTimescale(location(r.dataDir, r.channelID, task).InitPath()); err != nil {
+			return 0, 0
+		}
+		r.mu.Lock()
+		r.trackTS[key] = ts
+		r.mu.Unlock()
+	}
+	return info.BaseMediaDecodeTime, ts
+}
+
+// withhold records task's segment, fetched as data, in its decrypted
+// AdaptationSet's record as withheld for want of the keys of kids, which
+// count as used, adding them to those it was recorded with before. The
+// record changes in memory; Flush writes it.
+func (r *Registry) withhold(task *queue.SegmentTask, data []byte, kids []cenc.KID) {
+	as := asKeyOf(task)
+	// The common case, a segment offered again that is already recorded
+	// with every KID seen, takes one read lock.
+	r.mu.RLock()
+	_, decrypted := r.decrypted[as]
+	rec := r.recordOf(as, task.RepID, false)
+	known := rec != nil && rec.has(task.SegNo, kids)
+	unseen := slices.ContainsFunc(kids, func(k cenc.KID) bool { return !r.seen[k] })
+	r.mu.RUnlock()
+	if !decrypted || (known && !unseen) {
+		return
+	}
+	s := withheldSegment{Number: task.SegNo, Time: task.Time, Duration: task.Duration, Timescale: task.Timescale,
+		RangeStart: task.RangeStart, RangeEnd: task.RangeEnd,
+		InitRangeStart: task.InitRangeStart, InitRangeEnd: task.InitRangeEnd,
+		KIDs: slices.Clone(kids)}
+	if !known {
+		s.Start, s.StartTimescale = r.timing(task, data)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.markSeen(kids)
+	if _, ok := r.decrypted[as]; !ok {
+		return
+	}
+	r.mediaTypes[as] = task.MediaType
+	rec = r.recordOf(as, task.RepID, true)
+	if !rec.put(s) {
+		return
+	}
+	if r.bound > 0 && rec.live() > r.bound {
+		// Keep the most recently withheld: drop the lowest numbers.
+		numbers := slices.Sorted(maps.Keys(rec.at))
+		over := numbers[:len(numbers)-r.bound]
+		rec.drop(func(w withheldSegment) bool { _, found := slices.BinarySearch(over, w.Number); return found })
+	}
+	r.touch(as)
+}
+
+// SegmentStored reports that a live ingest stored task's segment. A
+// withheld record of it ends: it is stored after all. Under BoundWithheld,
+// the records of task's period and of every other period with records are
+// also trimmed by retainedSince, which says, for a period, the media time
+// in seconds before which the index has let its segments go, +Inf once it
+// has let the whole period go, and false when it cannot tell. It is not
+// called unless there are records to trim. A VOD's refetch does not call
+// SegmentStored: its segments leave the record only once republished
+// (Refetched).
+func (r *Registry) SegmentStored(task *queue.SegmentTask, retainedSince func(periodID string) (float64, bool)) {
+	as := asKeyOf(task)
+	r.mu.RLock()
+	if len(r.records) == 0 {
+		r.mu.RUnlock()
+		return
+	}
+	var stored bool
+	if rec := r.recordOf(as, task.RepID, false); rec != nil {
+		_, stored = rec.at[task.SegNo]
+	}
+	var periods []string
+	if r.bound > 0 {
+		for a := range r.records {
+			if !slices.Contains(periods, a.PeriodID) {
+				periods = append(periods, a.PeriodID)
+			}
+		}
+	}
+	r.mu.RUnlock()
+
+	cutoffs := make(map[string]float64, len(periods))
+	for _, p := range periods {
+		if sec, ok := retainedSince(p); ok {
+			cutoffs[p] = sec
+		}
+	}
+	if !stored && len(cutoffs) == 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if stored {
+		if rec := r.recordOf(as, task.RepID, false); rec != nil &&
+			rec.drop(func(s withheldSegment) bool { return s.Number == task.SegNo }) {
+			r.touch(as)
+			r.forget(as, task.RepID)
+		}
+	}
+	for p, cutoff := range cutoffs {
+		if last, ok := r.trimmedAt[p]; ok && last == cutoff {
+			continue
+		}
+		r.trimmedAt[p] = cutoff
+		r.trimLocked(p, cutoff)
+	}
+}
+
+// trimLocked drops the records of period p that play before cutoff, or
+// all of them for an infinite cutoff. A record whose timing could not be
+// read is dropped only then. Caller holds r.mu for writing.
+func (r *Registry) trimLocked(p string, cutoff float64) {
+	gone := func(s withheldSegment) bool {
+		if math.IsInf(cutoff, 1) {
+			return true
+		}
+		_, end, ok := s.span()
+		return ok && end < cutoff
+	}
+	for as, reps := range r.records {
+		if as.PeriodID != p {
+			continue
+		}
+		for id, rec := range reps {
+			changed := rec.drop(gone)
+			if math.IsInf(cutoff, 1) && len(rec.legacy) > 0 {
+				rec.legacy, changed = nil, true
+			}
+			if changed {
+				r.touch(as)
+				r.forget(as, id)
+			}
+		}
+	}
+}
+
+// Refetchable returns, as tasks, the withheld segments whose every KID now
+// has a key: what a VOD is to fetch again (Withheld). Each task names its
+// period, AdaptationSet, representation, media type and segment, and
+// carries what the record kept of its MPD addressing (its MPD time,
+// duration, timescale and byte ranges); where to fetch it from is for the
+// origin MPD to say, and when it plays for MediaSpan. A segment that still
+// lacks a key is not listed. They come in representation and segment order.
+func (r *Registry) Refetchable() []*queue.SegmentTask {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var out []*queue.SegmentTask
+	for as, reps := range r.records {
+		for id, rec := range reps {
+			for _, i := range rec.at {
+				s := rec.segs[i]
+				if slices.ContainsFunc(s.KIDs, func(k cenc.KID) bool { _, held := r.keys[k]; return !held }) {
+					continue
+				}
+				out = append(out, &queue.SegmentTask{
+					ChannelID: r.channelID, PeriodID: as.PeriodID, ASID: as.ASID, RepID: id,
+					MediaType: r.mediaTypes[as], SegNo: s.Number, Duration: s.Duration, Timescale: s.Timescale,
+					RangeStart: s.RangeStart, RangeEnd: s.RangeEnd,
+					InitRangeStart: s.InitRangeStart, InitRangeEnd: s.InitRangeEnd,
+					DASHFields: queue.DASHFields{Time: s.Time},
+				})
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b *queue.SegmentTask) int {
+		if c := strings.Compare(a.RepKey(), b.RepKey()); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.SegNo, b.SegNo)
+	})
+	return out
+}
+
+// MediaSpan returns when the withheld segment t names plays, in seconds of
+// its track's clock, which the index times stored segments by, and false
+// when that is not recorded.
+func (r *Registry) MediaSpan(t *queue.SegmentTask) (start, end float64, ok bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	rec := r.recordOf(asKeyOf(t), t.RepID, false)
+	if rec == nil {
+		return 0, 0, false
+	}
+	i, found := rec.at[t.SegNo]
+	if !found {
+		return 0, 0, false
+	}
+	return rec.segs[i].span()
+}
+
+// Refetched reports that the segments of done, as Refetchable named them,
+// need fetching no more: stored and named by the VOD's manifests, or
+// outside what the VOD holds. They leave decrypt.json, which is written at
+// once, and so do their KIDs once no withheld segment of the
+// representation needs them. A failure to write is logged and retried by
+// the next Flush.
+func (r *Registry) Refetched(done []*queue.SegmentTask) {
+	type rk struct {
+		as ASKey
+		id string
+	}
+	byRep := make(map[rk][]uint64)
+	for _, t := range done {
+		k := rk{asKeyOf(t), t.RepID}
+		byRep[k] = append(byRep[k], t.SegNo)
+	}
+	r.mu.Lock()
+	for k, numbers := range byRep {
+		if rec := r.recordOf(k.as, k.id, false); rec != nil &&
+			rec.drop(func(s withheldSegment) bool { return slices.Contains(numbers, s.Number) }) {
+			r.touch(k.as)
+			r.forget(k.as, k.id)
+		}
+	}
+	r.mu.Unlock()
+	r.Flush()
+}
+
+// snapshot is what writeAS writes of one AdaptationSet.
+type snapshot struct {
+	st     asState
+	segs   map[string][]withheldSegment
+	legacy map[string][]cenc.KID
+}
+
+// snapshotLocked takes as's state and records as they are now, sharing
+// the records' entries rather than copying them. Caller holds r.mu for
+// writing.
+func (r *Registry) snapshotLocked(as ASKey) snapshot {
+	snap := snapshot{st: r.decrypted[as]}
+	for id, rec := range r.records[as] {
+		if len(rec.segs) > 0 {
+			if snap.segs == nil {
+				snap.segs = make(map[string][]withheldSegment)
+			}
+			snap.segs[id] = rec.segs[:len(rec.segs):len(rec.segs)]
+			rec.shared = true
+		}
+		if len(rec.legacy) > 0 {
+			if snap.legacy == nil {
+				snap.legacy = make(map[string][]cenc.KID)
+			}
+			snap.legacy[id] = slices.Clone(rec.legacy)
+		}
+	}
+	return snap
+}
+
+// state is the decrypt.json snap writes.
+func (snap snapshot) state() asState {
+	st := snap.st
+	st.Withheld, st.WithheldKIDs = nil, snap.legacy
+	for id, segs := range snap.segs {
+		if e := entries(segs); len(e) > 0 {
+			if st.Withheld == nil {
+				st.Withheld = make(map[string][]withheldSegment)
+			}
+			st.Withheld[id] = e
+		}
+	}
+	return st
+}
+
+// fileLock returns the lock that orders as's decrypt.json writes.
+func (r *Registry) fileLock(as ASKey) *sync.Mutex {
+	r.locksMu.Lock()
+	defer r.locksMu.Unlock()
+	l := r.fileLocks[as]
+	if l == nil {
+		l = new(sync.Mutex)
+		r.fileLocks[as] = l
+	}
+	return l
+}
+
+// writeAS writes as's decrypt.json from its state and records as they are
+// now, unless a write of them or of a later change already happened. It
+// encodes and writes outside r.mu, so ingest recording a segment never
+// waits for the disk; the file lock keeps an older snapshot from
+// overwriting a newer one. It returns the bytes written.
+func (r *Registry) writeAS(as ASKey) (int, error) {
+	l := r.fileLock(as)
+	l.Lock()
+	defer l.Unlock()
+	r.mu.Lock()
+	_, ok := r.decrypted[as]
+	v := r.seq[as]
+	if !ok || r.written[as] >= v {
+		if r.written[as] >= v {
+			delete(r.dirty, as)
+		}
+		r.mu.Unlock()
+		return 0, nil
+	}
+	snap := r.snapshotLocked(as)
+	dir := r.asDir(as, r.mediaTypes[as])
+	r.mu.Unlock()
+
+	n, err := writeStateSize(dir, snap.state())
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err != nil {
+		return 0, err
+	}
+	r.written[as] = v
+	if r.seq[as] == v {
+		delete(r.dirty, as)
+	}
+	return n, nil
+}
+
+// flushDelay is how long RunFlusher waits after a Flush that wrote at most
+// size bytes to one file: flushInterval, plus as much again for each
+// flushBytesPerInterval it wrote, up to maxFlushDelay. A record grown large
+// is rewritten less often, at the cost of more of it lost to a crash.
+func flushDelay(size int64) time.Duration {
+	d := flushInterval + time.Duration(size/flushBytesPerInterval)*flushInterval
+	return min(d, maxFlushDelay)
+}
+
+var (
+	// flushInterval is the shortest time between two Flushes of
+	// RunFlusher.
+	flushInterval = time.Second
+	// maxFlushDelay is the longest.
+	maxFlushDelay = 30 * time.Second
+)
+
+const flushBytesPerInterval = 512 << 10
+
+// RunFlusher writes what changed (Flush) until ctx ends, and once more
+// then, waiting flushDelay between two Flushes.
+func (r *Registry) RunFlusher(ctx context.Context) {
+	t := time.NewTimer(flushInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			r.Flush()
+			return
+		case <-t.C:
+			r.Flush()
+			t.Reset(flushDelay(r.flushedBytes.Load()))
+		}
+	}
+}
+
+// Flush writes the decrypt.json of every AdaptationSet whose state or
+// records changed since it was last written. One that fails to write stays
+// to be written by the next Flush; the failure is logged once until a
+// write succeeds again.
+func (r *Registry) Flush() {
+	r.mu.RLock()
+	pending := slices.Collect(maps.Keys(r.dirty))
+	r.mu.RUnlock()
+	var largest int64
+	for _, as := range pending {
+		n, err := r.writeAS(as)
+		r.mu.Lock()
+		first := err != nil && !r.failing[as]
+		recovered := err == nil && r.failing[as]
+		if err != nil {
+			r.failing[as] = true
+		} else {
+			delete(r.failing, as)
+		}
+		r.mu.Unlock()
+		switch {
+		case first:
+			slog.Warn("withheld segments not recorded on disk; retried until written", "channel", r.channelID,
+				"period", as.PeriodID, "as", as.ASID, "err", err)
+		case recovered:
+			slog.Info("withheld segments recorded on disk again", "channel", r.channelID,
+				"period", as.PeriodID, "as", as.ASID)
+		}
+		largest = max(largest, int64(n))
+	}
+	if len(pending) > 0 {
+		r.flushedBytes.Store(largest)
+	}
+}
+
+// asDir is the directory of AdaptationSet as, of media type mediaType.
+func (r *Registry) asDir(as ASKey, mediaType string) string {
+	return store.RepLocation{DataDir: r.dataDir, ChannelID: r.channelID, PeriodID: as.PeriodID,
+		MediaType: mediaType, ASID: as.ASID}.ASDir()
+}

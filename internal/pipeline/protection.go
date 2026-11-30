@@ -30,6 +30,13 @@ type Protection interface {
 	// KeyEpoch changes each time content keys are added; it is constant for
 	// a channel that never adds any.
 	KeyEpoch() uint64
+	// Abandoned reports that task's segment, fetched as data, was dropped
+	// unstored because its init could not be made usable, for err.
+	Abandoned(task *queue.SegmentTask, data []byte, err error)
+	// Stored reports that task's segment was stored and committed.
+	// retainedSince is the index's ChannelIndex.RetainedSince, to be asked
+	// only when needed.
+	Stored(task *queue.SegmentTask, retainedSince func(periodID string) (float64, bool))
 	// wait returns once nothing Segment started in the background is still
 	// running.
 	wait()
@@ -51,6 +58,10 @@ func (clearProtection) StoreInit(_ context.Context, _ *queue.SegmentTask, orig [
 }
 
 func (clearProtection) KeyEpoch() uint64 { return 0 }
+
+func (clearProtection) Abandoned(*queue.SegmentTask, []byte, error) {}
+
+func (clearProtection) Stored(*queue.SegmentTask, func(string) (float64, bool)) {}
 
 func (clearProtection) wait() {}
 
@@ -156,13 +167,15 @@ func decryptAES128(ctx context.Context, keys KeyFetcher, task *queue.SegmentTask
 // DASHDecrypt decrypts, in place, the fMP4 media of the AdaptationSets r
 // decrypts, and stores the init r decides on. A segment it cannot decrypt is
 // dropped, since its AdaptationSet is stored clear; one whose samples rotate
-// to a KID without a key is fetched again once the key is added
-// (dashdecrypt.Registry.AddKeys).
+// to a KID without a key is recorded as withheld and fetched again once the
+// key is added (dashdecrypt.Registry.AddKeys, Refetchable).
 func DASHDecrypt(r *dashdecrypt.Registry) Protection { return dashDecrypt{r: r} }
 
 type dashDecrypt struct {
 	clearProtection
 	r *dashdecrypt.Registry
+	// refetch is set for the pipeline of a VOD's refetch.
+	refetch bool
 }
 
 func (p dashDecrypt) Segment(_ context.Context, task *queue.SegmentTask, data []byte) ([]byte, bool, error) {
@@ -182,3 +195,27 @@ func (p dashDecrypt) StoreInit(ctx context.Context, task *queue.SegmentTask, ori
 }
 
 func (p dashDecrypt) KeyEpoch() uint64 { return p.r.KeyEpoch() }
+
+// Abandoned lets the registry withhold a segment whose representation's
+// init it refused for want of a key, so it is fetched again once the key
+// is held (dashdecrypt.Registry.SegmentAbandoned).
+func (p dashDecrypt) Abandoned(task *queue.SegmentTask, data []byte, err error) {
+	p.r.SegmentAbandoned(task, data, err)
+}
+
+// Stored ends the withheld record of a segment a live ingest stored after
+// all, and under a bounded record those the index let go of
+// (dashdecrypt.Registry.SegmentStored). A refetch into a VOD leaves its
+// segments recorded until the VOD is republished (DASHDecryptRefetch).
+func (p dashDecrypt) Stored(task *queue.SegmentTask, retainedSince func(string) (float64, bool)) {
+	if !p.refetch {
+		p.r.SegmentStored(task, retainedSince)
+	}
+}
+
+// DASHDecryptRefetch is DASHDecrypt for the pipeline that fetches withheld
+// segments into a VOD: storing one does not end its record, which the VOD
+// ends once it has republished its manifests (Registry.Refetched).
+func DASHDecryptRefetch(r *dashdecrypt.Registry) Protection {
+	return dashDecrypt{r: r, refetch: true}
+}

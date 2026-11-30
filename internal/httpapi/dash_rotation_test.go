@@ -2,17 +2,22 @@ package httpapi
 
 import (
 	"bytes"
+	"encoding/binary"
+	"encoding/xml"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/a840817a/sluice/internal/cenc"
 	"github.com/a840817a/sluice/internal/cenc/cenctest"
 	ch "github.com/a840817a/sluice/internal/channel"
+	"github.com/a840817a/sluice/internal/config"
 	"github.com/a840817a/sluice/internal/dashdecrypt"
 	"github.com/a840817a/sluice/internal/store"
 )
@@ -26,18 +31,30 @@ const cencRotationKey = "40404040404040404040404040404040:404142434445464748494a
 // group under cencRotationKey's KID.
 func rotatedVideo(t *testing.T, o *cencOrigin, n int) []byte {
 	t.Helper()
-	video := mustParseKey(t, cencVideoKey)
+	return rotatedSegment(t, o, cencReps[0], cencVideoKey, n)
+}
+
+// rotatedSegment is rotatedVideo for segment n of rep, whose init names
+// initKey's KID.
+func rotatedSegment(t *testing.T, o *cencOrigin, rep cencRep, initKey string, n int) []byte {
+	t.Helper()
+	def := mustParseKey(t, initKey)
 	rot := mustParseKey(t, cencRotationKey)
-	clear := o.fixture(t, "clear", cencReps[0], fmt.Sprintf("seg-%d.m4s", n))
-	index := make([]uint32, 12)
+	clear := o.fixture(t, "clear", rep, fmt.Sprintf("seg-%d.m4s", n))
+	// trun: its type, version and flags, then the sample count.
+	at := bytes.Index(clear, []byte("trun"))
+	if at < 0 {
+		t.Fatalf("%s segment %d has no trun", rep.id, n)
+	}
+	index := make([]uint32, binary.BigEndian.Uint32(clear[at+8:]))
 	for i := range index {
 		index[i] = cenctest.LocalBase + 1
 	}
 	seg, err := cenctest.Rotate(clear, cenctest.Rotation{
-		Default: cenctest.Group{Protected: true, IVSize: 16, KID: video.KID},
+		Default: cenctest.Group{Protected: true, IVSize: 16, KID: def.KID},
 		Local:   []cenctest.Group{{Protected: true, IVSize: 8, KID: rot.KID}},
 		Index:   index,
-		Keys:    map[[16]byte][16]byte{video.KID: video.Value, rot.KID: rot.Value},
+		Keys:    map[[16]byte][16]byte{def.KID: def.Value, rot.KID: rot.Value},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -57,17 +74,37 @@ func mustParseKey(t *testing.T, s string) cenc.Key {
 // servedClear reports whether the gateway serves video segment n with the
 // clear fixture's samples.
 func servedClear(f *fixture, o *cencOrigin, n int) bool {
+	f.t.Helper()
+	return servedClearRep(f, o, cencReps[0], n)
+}
+
+// servedClearRep is servedClear for segment n of rep.
+func servedClearRep(f *fixture, o *cencOrigin, rep cencRep, n int) bool {
 	t := f.t
 	t.Helper()
-	code, seg := f.get(segmentURL(cencReps[0], n))
+	code, seg := f.get(segmentURL(rep, n))
 	if code != http.StatusOK {
 		return false
 	}
-	clear := o.fixture(t, "clear", cencReps[0], fmt.Sprintf("seg-%d.m4s", n))
+	clear := o.fixture(t, "clear", rep, fmt.Sprintf("seg-%d.m4s", n))
 	if !bytes.Equal(mdatOf(t, seg), mdatOf(t, clear)) {
-		t.Fatalf("video segment %d served with samples that differ from the clear fixture's", n)
+		t.Fatalf("%s segment %d served with samples that differ from the clear fixture's", rep.id, n)
 	}
 	return true
+}
+
+// recordsRotationKID reports whether the decrypt.json of rep's
+// AdaptationSet asID still records cencRotationKey's KID as withheld.
+func recordsRotationKID(f *fixture, rep cencRep, asID string) bool {
+	t := f.t
+	t.Helper()
+	mediaType, _, _ := strings.Cut(rep.dir, "/")
+	state, err := os.ReadFile(filepath.Join(store.RepLocation{DataDir: f.DataDir, ChannelID: "c", MediaType: mediaType, ASID: asID, RepID: rep.id}.ASDir(),
+		dashdecrypt.StateFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bytes.Contains(state, []byte(mustParseKey(t, cencRotationKey).KID.String()))
 }
 
 func missingKeyWarning(ws []dashdecrypt.Warning) (dashdecrypt.Warning, bool) {
@@ -214,6 +251,9 @@ func TestDASHDecryptStaticKeyRotation(t *testing.T) {
 		if ws := decryptWarningsOf(f); len(ws) != 0 {
 			t.Errorf("decrypt warnings = %+v, want none", ws)
 		}
+		// The VOD has nothing left to fetch for v, so its withholding ends
+		// and no later start fetches again.
+		waitFor(t, "decrypt.json to drop the rotation KID", func() bool { return !recordsRotationKID(f, cencReps[0], "0") })
 	})
 
 	t.Run("key added while stopped", func(t *testing.T) {
@@ -239,40 +279,403 @@ func TestDASHDecryptStaticKeyRotation(t *testing.T) {
 	})
 }
 
-// The procedure the README gives for a VOD: segments withheld before the
-// transition stay holes when the key is added, and a restore to live
-// fetches them, so the next transition holds them.
+// videoTimeline counts the segments the video Representation's
+// SegmentTimeline names in a served DASH manifest.
+func videoTimeline(t *testing.T, mpd []byte) int {
+	t.Helper()
+	var doc struct {
+		Reps []struct {
+			ID       string `xml:"id,attr"`
+			Timeline []struct {
+				R int `xml:"r,attr"`
+			} `xml:"SegmentTemplate>SegmentTimeline>S"`
+		} `xml:"Period>AdaptationSet>Representation"`
+	}
+	if err := xml.Unmarshal(mpd, &doc); err != nil {
+		t.Fatalf("parse manifest: %v\n%s", err, mpd)
+	}
+	n := 0
+	for _, r := range doc.Reps {
+		if r.ID != cencReps[0].id {
+			continue
+		}
+		for _, s := range r.Timeline {
+			n += s.R + 1
+		}
+	}
+	return n
+}
+
+// waitRefetchedIntoVOD waits until the VOD channel c serves video segments 3
+// and 4 clear, reports no decrypt warning, and both its served manifest and
+// the one it saved name all four video segments.
+func waitRefetchedIntoVOD(f *fixture, o *cencOrigin) {
+	t := f.t
+	t.Helper()
+	// Segments land in any order: wait for each one asserted.
+	waitFor(t, "video segments 3 and 4 to be served clear", func() bool { return servedClear(f, o, 3) && servedClear(f, o, 4) })
+	f.waitStatus("c", "the missing_key warning to clear", func(st ch.ChannelStatus) bool {
+		_, ok := missingKeyWarning(st.DecryptWarnings)
+		return !ok
+	})
+	waitFor(t, "the served VOD manifest to name four video segments", func() bool {
+		code, mpd := f.get("/v1/channels/c/manifest.mpd")
+		return code == http.StatusOK && videoTimeline(t, mpd) == cencReps[0].segments
+	})
+	waitFor(t, "the saved VOD manifest to name four video segments", func() bool {
+		saved, err := os.ReadFile(filepath.Join(store.ChannelDir(f.DataDir, "c"), "manifest.mpd"))
+		return err == nil && videoTimeline(t, saved) == cencReps[0].segments
+	})
+	if mode := f.status("c").Mode; mode != ch.ModeVOD.String() {
+		t.Errorf("mode = %s, want %s", mode, ch.ModeVOD)
+	}
+	for n := 1; n <= 4; n++ {
+		if !servedClear(f, o, n) {
+			t.Errorf("video segment %d not served by the VOD", n)
+		}
+	}
+	if ws := decryptWarningsOf(f); len(ws) != 0 {
+		t.Errorf("decrypt warnings = %+v, want none", ws)
+	}
+}
+
+// A channel that reached VOD with segments withheld for a rotation key
+// fetches them again once the key is added, and its VOD then serves them
+// and names them in its manifests. A channel stopped in VOD is not started
+// by the key: its next start fetches them.
 func TestDASHDecryptStaticKeyRotationAfterVOD(t *testing.T) {
-	o, release := rotatingStaticOrigin(t)
-	release()
+	reachVOD := func(t *testing.T) (*cencOrigin, *fixture) {
+		o, release := rotatingStaticOrigin(t)
+		release()
+		f := newFixture(t)
+		f.createChannel("c", cencChannelConfig(o, cencVideoKey, cencAudioKey))
+		f.waitMode("c", ch.ModeVOD.String())
+		if _, ok := missingKeyWarning(decryptWarningsOf(f)); !ok {
+			t.Fatalf("warnings = %+v, want missing_key", decryptWarningsOf(f))
+		}
+		code, mpd := f.get("/v1/channels/c/manifest.mpd")
+		if n := videoTimeline(t, mpd); code != http.StatusOK || n != 2 {
+			t.Fatalf("VOD manifest before the key: %d, %d video segments, want 200 and 2", code, n)
+		}
+		return o, f
+	}
+
+	t.Run("running", func(t *testing.T) {
+		o, f := reachVOD(t)
+		audio := o.requests("a/seg-1.m4s")
+		addKeys(f, cencRotationKey)
+		waitRefetchedIntoVOD(f, o)
+		if n := o.requests("a/seg-1.m4s"); n != audio {
+			t.Errorf("audio segment 1 requested %d times after the key, want %d: only the withheld representation is fetched", n, audio)
+		}
+	})
+
+	t.Run("stopped", func(t *testing.T) {
+		o, f := reachVOD(t)
+		if err := f.mgr.Stop("c"); err != nil {
+			t.Fatal(err)
+		}
+		fetched := o.requests("v/seg-3.m4s")
+		addKeys(f, cencRotationKey)
+		stays(t, "the stopped channel stays stopped after the key", 300*time.Millisecond, func() bool {
+			return f.mgr.Get("c") == nil && o.requests("v/seg-3.m4s") == fetched
+		})
+		postAdmin(f, "restart", http.StatusOK)
+		waitRefetchedIntoVOD(f, o)
+		// Fetched and republished, the segments leave decrypt.json, so the
+		// next start has nothing to fetch again. That write follows the
+		// saved manifests, so it is waited for too.
+		waitFor(t, "decrypt.json to drop the rotation KID", func() bool { return !recordsRotationKID(f, cencReps[0], "0") })
+		was := o.requests("v/seg-3.m4s")
+		postAdmin(f, "restart", http.StatusOK)
+		f.waitMode("c", ch.ModeVOD.String())
+		stays(t, "video segment 3 not requested by a later start", 300*time.Millisecond, func() bool { return o.requests("v/seg-3.m4s") == was })
+		for n := 1; n <= 4; n++ {
+			if !servedClear(f, o, n) {
+				t.Errorf("video segment %d not served after the later start", n)
+			}
+		}
+	})
+}
+
+// A static VOD whose video and audio both rotate to a KID without a key
+// from segment 3 on holds nothing of either past that point. Adding the key
+// fetches every withheld segment of both tracks, and the VOD then serves the
+// whole asset.
+func TestDASHDecryptBothTracksRotateAfterVOD(t *testing.T) {
+	video, audio := cencReps[0], cencReps[1]
+	o := startCENCOrigin(t, "cenc", nil)
+	for n := 3; n <= 5; n++ {
+		if n <= video.segments {
+			o.extra.Store(fmt.Sprintf("%s/seg-%d.m4s", video.id, n), rotatedSegment(t, o, video, cencVideoKey, n))
+		}
+		o.extra.Store(fmt.Sprintf("%s/seg-%d.m4s", audio.id, n), rotatedSegment(t, o, audio, cencAudioKey, n))
+	}
 	f := newFixture(t)
 	f.createChannel("c", cencChannelConfig(o, cencVideoKey, cencAudioKey))
 	f.waitMode("c", ch.ModeVOD.String())
 	if _, ok := missingKeyWarning(decryptWarningsOf(f)); !ok {
 		t.Fatalf("warnings = %+v, want missing_key", decryptWarningsOf(f))
 	}
-	addKeys(f, cencRotationKey)
-	stays(t, "video segments 3 and 4 unserved by a VOD that ingested nothing", 300*time.Millisecond, func() bool {
-		for _, n := range []int{3, 4} {
-			if code, _ := f.get(segmentURL(cencReps[0], n)); code == http.StatusOK {
-				return false
-			}
-		}
-		return true
-	})
-
-	postAdmin(f, "restore-to-live", http.StatusOK)
-	waitFor(t, "video segments 3 and 4 to be served", func() bool { return servedClear(f, o, 3) && servedClear(f, o, 4) })
-	postAdmin(f, "transition-to-vod", http.StatusAccepted)
-	f.waitMode("c", ch.ModeVOD.String())
-	for n := 1; n <= 4; n++ {
-		if !servedClear(f, o, n) {
-			t.Errorf("video segment %d not served by the new VOD", n)
+	for _, rep := range cencReps {
+		if code, _ := f.get(segmentURL(rep, 3)); code == http.StatusOK {
+			t.Fatalf("%s segment 3 served before its key", rep.id)
 		}
 	}
+
+	addKeys(f, cencRotationKey)
+	for _, rep := range cencReps {
+		for n := 1; n <= rep.segments; n++ {
+			waitFor(t, fmt.Sprintf("%s segment %d to be served clear", rep.id, n), func() bool { return servedClearRep(f, o, rep, n) })
+		}
+	}
+	waitFor(t, "the saved VOD manifest to name every segment", func() bool {
+		saved, err := os.ReadFile(filepath.Join(store.ChannelDir(f.DataDir, "c"), "manifest.mpd"))
+		if err != nil {
+			return false
+		}
+		_, periods := summarizeDASH(t, saved)
+		return len(periods) == 1 && periods[0].Segments == video.segments+audio.segments
+	})
+	waitFor(t, "decrypt.json of both AdaptationSets to drop the rotation KID", func() bool {
+		return !recordsRotationKID(f, video, "0") && !recordsRotationKID(f, audio, "1")
+	})
 	if ws := decryptWarningsOf(f); len(ws) != 0 {
 		t.Errorf("decrypt warnings = %+v, want none", ws)
 	}
+}
+
+// A withheld segment the origin fails to serve when the key is added is
+// not given up: decrypt.json keeps the KID, and once the origin serves it
+// again the next start fetches it, after which the KID goes.
+func TestDASHDecryptRefetchRetriesWhatFailed(t *testing.T) {
+	o, release := rotatingStaticOrigin(t)
+	release()
+	f := newFixture(t)
+	f.createChannel("c", cencChannelConfig(o, cencVideoKey, cencAudioKey))
+	f.waitMode("c", ch.ModeVOD.String())
+	o.gone.Store("v/seg-4.m4s", struct{}{})
+	before := o.requests("v/seg-4.m4s")
+
+	addKeys(f, cencRotationKey)
+	waitFor(t, "video segment 3 to be served clear", func() bool { return servedClear(f, o, 3) })
+	waitFor(t, "the saved VOD manifest to name three video segments", func() bool {
+		saved, err := os.ReadFile(filepath.Join(store.ChannelDir(f.DataDir, "c"), "manifest.mpd"))
+		return err == nil && videoTimeline(t, saved) == 3
+	})
+	if o.requests("v/seg-4.m4s") <= before {
+		t.Fatal("video segment 4 not requested again after the key")
+	}
+	if code, _ := f.get(segmentURL(cencReps[0], 4)); code == http.StatusOK {
+		t.Fatal("video segment 4 served though the origin failed it")
+	}
+	if !recordsRotationKID(f, cencReps[0], "0") {
+		t.Fatalf("%s dropped the rotation KID though segment 4 is still missing", dashdecrypt.StateFileName)
+	}
+
+	o.gone.Delete("v/seg-4.m4s")
+	postAdmin(f, "restart", http.StatusOK)
+	waitRefetchedIntoVOD(f, o)
+	waitFor(t, "decrypt.json to drop the rotation KID", func() bool { return !recordsRotationKID(f, cencReps[0], "0") })
+}
+
+// Segments a refetch stored before a Stop cut it short, so before it
+// rewrote the saved manifests, reach them at the next start, which has
+// nothing left to fetch but republishes the VOD.
+func TestDASHDecryptRefetchRepublishesWhatAStopLeft(t *testing.T) {
+	o, release := rotatingStaticOrigin(t)
+	release()
+	f := newFixture(t)
+	f.createChannel("c", cencChannelConfig(o, cencVideoKey, cencAudioKey))
+	f.waitMode("c", ch.ModeVOD.String())
+	if err := f.mgr.Stop("c"); err != nil {
+		t.Fatal(err)
+	}
+	// What the cut-short refetch stored: segments 3 and 4, decrypted.
+	loc := store.RepLocation{DataDir: f.DataDir, ChannelID: "c", MediaType: "video", ASID: "0", RepID: cencReps[0].id}
+	for _, n := range []int{3, 4} {
+		if err := store.Write(loc.SegmentPath(uint64(n), store.ExtFMP4), o.fixture(t, "clear", cencReps[0], fmt.Sprintf("seg-%d.m4s", n))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addKeys(f, cencRotationKey)
+	fetched := o.requests("v/seg-3.m4s") + o.requests("v/seg-4.m4s")
+	postAdmin(f, "restart", http.StatusOK)
+	waitRefetchedIntoVOD(f, o)
+	if n := o.requests("v/seg-3.m4s") + o.requests("v/seg-4.m4s"); n != fetched {
+		t.Errorf("segments 3 and 4 requested %d times, want %d: they were on disk", n, fetched)
+	}
+	waitFor(t, "decrypt.json to drop the rotation KID", func() bool { return !recordsRotationKID(f, cencReps[0], "0") })
+}
+
+// liveCENCPastFixtures is liveCENC(false) with timeShiftBufferDepth tsbd,
+// or none when empty, whose video timeline lists two segments past the
+// four the fixtures hold, so the origin answers those 404.
+func liveCENCPastFixtures(tsbd string) func(string) string {
+	live := liveCENC(false)
+	return func(mpd string) string {
+		mpd = live(mpd)
+		depth := ""
+		if tsbd != "" {
+			depth = ` timeShiftBufferDepth="` + tsbd + `"`
+		}
+		mpd = strings.Replace(mpd, ` timeShiftBufferDepth="PT1H"`, depth, 1)
+		return strings.Replace(mpd, `<S d="6144" r="3"/>`, `<S d="6144" r="5"/>`, 1)
+	}
+}
+
+// A live channel moved to VOD while its video segments 3 and 4 are
+// withheld, and while the origin answered 404 for segments 5 and 6 it
+// listed: adding the key, long after the live window that listed them has
+// passed, fetches those two and nothing else. Segment 5 is not asked for
+// though the origin serves it by then, and the VOD grows by the two
+// withheld segments only. A timeShiftBufferDepth of one second and none
+// (which the gateway takes as 30 seconds), in the last MPD the channel read
+// before its VOD, are both long past when the key arrives.
+func TestDASHDecryptLiveKeyRotationAfterVOD(t *testing.T) {
+	for _, tc := range []struct {
+		name, tsbd string
+		window     time.Duration
+	}{
+		{"short timeShiftBufferDepth", "PT1S", time.Second},
+		{"no timeShiftBufferDepth", "", 30 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// Ingest runs under an hour's window, so that how fast it keeps
+			// up decides nothing; the MPD the VOD freezes on has the window
+			// under test.
+			o := startCENCOrigin(t, "cenc", liveCENCPastFixtures("PT1H"))
+			for _, n := range []int{3, 4} {
+				o.extra.Store(fmt.Sprintf("v/seg-%d.m4s", n), rotatedVideo(t, o, n))
+			}
+			f := newFixture(t)
+			f.createChannel("c", cencChannelConfig(o, cencVideoKey, cencAudioKey))
+			waitWithheld(f, o)
+			waitFor(t, "video segments 1 and 2 to be served", func() bool { return servedClear(f, o, 1) && servedClear(f, o, 2) })
+			waitFor(t, "video segments 5 and 6 to be requested", func() bool {
+				return o.requests("v/seg-5.m4s") > 0 && o.requests("v/seg-6.m4s") > 0
+			})
+			var short atomic.Int32
+			narrow := liveCENCPastFixtures(tc.tsbd)
+			o.setEdit(func(mpd string) string { short.Add(1); return narrow(mpd) })
+			// Polls are sequential: once a second one is served, the first
+			// was accepted, and the channel's last MPD has the short window.
+			waitFor(t, "the channel to poll the MPD with the window under test", func() bool { return short.Load() >= 2 })
+			postAdmin(f, "transition-to-vod", http.StatusAccepted)
+			f.waitMode("c", ch.ModeVOD.String())
+			if _, mpd := f.get("/v1/channels/c/manifest.mpd"); videoTimeline(t, mpd) != 2 {
+				t.Fatalf("VOD before the key names %d video segments, want 2", videoTimeline(t, mpd))
+			}
+			// Past the deadline any task planned from the live MPD at the
+			// instant ingest stopped would carry.
+			time.Sleep(tc.window + 500*time.Millisecond)
+
+			const probe = 20
+			requested := func() map[string]int {
+				out := make(map[string]int)
+				for _, rep := range cencReps {
+					for n := 1; n <= probe; n++ {
+						p := fmt.Sprintf("%s/seg-%d.m4s", rep.id, n)
+						out[p] = o.requests(p)
+					}
+				}
+				return out
+			}
+			was := requested()
+			o.extra.Store("v/seg-5.m4s", o.fixture(t, "cenc", cencReps[0], "seg-4.m4s"))
+			addKeys(f, cencRotationKey)
+			waitRefetchedIntoVOD(f, o)
+			waitFor(t, "decrypt.json to drop the rotation KID", func() bool { return !recordsRotationKID(f, cencReps[0], "0") })
+			// Give a refetch that would wrongly ask for more time to show.
+			time.Sleep(300 * time.Millisecond)
+			for p, n := range requested() {
+				switch p {
+				case "v/seg-3.m4s", "v/seg-4.m4s":
+					if n <= was[p] {
+						t.Errorf("%s requested %d times, want more than %d", p, n, was[p])
+					}
+				default:
+					if n != was[p] {
+						t.Errorf("%s requested %d times after the key, want %d: only withheld segments are fetched", p, n, was[p])
+					}
+				}
+			}
+			if code, _ := f.get(segmentURL(cencReps[0], 5)); code == http.StatusOK {
+				t.Error("video segment 5 served: the VOD grew by a segment it did not withhold")
+			}
+			if _, mpd := f.get("/v1/channels/c/manifest.mpd"); videoTimeline(t, mpd) != cencReps[0].segments {
+				t.Errorf("VOD names %d video segments, want %d", videoTimeline(t, mpd), cencReps[0].segments)
+			}
+		})
+	}
+}
+
+// On a channel that deletes what it ages out, a period every segment of
+// which was withheld is one its VOD publishes nothing of. Adding the key
+// does not fetch it, since it would come back as a block of withheld
+// segments alone, but it does not forget it either: its segments stay
+// recorded in decrypt.json. Only the index letting the period go, which it
+// never did here, ends them.
+func TestDASHDecryptRefetchKeepsAPeriodTheVODLacks(t *testing.T) {
+	video, audio := cencReps[0], cencReps[1]
+	o := startCENCOrigin(t, "cenc", nil)
+	for n := 1; n <= 5; n++ {
+		if n <= video.segments {
+			o.extra.Store(fmt.Sprintf("%s/seg-%d.m4s", video.id, n), rotatedSegment(t, o, video, cencVideoKey, n))
+		}
+		o.extra.Store(fmt.Sprintf("%s/seg-%d.m4s", audio.id, n), rotatedSegment(t, o, audio, cencAudioKey, n))
+	}
+	f := newFixture(t, withConfig(func(c *config.Config) { c.Store.Cleanup = config.CleanupOnExpire }))
+	cfg := cencChannelConfig(o, cencVideoKey, cencAudioKey)
+	cfg.KeepAllSegments = ch.BoolPtr(false)
+	f.createChannel("c", cfg)
+	f.waitMode("c", ch.ModeVOD.String())
+	waitFor(t, "decrypt.json to record both tracks' withheld segments", func() bool {
+		return recordsRotationKID(f, video, "0") && recordsRotationKID(f, audio, "1")
+	})
+	fetched := o.requests("v/seg-1.m4s")
+
+	addKeys(f, cencRotationKey)
+	stays(t, "both tracks' withheld segments recorded and not fetched", time.Second, func() bool {
+		return recordsRotationKID(f, video, "0") && recordsRotationKID(f, audio, "1") && o.requests("v/seg-1.m4s") == fetched
+	})
+	if code, _ := f.get(segmentURL(video, 1)); code == http.StatusOK {
+		t.Error("video segment 1 served: the VOD grew by a period it did not hold")
+	}
+}
+
+// Withheld segments a refetch stored stay recorded while the VOD's
+// manifests could not be saved naming them, and leave the record only once
+// a later start has saved them.
+func TestDASHDecryptRefetchKeepsRecordUntilRepublished(t *testing.T) {
+	o, release := rotatingStaticOrigin(t)
+	release()
+	f := newFixture(t)
+	f.createChannel("c", cencChannelConfig(o, cencVideoKey, cencAudioKey))
+	f.waitMode("c", ch.ModeVOD.String())
+	waitFor(t, "decrypt.json to record the withheld segments", func() bool { return recordsRotationKID(f, cencReps[0], "0") })
+	chDir := store.ChannelDir(f.DataDir, "c")
+	if err := os.Chmod(chDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(chDir, 0o700) })
+
+	addKeys(f, cencRotationKey)
+	waitFor(t, "video segments 3 and 4 to be served clear", func() bool { return servedClear(f, o, 3) && servedClear(f, o, 4) })
+	if saved, err := os.ReadFile(filepath.Join(chDir, "manifest.mpd")); err == nil && videoTimeline(t, saved) == 4 {
+		t.Skip("the channel directory is still writable (running as root?)")
+	}
+	stays(t, "decrypt.json to keep the rotation KID while the manifests are unsaved", 1500*time.Millisecond, func() bool {
+		return recordsRotationKID(f, cencReps[0], "0")
+	})
+
+	if err := os.Chmod(chDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	postAdmin(f, "restart", http.StatusOK)
+	waitRefetchedIntoVOD(f, o)
+	waitFor(t, "decrypt.json to drop the rotation KID", func() bool { return !recordsRotationKID(f, cencReps[0], "0") })
 }
 
 // A live channel restarted while segments are withheld reads the withheld
@@ -288,6 +691,8 @@ func TestDASHDecryptWithheldSurvivesRestart(t *testing.T) {
 	f := newFixture(t)
 	f.createChannel("c", cencChannelConfig(o, cencVideoKey, cencAudioKey))
 	waitWithheld(f, o)
+	// Written while the channel runs, not only when it stops.
+	waitFor(t, "decrypt.json to record the withheld segments", func() bool { return recordsRotationKID(f, cencReps[0], "0") })
 	if err := f.mgr.Stop("c"); err != nil {
 		t.Fatal(err)
 	}

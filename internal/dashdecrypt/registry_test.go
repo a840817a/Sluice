@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -475,8 +476,8 @@ func warningOf(ws []Warning, kind string) (Warning, bool) {
 // A segment whose samples rotate to a KID without a key is withheld: the
 // KID joins the AdaptationSet's missing_key warning and the representation
 // is retriable for that KID's key, and for no other. Once the key is added
-// the KID leaves the warning at once, though the representation stays
-// retriable until a segment of it decrypts with the key.
+// the KID leaves the warning at once, though the segment stays recorded,
+// even after it decrypts with the key, until Refetched says a VOD holds it.
 func TestSegmentRotationToMissingKey(t *testing.T) {
 	r := decryptedVideo(t, t.TempDir(), videoKey, rotKey)
 	as := ASKey{"p0", "0"}
@@ -515,8 +516,122 @@ func TestSegmentRotationToMissingKey(t *testing.T) {
 	if !bytes.Equal(mdat(t, seg), mdat(t, readFixture(t, "clear", "video", "avc1", "seg-1.m4s"))) {
 		t.Error("decrypted samples differ from the clear fixture's")
 	}
+	if got := segNos(r.Refetchable()); !slices.Equal(got, []uint64{7}) {
+		t.Errorf("Refetchable %v after the segment decrypted, want 7: only Refetched ends it", got)
+	}
+	r.Refetched(r.Refetchable())
 	if got := reoffered(r, missing); len(got) != 0 {
-		t.Errorf("reoffered %v, want none once a segment decrypted with the key", got)
+		t.Errorf("reoffered %v, want none once Refetched", got)
+	}
+}
+
+// segNos lists the segment numbers of tasks.
+func segNos(tasks []*queue.SegmentTask) []uint64 {
+	var out []uint64
+	for _, t := range tasks {
+		out = append(out, t.SegNo)
+	}
+	return out
+}
+
+// Each withheld segment is recorded with what rebuilds its request and the
+// KIDs it lacks, once however often it is withheld. Refetchable lists those
+// whose KIDs are all held, as tasks of the representation's location, and
+// Refetched removes exactly the ones given, dropping the representation's
+// KIDs with its last segment.
+func TestWithheldRecordsEachSegment(t *testing.T) {
+	dir := t.TempDir()
+	r := decryptedVideo(t, dir, videoKey)
+	video, missing := mustKey(t, videoKey), mustKey(t, missingKey)
+	withhold := func(task *queue.SegmentTask) {
+		t.Helper()
+		if err := r.DecryptSegment(task, rotated(t, videoRep, "seg-1.m4s", video, missing)); err == nil {
+			t.Fatal("decrypted without the key")
+		}
+	}
+	timed := segTask(4)
+	timed.Time, timed.Duration, timed.Timescale = 36864, 12288, 12288
+	ranged := segTask(9)
+	ranged.RangeStart, ranged.RangeEnd, ranged.InitRangeStart, ranged.InitRangeEnd = 1000, 1999, 0, 799
+	// Stored as ingest would, so load finds the AdaptationSet.
+	loc := store.RepLocation{DataDir: dir, ChannelID: "c", PeriodID: "p0", MediaType: "video", ASID: "0", RepID: "v0"}
+	if err := store.Write(loc.InitPath(), readFixture(t, "cenc", "video", "avc1", "init.mp4")); err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(loc.ASDir(), StateFileName)
+	withhold(timed)
+	withhold(ranged)
+	// The record is written by Flush, not on ingest's path.
+	if raw, _ := os.ReadFile(statePath); bytes.Contains(raw, []byte("withheld")) {
+		t.Errorf("%s written before Flush:\n%s", StateFileName, raw)
+	}
+	r.Flush()
+	before, err := os.ReadFile(statePath)
+	if err != nil || !bytes.Contains(before, []byte(`"number":9`)) {
+		t.Fatalf("%s after Flush: %v\n%s", StateFileName, err, before)
+	}
+	withhold(segTask(4))
+	if len(r.dirty) != 0 {
+		t.Errorf("withholding segment 4 again left %v to write", r.dirty)
+	}
+
+	if got := r.Refetchable(); len(got) != 0 {
+		t.Fatalf("Refetchable %v before the key, want none", segNos(got))
+	}
+	r.AddKeys([]cenc.Key{mustKey(t, rotKey)}, nil)
+	if got := r.Refetchable(); len(got) != 0 {
+		t.Fatalf("Refetchable %v after an unrelated key, want none", segNos(got))
+	}
+	r.AddKeys([]cenc.Key{missing}, nil)
+	got := r.Refetchable()
+	if len(got) != 2 {
+		t.Fatalf("Refetchable %v, want 4 and 9", segNos(got))
+	}
+	if g := got[0]; g.SegNo != 4 || g.Time != 36864 || g.Duration != 12288 || g.Timescale != 12288 || g.RepID != "v0" || g.PeriodID != "p0" ||
+		g.ASID != "0" || g.MediaType != "video" || g.ChannelID != "c" || !g.Deadline.IsZero() {
+		t.Errorf("segment 4 = %+v", g)
+	}
+	if g := got[1]; g.SegNo != 9 || g.RangeStart != 1000 || g.RangeEnd != 1999 || g.InitRangeEnd != 799 {
+		t.Errorf("segment 9 = %+v", g)
+	}
+
+	r.Refetched(got[:1])
+	if left := segNos(r.Refetchable()); !slices.Equal(left, []uint64{9}) {
+		t.Errorf("after Refetched(4): Refetchable %v, want 9", left)
+	}
+	if left := segNos(loadedRegistry(t, dir, videoKey, missingKey).Refetchable()); !slices.Equal(left, []uint64{9}) {
+		t.Errorf("load after Refetched(4): Refetchable %v, want 9", left)
+	}
+	r.Refetched(got[1:])
+	if raw, _ := os.ReadFile(statePath); bytes.Contains(raw, []byte("withheld")) || bytes.Contains(raw, []byte(missing.KID.String())) {
+		t.Errorf("%s still records a withheld segment:\n%s", StateFileName, raw)
+	}
+}
+
+// A segment dropped because its representation's init was refused for want
+// of a key is withheld for that key, and so fetched once it is held; one
+// dropped for any other init failure is not recorded.
+func TestSegmentAbandonedForARefusalIsWithheld(t *testing.T) {
+	audio := readFixture(t, "cenc", "audio", "und", "mp4a.40.2", "init.mp4")
+	r := decryptedVideo(t, t.TempDir(), videoKey)
+	r1 := task("r1")
+	r1.SegNo = 5
+	_, err := r.prepareInit(context.Background(), r1, audio, false, nil)
+	if refused := (*RefusedError)(nil); !errors.As(err, &refused) || !slices.Equal(refused.KIDs, []cenc.KID{mustKey(t, audioKey).KID}) {
+		t.Fatalf("prepareInit = %v, want a RefusedError for the audio KID", err)
+	}
+	r.SegmentAbandoned(r1, nil, fmt.Errorf("init unavailable after 3 attempts: %w", err))
+	other := task("r1")
+	other.SegNo = 6
+	r.SegmentAbandoned(other, nil, errors.New("init unavailable: 404"))
+	if ws := r.Warnings(nil, true); len(ws) != 1 || strings.Contains(ws[0].Message, "withheld") {
+		t.Errorf("warnings = %+v, want one missing_key naming r1 as refused only", ws)
+	}
+
+	r.AddKeys([]cenc.Key{mustKey(t, audioKey)}, nil)
+	got := r.Refetchable()
+	if len(got) != 1 || got[0].RepID != "r1" || got[0].SegNo != 5 {
+		t.Errorf("Refetchable = %+v, want r1 segment 5", got)
 	}
 }
 
@@ -542,7 +657,8 @@ func TestKeyUnmatchedClearsWhenASegmentUsesTheKey(t *testing.T) {
 
 // The withheld KIDs are kept in decrypt.json, without a key: a restart
 // reports the missing_key warning again and still knows what to retry, and
-// one restarted with the key held has nothing left to report.
+// one restarted with the key held reports nothing but still lists the
+// segment as refetchable, until Refetched clears it on disk too.
 func TestWithheldSurvivesLoad(t *testing.T) {
 	dir := t.TempDir()
 	r := decryptedVideo(t, dir, videoKey)
@@ -555,6 +671,7 @@ func TestWithheldSurvivesLoad(t *testing.T) {
 	if err := r.DecryptSegment(segTask(3), rotated(t, videoRep, "seg-1.m4s", video, missing)); err == nil {
 		t.Fatal("decrypted without the key")
 	}
+	r.Flush()
 	raw, err := os.ReadFile(filepath.Join(loc.ASDir(), StateFileName))
 	if err != nil {
 		t.Fatal(err)
@@ -576,8 +693,16 @@ func TestWithheldSurvivesLoad(t *testing.T) {
 	if ws := withKey.Warnings(nil, true); len(ws) != 0 {
 		t.Errorf("load with the key held: warnings %+v, want none", ws)
 	}
-	if got := reoffered(withKey, missing); len(got) != 0 {
-		t.Errorf("load with the key held: reoffered %v, want none", got)
+	got := withKey.Refetchable()
+	if len(got) != 1 || got[0].SegNo != 3 || got[0].MediaType != "video" || got[0].RepID != "v0" {
+		t.Fatalf("load with the key held: Refetchable %+v, want video v0 segment 3", got)
+	}
+	withKey.Refetched(got)
+	if got := withKey.Refetchable(); len(got) != 0 {
+		t.Errorf("after Refetched: Refetchable %v, want none", segNos(got))
+	}
+	if got := loadedRegistry(t, dir, videoKey, missingKey).Refetchable(); len(got) != 0 {
+		t.Errorf("load after Refetched: Refetchable %v, want none", segNos(got))
 	}
 }
 

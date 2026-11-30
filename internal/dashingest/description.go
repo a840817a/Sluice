@@ -149,14 +149,8 @@ func (d *Description) VOD(snap index.Snapshot) (*imdp.ParsedMPD, []string) {
 		if _, listed := byID[id]; listed {
 			continue
 		}
-		p, err := savedOriginPeriod(d.dataDir, d.channelID, id)
-		if p == nil {
-			p = renamedPeriod(sameOriginPeriod(final, id), id)
-		}
-		if p == nil {
-			if err == nil {
-				err = errors.New("no saved origin MPD")
-			}
+		p, err := d.unlistedPeriod(final, id)
+		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("period %s left out of the DASH manifests: %v", id, err))
 			continue
 		}
@@ -175,6 +169,23 @@ func (d *Description) VOD(snap index.Snapshot) (*imdp.ParsedMPD, []string) {
 		out.Periods = append(out.Periods, byID[id])
 	}
 	return &out, warnings
+}
+
+// unlistedPeriod describes gateway period id, which final does not list,
+// as VOD does: from the origin MPD saved in its directory, or else as the
+// period of final with the same origin Period ID.
+func (d *Description) unlistedPeriod(final *imdp.ParsedMPD, id string) (*imdp.ParsedPeriod, error) {
+	p, err := savedOriginPeriod(d.dataDir, d.channelID, id)
+	if p == nil {
+		p = renamedPeriod(sameOriginPeriod(final, id), id)
+	}
+	if p == nil {
+		if err == nil {
+			err = errors.New("no saved origin MPD")
+		}
+		return nil, err
+	}
+	return p, nil
 }
 
 // rename returns a copy of p whose periods are named as the gateway periods

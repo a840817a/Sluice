@@ -195,6 +195,7 @@ func (in *Intake) Store(ctx context.Context, task *queue.SegmentTask, data []byt
 	// The index has expired what this commit pushed out of the window or the
 	// ring; delete the files it reports, holding none of its locks.
 	removeFiles(committed.Removed)
+	in.inits.protection.Stored(task, in.ci.RetainedSince)
 
 	return Outcome{Stored: true, New: committed.New, Published: committed.Published, Bytes: len(data)}
 }

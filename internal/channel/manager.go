@@ -87,6 +87,9 @@ type channelRuntime struct {
 	// restoredDesc is the DASH description such a runtime read back from
 	// disk; its watcher never runs (description).
 	restoredDesc atomic.Pointer[dashingest.Description]
+	// refetch coalesces the requests to fetch a DASH decrypt channel's
+	// withheld segments into its VOD (launchRefetch).
+	refetch refetchQueue
 	// vodWarnings lists the restart-safety steps that failed during the last
 	// VOD transition. They do not block completion, which is served from the
 	// in-memory index regardless; they tell an operator what a restart may lose.
@@ -349,7 +352,7 @@ func (m *Manager) start(parentCtx context.Context, id string, cfg Config) (*chan
 	var decrypt *dashdecrypt.Registry
 	if cfg.IsDASHDecrypt() {
 		var err error
-		if decrypt, err = openDecryptRegistry(m.gwCfg.Store.DataDir, id, cfg); err != nil {
+		if decrypt, err = openDecryptRegistry(m.gwCfg, id, cfg); err != nil {
 			return nil, fmt.Errorf("recover interrupted decryption: %w", err)
 		}
 	}
@@ -393,6 +396,13 @@ func (m *Manager) start(parentCtx context.Context, id string, cfg Config) (*chan
 	m.mu.Lock()
 	m.runtimes[id] = rt
 	m.launchConversions(lifecycleCtx, rt)
+
+	// Segments withheld for keys that are held now, added while the channel
+	// was stopped or not yet fetched into its VOD, are fetched once it
+	// serves its VOD: at once for a VOD, after its transition otherwise.
+	if decrypt != nil && len(decrypt.Refetchable()) > 0 {
+		m.launchRefetch(rt)
+	}
 
 	// VOD channels are fully served from disk; no ingest goroutines needed.
 	if cfg.IsVOD {
@@ -527,18 +537,24 @@ func (m *Manager) stop(id string) error {
 
 	rt.cancel()
 	rt.wg.Wait()
-	rt.closeKeyStore()
+	rt.closeStores()
 	slog.Info("channel stopped", "id", id)
 	return nil
 }
 
-// closeKeyStore stops the runtime's key cache writing to disk. It runs after
+// closeStores stops the runtime's key cache writing to disk and writes the
+// withheld segments its decryption recorded. It runs after
 // the runtime's goroutines are joined, since a VOD transition they ran may
 // still have needed a durable key checkpoint; a player's key request is not
 // one of them and can still be running.
-func (rt *channelRuntime) closeKeyStore() {
+func (rt *channelRuntime) closeStores() {
 	if rt.keys != nil {
 		rt.keys.Close()
+	}
+	// The withheld segments ingest recorded up to its last segment, which
+	// the flusher may have stopped before.
+	if rt.decrypt != nil {
+		rt.decrypt.Flush()
 	}
 }
 
@@ -590,7 +606,7 @@ func (m *Manager) StopAll() {
 	m.exports.Close()
 	for id, rt := range stopping {
 		rt.wg.Wait()
-		rt.closeKeyStore()
+		rt.closeStores()
 		slog.Info("channel stopped", "id", id)
 	}
 }

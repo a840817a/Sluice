@@ -306,6 +306,7 @@ func planListed(in planInput) ([]*queue.SegmentTask, bool, InitLists) {
 		mediaType  string
 		initURL    string
 		segNo      uint64
+		time       uint64
 		url        string
 		duration   uint64
 		timescale  uint32
@@ -363,6 +364,7 @@ func planListed(in planInput) ([]*queue.SegmentTask, bool, InitLists) {
 						mediaType:      string(as.MediaType),
 						initURL:        init.URL,
 						segNo:          seg.Number,
+						time:           seg.Time,
 						url:            seg.Media.URL,
 						duration:       seg.Duration,
 						timescale:      seg.Timescale,
@@ -416,7 +418,7 @@ func planListed(in planInput) ([]*queue.SegmentTask, bool, InitLists) {
 			Deadline:       deadline,
 			Duration:       e.duration,
 			Timescale:      e.timescale,
-			DASHFields:     queue.DASHFields{ASInits: e.asInits},
+			DASHFields:     queue.DASHFields{ASInits: e.asInits, Time: e.time},
 		})
 	}
 

@@ -64,7 +64,7 @@ The move of a channel from ingesting to VOD, which ends when the finished asset 
 _Avoid_: Finalization, rebuild
 
 **VOD**:
-A channel whose ingest is complete and which serves a fixed asset. A static source that is still being ingested is not yet VOD.
+A channel whose ingest is complete and which serves a fixed asset. A static source that is still being ingested is not yet VOD. The one addition a VOD takes is a DASH decrypt channel's withheld segments, fetched once their content keys are added.
 _Avoid_: Static channel, archive
 
 **Channel mode**:
@@ -83,6 +83,10 @@ How a channel handles encrypted content, fixed when it is created: Passthrough k
 **Content key**:
 A KID:key pair an operator supplies for a DASH channel in Decrypt mode, so ingest can decrypt the AdaptationSets that use that KID.
 _Avoid_: License key, CEK
+
+**Withheld segment**:
+A segment of a DASH decrypt channel's clear AdaptationSet that was dropped unstored for want of a content key, because its samples rotate to a KID without one or its Representation's init was refused for one. Each is recorded by segment in the AdaptationSet's `decrypt.json`, and a VOD fetches exactly those whose keys are added, nothing else.
+_Avoid_: Missing segment (for one the origin failed to serve)
 
 **Decrypt warning**:
 A reason a DASH AdaptationSet in a Decrypt channel is not decrypted, or the channel is not served as HLS, reported in the channel status.

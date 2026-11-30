@@ -198,13 +198,22 @@ func (p *ingestPipeline) attachSource(id string, cfg Config, chGwCfg gocfg.Confi
 // ingest, so the index sees whole AdaptationSet directories and no media is
 // stored before the registry knows what is decrypted. Its error is a
 // conversion a crash interrupted that cannot be finished or undone.
-func openDecryptRegistry(dataDir, id string, cfg Config) (*dashdecrypt.Registry, error) {
+func openDecryptRegistry(gwCfg gocfg.Config, id string, cfg Config) (*dashdecrypt.Registry, error) {
 	keys, err := cfg.ContentKeySet()
 	if err != nil {
 		slog.Error("stored content keys unusable; decrypting nothing", "channel", id, "err", err)
 		keys = cenc.KeySet{}
 	}
-	return dashdecrypt.Open(dataDir, id, keys)
+	r, err := dashdecrypt.Open(gwCfg.Store.DataDir, id, keys)
+	if err != nil {
+		return nil, err
+	}
+	// A channel whose index deletes what it ages out never holds those
+	// segments in its VOD, so its withheld record need not outlive them.
+	if ret := pipeline.Retention(channelGatewayConfig(gwCfg, cfg)); ret.Bounded && ret.DeleteExpired {
+		r.BoundWithheld(index.LiveRingCapacity)
+	}
+	return r, nil
 }
 
 // ingestControl is the VOD transition's seam onto a channel's ingest: the three
