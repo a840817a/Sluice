@@ -35,14 +35,6 @@ type Serving struct {
 	presentation.Channel
 }
 
-// IsVOD reports whether the channel has completed its transition to VOD.
-func (s Serving) IsVOD() bool { return s.Mode == ModeVOD }
-
-// IsStaticIngesting reports whether a static origin has been discovered and
-// its segments are still downloading. Such a channel is not yet VOD and is
-// deliberately still served from the live index.
-func (s Serving) IsStaticIngesting() bool { return s.Mode == ModeStaticIngesting }
-
 // Serving returns what the channel is offering right now.
 //
 // It reads each underlying atomic exactly once. Callers that need several of

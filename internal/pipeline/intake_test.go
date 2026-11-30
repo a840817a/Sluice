@@ -83,11 +83,17 @@ type fakeKeys struct {
 
 func (f fakeKeys) Get(context.Context, string) ([]byte, error) { return f.key, f.err }
 
+// intakeOf returns the Intake a channel's Processor stores segments with,
+// wired as NewProcessor wires it.
+func intakeOf(cfg config.Config, channelID string, ci *index.ChannelIndex) *Intake {
+	return NewProcessor(cfg, channelID, ci, queue.NewBroker(16)).intake
+}
+
 func newTestIntake(t *testing.T) (*Intake, *index.ChannelIndex, string) {
 	t.Helper()
 	dir := t.TempDir()
 	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
-	return NewIntake(config.Config{Store: config.StoreConfig{DataDir: dir}}, "ch", ci), ci, dir
+	return intakeOf(config.Config{Store: config.StoreConfig{DataDir: dir}}, "ch", ci), ci, dir
 }
 
 func videoTask(segNo uint64, format queue.SegmentFormat) *queue.SegmentTask {
@@ -272,7 +278,7 @@ func TestStoreRetriesAFailedWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
-	in := NewIntake(config.Config{Store: config.StoreConfig{DataDir: notADir}}, "ch", ci)
+	in := intakeOf(config.Config{Store: config.StoreConfig{DataDir: notADir}}, "ch", ci)
 
 	out := in.Store(context.Background(), videoTask(1, queue.FormatTS), tsSegment())
 	if out.Stored || out.Stage != StageWrite || !out.Retry {
@@ -291,7 +297,7 @@ func TestStoreExpiresWhatLeftTheWindow(t *testing.T) {
 		Window: config.WindowConfig{Depth: 4 * time.Second},
 	}
 	ci := index.NewChannelIndex(index.PublishImmediately, Retention(cfg))
-	in := NewIntake(cfg, "ch", ci)
+	in := intakeOf(cfg, "ch", ci)
 	for n := uint64(0); n < 6; n++ {
 		task := videoTask(n, queue.FormatTS)
 		task.StartPTS, task.Duration, task.Timescale = int64(n)*2, 2, 1
@@ -339,7 +345,7 @@ func TestStoreDeletesAPeriodThatStoppedReceivingSegments(t *testing.T) {
 	dir := t.TempDir()
 	cfg := onExpireConfig(dir, 4*time.Second)
 	ci := index.NewChannelIndex(index.PublishImmediately, Retention(cfg))
-	in := NewIntake(cfg, "ch", ci)
+	in := intakeOf(cfg, "ch", ci)
 
 	var aPaths []string
 	for n := uint64(0); n < 3; n++ {
@@ -387,7 +393,7 @@ func TestStoreDeletesWhatTheRingEvicted(t *testing.T) {
 			if tc.policy == index.PublishAVBarrier {
 				ci.Period("0").AS("1").SetMediaType(index.MediaAudio)
 			}
-			in := NewIntake(cfg, "ch", ci)
+			in := intakeOf(cfg, "ch", ci)
 			for n := uint64(0); n < 121; n++ {
 				storeTS(t, in, videoTask(n, queue.FormatTS))
 			}

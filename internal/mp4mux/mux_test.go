@@ -297,11 +297,7 @@ func TestPeriodJoinAVMismatch(t *testing.T) {
 				fs = append(fs, FMP4Segment{Stretch: st, Load: bytesLoader(s)})
 			}
 		}
-		tr, err := newFMP4Track(init, fs)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return tr
+		return singleTrack(t, init, fs)
 	}
 	vt, at := twice(fixtureTracks[0]), twice(fixtureTracks[1])
 	data, _ := mux(t, vt, at)

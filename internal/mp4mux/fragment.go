@@ -25,20 +25,6 @@ type Init struct {
 	trexes map[uint32]Trex
 }
 
-// parseInit reads an init segment of one track. mvex, pssh, udta and every
-// other box the output does not copy are ignored. An init with several
-// tracks is ParseInits's.
-func parseInit(data []byte) (*Init, error) {
-	ins, err := ParseInits(data)
-	if err != nil {
-		return nil, err
-	}
-	if len(ins) != 1 {
-		return nil, malformed("init has %d tracks, want 1", len(ins))
-	}
-	return ins[0], nil
-}
-
 // ParseInits reads an init segment of any number of tracks (a muxed
 // Representation has one per elementary stream) and returns one Init per
 // trak, in trak order.

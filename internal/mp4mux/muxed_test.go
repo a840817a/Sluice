@@ -48,19 +48,13 @@ func TestParseInitsMuxed(t *testing.T) {
 	}
 	for i, ft := range fixtureTracks {
 		one, _ := fixtureSegments(t, ft)
-		sep, err := parseInit(one)
-		if err != nil {
-			t.Fatal(err)
-		}
+		sep := oneInit(t, one)
 		if ins[i].Trex != sep.Trex || ins[i].Spec.Timescale != sep.Spec.Timescale || !bytes.Equal(ins[i].Spec.Stsd, sep.Spec.Stsd) {
 			t.Fatalf("track %d: trex %+v / timescale %d, separate %+v / %d", i, ins[i].Trex, ins[i].Spec.Timescale, sep.Trex, sep.Spec.Timescale)
 		}
 	}
 	if ins[0].Spec.Width != 160 || ins[1].Spec.Width != 0 {
 		t.Fatalf("video width %d, audio width %d", ins[0].Spec.Width, ins[1].Spec.Width)
-	}
-	if _, err := parseInit(init); err == nil || !strings.Contains(err.Error(), "2 tracks, want 1") {
-		t.Fatalf("parseInit of a muxed init = %v, want the single-track refusal", err)
 	}
 }
 
@@ -71,8 +65,7 @@ func TestParseFragmentMuxed(t *testing.T) {
 	ins, _ := ParseInits(init)
 	vi, vs := fixtureSegments(t, fixtureTracks[0])
 	ai, as := fixtureSegments(t, fixtureTracks[1])
-	vin, _ := parseInit(vi)
-	ain, _ := parseInit(ai)
+	vin, ain := oneInit(t, vi), oneInit(t, ai)
 	for n, seg := range segs {
 		got := make([]Fragment, 2)
 		var err error
