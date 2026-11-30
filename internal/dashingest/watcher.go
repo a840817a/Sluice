@@ -211,67 +211,46 @@ func (w *Watcher) Rediscover(repKeys []string) {
 // rediscoverStatic pushes the segments of static MPD p for the
 // representations want names that are not on disk.
 func (w *Watcher) rediscoverStatic(ctx context.Context, p *imdp.ParsedMPD, want map[string]bool) {
-	for _, t := range w.unstored(ctx, p, want) {
+	tasks, _ := w.unstored(ctx, p, time.Now(), want)
+	for _, t := range tasks {
 		if !w.broker.PushPreserving(ctx, t) {
 			return
 		}
 	}
 }
 
-// Unstored returns the segment tasks MPD p lists for the representations
-// repKeys name (queue.RepKey) that are not on disk but lie inside what the
-// watcher's index holds, in presentation order. It enqueues nothing: it is
-// how a channel that no longer ingests, a VOD, finds what to fetch for
-// them, and it must never extend that VOD.
+// Unstored returns the segment tasks p lists at instant at for the
+// representations repKeys name (queue.RepKey) that are not on disk, in
+// presentation order, and those of repKeys whose segments it could not
+// list: a SegmentBase representation whose index could not be read. It
+// enqueues nothing: it is how a channel that no longer ingests, a VOD,
+// finds what to fetch for them.
 //
-// Inside means that a segment's middle falls within the time its period's
-// stored segments span, across every representation: a segment of one
-// track can be missing at the end of a period whose other tracks reach
-// further. p may be dynamic, a live channel's last MPD, which lists every
-// segment up to now; the index bounds those to what the channel ingested.
-func (w *Watcher) Unstored(ctx context.Context, p *imdp.ParsedMPD, repKeys []string) []*queue.SegmentTask {
+// at places a dynamic MPD's live window, so a VOD plans its last MPD at
+// the instant that MPD was planned while the channel ingested
+// (Description.LiveAt), which lists what the VOD covers and nothing the
+// origin added after it. A static MPD lists the same whatever at is.
+func (w *Watcher) Unstored(ctx context.Context, p *imdp.ParsedMPD, at time.Time, repKeys []string) (tasks []*queue.SegmentTask, unlisted []string) {
 	want := make(map[string]bool, len(repKeys))
 	for _, k := range repKeys {
 		want[k] = true
 	}
-	held := heldExtents(w.ci)
-	return slices.DeleteFunc(w.unstored(ctx, p, want), func(t *queue.SegmentTask) bool {
-		e, ok := held[t.PeriodID]
-		if !ok || t.Timescale == 0 {
-			return true
-		}
-		mid := (float64(t.Start) + float64(t.Duration)/2) / float64(t.Timescale)
-		return mid < e.start || mid >= e.end
-	})
+	return w.unstored(ctx, p, at, want)
 }
 
-// extent is a span of media time, in seconds.
-type extent struct{ start, end float64 }
-
-// heldExtents returns, per period ID, the span of media time every segment
-// ci holds there covers, whatever its status.
-func heldExtents(ci *index.ChannelIndex) map[string]extent {
-	out := make(map[string]extent)
-	if ci == nil {
-		return out
+func (w *Watcher) unstored(ctx context.Context, p *imdp.ParsedMPD, at time.Time, want map[string]bool) ([]*queue.SegmentTask, []string) {
+	mpdURL := w.cfg.Origin.SourceURL
+	fetches := slices.DeleteFunc(segmentBaseFetches(p, mpdURL, w.channelID), func(f sidxFetch) bool { return !want[f.repKey] })
+	indexes := w.fetchIndexes(ctx, fetches)
+	var unlisted []string
+	for rk, res := range indexes {
+		if res.err != nil {
+			unlisted = append(unlisted, rk)
+		}
 	}
-	ci.ForEachRep(func(ref index.RepRef, rep *index.RepresentationState) {
-		for _, s := range rep.Held() {
-			start, end := s.StartSec(), s.EndSec()
-			e, ok := out[ref.PeriodID]
-			if !ok {
-				e = extent{start, end}
-			}
-			e.start, e.end = min(e.start, start), max(e.end, end)
-			out[ref.PeriodID] = e
-		}
-	})
-	return out
-}
-
-func (w *Watcher) unstored(ctx context.Context, p *imdp.ParsedMPD, want map[string]bool) []*queue.SegmentTask {
+	pl := planMPD(planInput{mpd: p, mpdURL: mpdURL, channelID: w.channelID, now: at, indexes: indexes})
 	var out []*queue.SegmentTask
-	for _, t := range w.discoverTasks(ctx, p, time.Now(), nil).tasks {
+	for _, t := range pl.tasks {
 		if !want[t.RepKey()] {
 			continue
 		}
@@ -281,7 +260,7 @@ func (w *Watcher) unstored(ctx context.Context, p *imdp.ParsedMPD, want map[stri
 			out = append(out, t)
 		}
 	}
-	return out
+	return out, unlisted
 }
 
 // UpstreamType reports the presentation type of the most recently fetched MPD

@@ -99,6 +99,13 @@ func ChannelOriginMPDPath(dataDir, channelID string) string {
 	return filepath.Join(ChannelDir(dataDir, channelID), OriginMPDFileName)
 }
 
+// ChannelOriginMPDTimePath is where a DASH channel keeps the instant its
+// last origin MPD was planned at, as RFC 3339 text: what a dynamic one
+// listed then is what its VOD covers.
+func ChannelOriginMPDTimePath(dataDir, channelID string) string {
+	return filepath.Join(ChannelDir(dataDir, channelID), "origin.mpd.at")
+}
+
 // PeriodOriginMPDPath is where a DASH channel keeps the last origin MPD that
 // listed period periodID, so the period can still be described once the
 // origin's MPD no longer lists it. ScanChannel skips it, as it skips every

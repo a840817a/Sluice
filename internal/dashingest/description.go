@@ -40,6 +40,8 @@ type Description struct {
 	saved map[string]string
 	live  *imdp.ParsedMPD
 	raw   []byte
+	// liveAt is the instant live was planned at (LiveAt).
+	liveAt time.Time
 }
 
 // NewDescription returns the empty description of channel channelID, whose
@@ -68,10 +70,17 @@ func RestoreDescription(dataDir, channelID string, ci *index.ChannelIndex) (*Des
 	if err != nil {
 		return nil, fmt.Errorf("origin MPD %s unreadable: %w", store.OriginMPDFileName, err)
 	}
+	// Without the instant, a dynamic MPD cannot say what it listed; a
+	// static one needs none.
+	var at time.Time
+	if text, err := os.ReadFile(store.ChannelOriginMPDTimePath(dataDir, channelID)); err == nil {
+		at, _ = time.Parse(time.RFC3339Nano, strings.TrimSpace(string(text)))
+	}
 	d := NewDescription(dataDir, channelID, ci)
 	d.mu.Lock()
 	d.live = d.rename(p, nil, time.Time{})
 	d.raw = raw
+	d.liveAt = at
 	d.mu.Unlock()
 	return d, nil
 }
@@ -89,7 +98,7 @@ func RestoreDescription(dataDir, channelID string, ci *index.ChannelIndex) (*Des
 func (d *Description) Accept(raw []byte, p *imdp.ParsedMPD, held func(repKey string) uint64, now time.Time) *imdp.ParsedMPD {
 	d.mu.Lock()
 	out := d.rename(p, held, now)
-	d.live, d.raw = out, raw
+	d.live, d.raw, d.liveAt = out, raw, now
 	toSave := d.periodsToSave(out)
 	d.mu.Unlock()
 	d.savePeriodMPDs(toSave, raw)
@@ -104,16 +113,32 @@ func (d *Description) Live() *imdp.ParsedMPD {
 	return d.live
 }
 
-// Persist saves the origin MPD Live was parsed from where RestoreDescription
-// reads it back.
+// LiveAt is the instant Live was planned at: the now its Accept was given,
+// or what Persist saved of it for a restored one. A dynamic Live lists, at
+// that instant, what the channel ingested from it. It is zero before an
+// Accept, and for a restored description whose instant was not saved.
+func (d *Description) LiveAt() time.Time {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.liveAt
+}
+
+// Persist saves the origin MPD Live was parsed from, and the instant it was
+// planned at, where RestoreDescription reads them back.
 func (d *Description) Persist() error {
 	d.mu.Lock()
-	raw := d.raw
+	raw, at := d.raw, d.liveAt
 	d.mu.Unlock()
 	if len(raw) == 0 {
 		return errors.New("no origin MPD")
 	}
-	return store.WriteDurable(store.ChannelOriginMPDPath(d.dataDir, d.channelID), raw, 0o644)
+	if err := store.WriteDurable(store.ChannelOriginMPDPath(d.dataDir, d.channelID), raw, 0o644); err != nil {
+		return err
+	}
+	if at.IsZero() {
+		return nil
+	}
+	return store.WriteDurable(store.ChannelOriginMPDTimePath(d.dataDir, d.channelID), []byte(at.UTC().Format(time.RFC3339Nano)+"\n"), 0o644)
 }
 
 // VOD returns the MPD a VOD channel's DASH manifests are generated from: Live,

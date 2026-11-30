@@ -53,8 +53,8 @@ var cencReps = []cencRep{
 // the variant's manifest.mpd with the representation IDs shortened and with
 // edit applied; edit can change between requests. A path stored in extra
 // ("rep/file") is served from there instead, honouring Range. Requests are
-// counted by path (requests), and a path hold names is answered only once it
-// is released.
+// counted by path (requests), a path hold names is answered only once it
+// is released, and a path stored in gone is answered 404.
 type cencOrigin struct {
 	srv     *httptest.Server
 	variant string
@@ -62,6 +62,7 @@ type cencOrigin struct {
 	extra   sync.Map
 	hits    sync.Map // path → *atomic.Int32
 	holds   sync.Map // path → chan struct{}
+	gone    sync.Map // path → struct{}: answered 404
 }
 
 func startCENCOrigin(t *testing.T, variant string, edit func(string) string) *cencOrigin {
@@ -89,6 +90,10 @@ func startCENCOrigin(t *testing.T, variant string, edit func(string) string) *ce
 		path := strings.TrimPrefix(r.URL.Path, "/")
 		n, _ := o.hits.LoadOrStore(path, new(atomic.Int32))
 		n.(*atomic.Int32).Add(1)
+		if _, ok := o.gone.Load(path); ok {
+			http.NotFound(w, r)
+			return
+		}
 		if c, ok := o.holds.Load(path); ok {
 			<-c.(chan struct{})
 		}

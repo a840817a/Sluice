@@ -118,22 +118,31 @@ func TestRediscoverDynamicCoversTheWindow(t *testing.T) {
 	}
 }
 
-// Unstored offers only what lies inside the time the index holds of a
-// period, whichever representation holds it: v1's segments 2 to 4 span 2 s
-// to 8 s, so v0's segments 2 to 4 are offered and 1 and 5 are not, though
-// the MPD lists them and none is on disk.
-func TestUnstoredStaysInsideHeldExtent(t *testing.T) {
-	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
-	for n := int64(2); n <= 4; n++ {
-		ci.Commit(index.RepRef{PeriodID: "p0", ASID: "0", RepID: "v1", MediaType: "video"},
-			index.SegmentState{SegNo: uint64(n), StartPTS: 2 * (n - 1), EndPTS: 2 * n, Timescale: 1})
+// Unstored plans a dynamic MPD at the instant it is given, not at the wall
+// clock: an MPD addressed by SegmentTemplate@duration lists the segments
+// available then, and none the origin added since.
+func TestUnstoredPlansAtTheGivenInstant(t *testing.T) {
+	ast := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	p, err := imdp.Parse([]byte(`<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="2026-01-01T00:00:00Z" minimumUpdatePeriod="PT2S" timeShiftBufferDepth="PT600S">
+  <Period id="p0" start="PT0S">
+    <AdaptationSet mimeType="video/mp4">
+      <SegmentTemplate timescale="1" duration="2" startNumber="1" initialization="init.mp4" media="$Number$.m4s"/>
+      <Representation id="v0" bandwidth="1"/>
+    </AdaptationSet>
+  </Period>
+</MPD>`))
+	if err != nil {
+		t.Fatal(err)
 	}
-	w := NewWatcher(config.Config{Store: config.StoreConfig{DataDir: t.TempDir()}}, "ch", nil, ci, queue.NewBroker(10))
+	w := NewWatcher(config.Config{Store: config.StoreConfig{DataDir: t.TempDir()}}, "ch", nil,
+		index.NewChannelIndex(index.PublishImmediately, index.Retention{}), queue.NewBroker(10))
+	tasks, unlisted := w.Unstored(context.Background(), p, ast.Add(10*time.Second), []string{queue.RepKey("ch", "p0", "0", "v0")})
 	var got []uint64
-	for _, task := range w.Unstored(context.Background(), staticMPD(t), []string{queue.RepKey("ch", "p0", "0", "v0")}) {
+	for _, task := range tasks {
 		got = append(got, task.SegNo)
 	}
-	if !slices.Equal(got, []uint64{2, 3, 4}) {
-		t.Errorf("Unstored offered v0's segments %v, want 2 to 4", got)
+	if !slices.Equal(got, []uint64{1, 2, 3, 4, 5, 6}) || len(unlisted) != 0 {
+		t.Errorf("Unstored at 10 s offered %v (unlisted %v), want segments 1 to 6, as a poll then lists", got, unlisted)
 	}
 }

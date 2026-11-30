@@ -476,7 +476,8 @@ func warningOf(ws []Warning, kind string) (Warning, bool) {
 // KID joins the AdaptationSet's missing_key warning and the representation
 // is retriable for that KID's key, and for no other. Once the key is added
 // the KID leaves the warning at once, though the representation stays
-// retriable until a segment of it decrypts with the key.
+// retriable, even after a segment of it decrypts with the key, until
+// Refetched says a VOD holds all of it.
 func TestSegmentRotationToMissingKey(t *testing.T) {
 	r := decryptedVideo(t, t.TempDir(), videoKey, rotKey)
 	as := ASKey{"p0", "0"}
@@ -515,8 +516,12 @@ func TestSegmentRotationToMissingKey(t *testing.T) {
 	if !bytes.Equal(mdat(t, seg), mdat(t, readFixture(t, "clear", "video", "avc1", "seg-1.m4s"))) {
 		t.Error("decrypted samples differ from the clear fixture's")
 	}
+	if got := reoffered(r, missing); !slices.Equal(got, v0) {
+		t.Errorf("reoffered %v after one segment decrypted, want v0: the others may still be missing", got)
+	}
+	r.Refetched(v0)
 	if got := reoffered(r, missing); len(got) != 0 {
-		t.Errorf("reoffered %v, want none once a segment decrypted with the key", got)
+		t.Errorf("reoffered %v, want none once Refetched", got)
 	}
 }
 
@@ -542,7 +547,8 @@ func TestKeyUnmatchedClearsWhenASegmentUsesTheKey(t *testing.T) {
 
 // The withheld KIDs are kept in decrypt.json, without a key: a restart
 // reports the missing_key warning again and still knows what to retry, and
-// one restarted with the key held has nothing left to report.
+// one restarted with the key held reports nothing but still lists the
+// representation as retriable, until Refetched clears it on disk too.
 func TestWithheldSurvivesLoad(t *testing.T) {
 	dir := t.TempDir()
 	r := decryptedVideo(t, dir, videoKey)
@@ -576,8 +582,16 @@ func TestWithheldSurvivesLoad(t *testing.T) {
 	if ws := withKey.Warnings(nil, true); len(ws) != 0 {
 		t.Errorf("load with the key held: warnings %+v, want none", ws)
 	}
-	if got := reoffered(withKey, missing); len(got) != 0 {
-		t.Errorf("load with the key held: reoffered %v, want none", got)
+	v0 := []string{queue.RepKey("c", "p0", "0", "v0")}
+	if got := withKey.Retriable(); !slices.Equal(got, v0) {
+		t.Errorf("load with the key held: Retriable %v, want v0", got)
+	}
+	withKey.Refetched(v0)
+	if got := withKey.Retriable(); len(got) != 0 {
+		t.Errorf("after Refetched: Retriable %v, want none", got)
+	}
+	if got := loadedRegistry(t, dir, videoKey, missingKey).Retriable(); len(got) != 0 {
+		t.Errorf("load after Refetched: Retriable %v, want none", got)
 	}
 }
 

@@ -73,10 +73,11 @@ type asState struct {
 	RefusedKIDs map[string][]cenc.KID `json:"refused_kids,omitempty"`
 	// Withheld lists, per representation, the KIDs its segments rotated to
 	// with no key held, so those segments were dropped unstored
-	// (DecryptSegment). A KID leaves it once a segment of the
-	// representation decrypts with its key. It is kept on disk so a restart
-	// still reports the missing_key warning and knows what to retry when
-	// the key arrives.
+	// (DecryptSegment). A KID leaves it once its key is held and a VOD
+	// holds every segment it lists of the representation (Refetched); while
+	// its key is held it is no warning, only what to fetch again. It is
+	// kept on disk so a restart still reports the missing_key warning and
+	// knows what to retry when the key arrives.
 	Withheld map[string][]cenc.KID `json:"withheld,omitempty"`
 }
 
@@ -117,11 +118,9 @@ type Registry struct {
 	// AddKeys ends an entry when it adds a key for one of those KIDs, or
 	// adds any key for an entry that lists none.
 	failed map[ASKey][]cenc.KID
-	// unwithheld holds the representations whose withheld KIDs load found
-	// keys for, so dropped from their state though not yet from
-	// decrypt.json, each with its AdaptationSet's directory (Retriable,
-	// Refetched).
-	unwithheld map[refusedRep]string
+	// asDirs holds the directory of each AdaptationSet whose decrypt.json
+	// lists a withheld or refused representation, for Refetched.
+	asDirs map[ASKey]string
 	// wake holds a pending wake-up of the converter (nudge).
 	wake chan struct{}
 	// wakeOnStore holds the representations whose init prepareInit found
@@ -160,7 +159,7 @@ func newRegistry(dataDir, channelID string, keys cenc.KeySet) *Registry {
 		notes:       make(map[warningKey]Warning),
 		seen:        make(map[cenc.KID]bool),
 		failed:      make(map[ASKey][]cenc.KID),
-		unwithheld:  make(map[refusedRep]string),
+		asDirs:      make(map[ASKey]string),
 		wake:        make(chan struct{}, 1),
 		wakeOnStore: make(map[repKey]bool),
 		locks:       make(map[ASKey]*sync.Mutex),
@@ -229,9 +228,9 @@ func (r *Registry) AddKeys(keys []cenc.Key, reoffer func(repKeys []string)) {
 
 // Retriable lists, as queue.RepKey, the representations worth fetching
 // again with the keys the registry holds: those AddKeys would offer had
-// each held key just been added, and those whose segments were withheld
-// for a KID load found a key for. Keys added while the channel was stopped
-// are found this way when it starts again.
+// each held key just been added. Keys added while the channel was stopped
+// are found this way when it starts again, as are those whose fetch into a
+// VOD has not yet stored everything (Refetched).
 func (r *Registry) Retriable() []string {
 	r.mu.RLock()
 	held := make([]cenc.KID, 0, len(r.keys))
@@ -239,50 +238,90 @@ func (r *Registry) Retriable() []string {
 		held = append(held, kid)
 	}
 	retriable := r.retriable(held)
-	for rep := range r.unwithheld {
-		if !slices.Contains(retriable, rep) {
-			retriable = append(retriable, rep)
-		}
-	}
 	r.mu.RUnlock()
 	return r.repKeys(retriable)
 }
 
-// Refetched reports that what Retriable listed of repKeys was fetched
-// again, or found nothing left to fetch. The withheld KIDs load dropped for
-// them leave decrypt.json too, so the next start does not list them again.
-// A failure to write is logged: that start only fetches again.
+// Refetched reports that every segment a VOD lists for the representations
+// repKeys name is now stored. The KIDs they were withheld or refused for
+// whose keys are held leave their state and decrypt.json, so Retriable
+// lists them no more; a KID still without a key stays. Until then a
+// representation keeps them, whatever of it was stored, so the next start
+// tries again. A failure to write is logged: that start only tries again.
 func (r *Registry) Refetched(repKeys []string) {
-	dirs := make(map[ASKey]string)
-	r.mu.Lock()
-	for rep, dir := range r.unwithheld {
-		if slices.Contains(repKeys, queue.RepKey(r.channelID, rep.AS.PeriodID, rep.AS.ASID, rep.RepID)) {
-			dirs[rep.AS] = dir
-			delete(r.unwithheld, rep)
+	want := make(map[string]bool, len(repKeys))
+	for _, k := range repKeys {
+		want[k] = true
+	}
+	var ases []ASKey
+	r.mu.RLock()
+	for as, st := range r.decrypted {
+		for _, m := range []map[string][]cenc.KID{st.Withheld, st.RefusedKIDs} {
+			for id := range m {
+				if want[queue.RepKey(r.channelID, as.PeriodID, as.ASID, id)] && !slices.Contains(ases, as) {
+					ases = append(ases, as)
+				}
+			}
 		}
 	}
-	r.mu.Unlock()
-	for as, dir := range dirs {
-		r.rewriteState(as, dir)
+	r.mu.RUnlock()
+	for _, as := range ases {
+		r.settle(as, want)
 	}
 }
 
-// rewriteState writes as's state, as the registry holds it, to its
-// decrypt.json in dir.
-func (r *Registry) rewriteState(as ASKey, dir string) {
+// settle drops from as's withheld and refused KIDs of the representations
+// want names those whose keys are held, and writes decrypt.json if that
+// changed anything.
+func (r *Registry) settle(as ASKey, want map[string]bool) {
 	// Every writer of a decrypted AdaptationSet's decrypt.json holds its
 	// lock, so the state read under it stays current until written.
 	defer r.asLock(as)()
 	r.mu.RLock()
 	st, ok := r.decrypted[as]
+	dir := r.asDirs[as]
+	changed := false
+	var next asState
+	if ok && dir != "" {
+		next = st.clone()
+		for _, m := range []map[string][]cenc.KID{next.Withheld, next.RefusedKIDs} {
+			for id, kids := range m {
+				if !want[queue.RepKey(r.channelID, as.PeriodID, as.ASID, id)] {
+					continue
+				}
+				n := len(kids)
+				left := slices.DeleteFunc(kids, func(k cenc.KID) bool { _, held := r.keys[k]; return held })
+				if len(left) == n {
+					continue
+				}
+				changed = true
+				if len(left) == 0 {
+					delete(m, id)
+				} else {
+					m[id] = left
+				}
+			}
+		}
+	}
 	r.mu.RUnlock()
-	if !ok {
+	if !changed {
 		return
 	}
-	if err := writeState(dir, st); err != nil {
+	if err := writeState(dir, next); err != nil {
 		slog.Warn("withheld segments fetched but still recorded on disk", "channel", r.channelID,
 			"period", as.PeriodID, "as", as.ASID, "err", err)
+		return
 	}
+	r.mu.Lock()
+	r.decrypted[as] = next
+	r.mu.Unlock()
+}
+
+// noteDir records dir as the directory of as (asDirs).
+func (r *Registry) noteDir(as ASKey, dir string) {
+	r.mu.Lock()
+	r.asDirs[as] = dir
+	r.mu.Unlock()
 }
 
 // repKeys names reps as queue.RepKey does.
@@ -441,25 +480,15 @@ func (r *Registry) loadAS(key ASKey, as store.ASDir) {
 			st.Reps = make(map[string]cenc.TrackProtection)
 		}
 		r.mu.Lock()
-		// A KID whose key arrived while the channel was stopped leaves the
-		// state: this run's ingest offers the withheld segments again, as
-		// for any segment not stored, and a VOD fetches those its
-		// representation lists in Retriable. Its file entry goes with the
-		// next write.
-		for id, kids := range st.Withheld {
+		// A KID whose key arrived while the channel was stopped stays: this
+		// run's ingest offers the withheld segments again, as for any
+		// segment not stored, and a VOD fetches them (Retriable) until
+		// Refetched says it holds them all. Warnings leave it out.
+		for _, kids := range st.Withheld {
 			r.markSeen(kids)
-			n := len(kids)
-			kids = slices.DeleteFunc(kids, func(k cenc.KID) bool { _, ok := r.keys[k]; return ok })
-			if len(kids) < n {
-				r.unwithheld[refusedRep{AS: key, RepID: id}] = as.Reps[0].ASDir()
-			}
-			if len(kids) == 0 {
-				delete(st.Withheld, id)
-			} else {
-				st.Withheld[id] = kids
-			}
 		}
 		r.decrypted[key] = st
+		r.asDirs[key] = as.Reps[0].ASDir()
 		for _, tp := range st.Reps {
 			r.markSeen(tp.KIDs())
 		}
@@ -626,6 +655,7 @@ func (r *Registry) addRep(key ASKey, task *queue.SegmentTask, st asState, orig [
 	r.markSeen(d.kids)
 	r.mu.Unlock()
 	asDir := location(r.dataDir, r.channelID, task).ASDir()
+	r.noteDir(key, asDir)
 	wasRefused := slices.Contains(st.Refused, task.RepID)
 	if d.warning != nil {
 		refusal := fmt.Errorf("representation %s cannot join decrypted AdaptationSet %s: %s", task.RepID, key.ASID, d.warning.Message)
@@ -847,11 +877,19 @@ func (r *Registry) segmentFailed(task *queue.SegmentTask, err error) {
 // segmentDecrypted reports that a segment of task's representation was
 // decrypted with the keys of kids, which a fragment's own seig sample group
 // can name though no init does: they count as used (key_unmatched). A KID
-// the representation's segments were withheld for leaves its withheld list.
-func (r *Registry) segmentDecrypted(task *queue.SegmentTask, kids []cenc.KID) {
-	r.updateWithheld(task, func(held []cenc.KID) []cenc.KID {
-		return slices.DeleteFunc(held, func(k cenc.KID) bool { return slices.Contains(kids, k) })
-	}, kids)
+// the representation's segments were withheld for stays withheld: one
+// decrypted segment says nothing of the others, so only Refetched, once a
+// VOD holds every segment, ends it.
+func (r *Registry) segmentDecrypted(_ *queue.SegmentTask, kids []cenc.KID) {
+	r.mu.RLock()
+	unseen := slices.ContainsFunc(kids, func(k cenc.KID) bool { return !r.seen[k] })
+	r.mu.RUnlock()
+	if !unseen {
+		return
+	}
+	r.mu.Lock()
+	r.markSeen(kids)
+	r.mu.Unlock()
 }
 
 // updateWithheld replaces the withheld KIDs of task's representation with
@@ -899,7 +937,9 @@ func (r *Registry) updateWithheld(task *queue.SegmentTask, change func([]cenc.KI
 	} else {
 		next.Withheld[task.RepID] = after
 	}
-	if err := writeState(location(r.dataDir, r.channelID, task).ASDir(), next); err != nil {
+	dir := location(r.dataDir, r.channelID, task).ASDir()
+	r.noteDir(as, dir)
+	if err := writeState(dir, next); err != nil {
 		// The warning still says what is withheld; only a restart forgets.
 		slog.Warn("withheld segments not recorded on disk", "channel", r.channelID,
 			"period", as.PeriodID, "as", as.ASID, "rep", task.RepID, "err", err)
