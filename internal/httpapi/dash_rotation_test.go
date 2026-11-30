@@ -113,12 +113,16 @@ func TestDASHDecryptKeyRotation(t *testing.T) {
 
 	t.Run("key held", func(t *testing.T) {
 		o, f := start(t, cencVideoKey, cencAudioKey, cencRotationKey)
-		waitFor(t, "video segment 4 to be served", func() bool { return servedClear(f, o, 4) })
-		for n := 1; n <= 4; n++ {
-			if !servedClear(f, o, n) {
-				t.Errorf("video segment %d not served", n)
+		// Segments are fetched in parallel and published as each lands, so
+		// segment 4 being served says nothing about 1 to 3: wait for all.
+		waitFor(t, "video segments 1 to 4 to be served", func() bool {
+			for n := 1; n <= 4; n++ {
+				if !servedClear(f, o, n) {
+					return false
+				}
 			}
-		}
+			return true
+		})
 		if ws := decryptWarningsOf(f); len(ws) != 0 {
 			t.Errorf("decrypt warnings = %+v, want none", ws)
 		}
