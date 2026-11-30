@@ -968,7 +968,7 @@ test('every ref cardView writes exists in the card template', () => {
   const statuses = [
     { running: false, mode: 'live', actions: ['restart'] },
     { running: true, mode: 'live', actions: all },
-    { running: true, mode: 'live', progress, actions: all, source_status: { upstream_type: 'dynamic' } },
+    { running: true, mode: 'live', progress, actions: all, source_status: { origin_type: 'dynamic' } },
     { running: true, mode: 'live', progress: { ...progress, source_error: { stage: 's', message: 'm' } }, actions: all },
     { running: true, mode: 'static_ingesting', progress, actions: all, source_status: { poll_targets: 2, ended_targets: 1 } },
     { running: true, mode: 'static_ingesting', progress: { ...progress, total_capped: true }, actions: all },

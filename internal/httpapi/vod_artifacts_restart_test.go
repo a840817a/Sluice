@@ -134,12 +134,12 @@ func TestRestoredDASHVODWithoutOriginMPDIsVODFailed(t *testing.T) {
 	}
 	origin.Close()
 
-	upstream := filepath.Join(dataDir, id, "origin.mpd")
-	saved, err := os.ReadFile(upstream)
+	originMPD := filepath.Join(dataDir, id, "origin.mpd")
+	saved, err := os.ReadFile(originMPD)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(upstream); err != nil {
+	if err := os.Remove(originMPD); err != nil {
 		t.Fatal(err)
 	}
 	periodMPDs, err := filepath.Glob(filepath.Join(dataDir, id, "periods", "*", "origin.mpd"))
@@ -153,11 +153,11 @@ func TestRestoredDASHVODWithoutOriginMPDIsVODFailed(t *testing.T) {
 	}
 
 	f = f.reboot()
-	failedForUpstream := func() bool {
+	failedForOrigin := func() bool {
 		s := f.status(id)
 		return s.Mode == "vod_failed" && len(s.VODWarnings) == 1 && strings.Contains(s.VODWarnings[0], "origin.mpd")
 	}
-	if !failedForUpstream() {
+	if !failedForOrigin() {
 		t.Fatalf("after restart: mode %q, vod_warnings %q; want vod_failed naming origin.mpd", f.status(id).Mode, f.status(id).VODWarnings)
 	}
 	if code, body := f.get("/v1/channels/" + id + "/manifest.mpd"); code == http.StatusOK {
@@ -171,9 +171,9 @@ func TestRestoredDASHVODWithoutOriginMPDIsVODFailed(t *testing.T) {
 		}
 	}
 	retry()
-	waitFor(t, "the retry without the MPD to fail", failedForUpstream)
+	waitFor(t, "the retry without the MPD to fail", failedForOrigin)
 
-	if err := os.WriteFile(upstream, saved, 0o644); err != nil {
+	if err := os.WriteFile(originMPD, saved, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	retry()

@@ -110,7 +110,7 @@ type ChannelStatus struct {
 // decides when a channel transitions to VOD: the MPD's presentation type for
 // DASH, and the EXT-X-ENDLIST count across poll targets for HLS.
 type SourceStatus struct {
-	UpstreamType string `json:"upstream_type,omitempty"` // DASH: "dynamic" | "static"
+	OriginType   string `json:"origin_type,omitempty"`   // DASH: "dynamic" | "static"
 	EndedTargets int    `json:"ended_targets,omitempty"` // HLS: playlists that reached ENDLIST
 	PollTargets  int    `json:"poll_targets,omitempty"`  // HLS: playlists being polled
 }
