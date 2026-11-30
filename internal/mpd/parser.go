@@ -187,16 +187,6 @@ type ParsedSegmentBase struct {
 	InitRange                 string // byte range of the init (moov) segment, e.g. "0-698"
 }
 
-// segmentDuration returns the duration of one segment in seconds.
-// Uses the fixed Duration field for number-based templates.
-// For timeline-based templates returns 0 (caller must compute per-entry).
-func (t *ParsedSegmentTemplate) segmentDuration() time.Duration {
-	if t.Duration == 0 || t.Timescale == 0 {
-		return 0
-	}
-	return time.Duration(float64(t.Duration) / float64(t.Timescale) * float64(time.Second))
-}
-
 // effectiveTemplate returns a merged SegmentTemplate: rep-level fields take
 // precedence, but any zero-value fields fall back to the AdaptationSet level.
 // This handles the common pattern where timescale sits on the AdaptationSet
@@ -564,7 +554,6 @@ func parseAdaptationSet(as *gompeg.AdaptationSet, idx int, rawCPs []string, ext 
 	if as.Lang != nil {
 		pas.Lang = *as.Lang
 	}
-	pas.MediaType = inferMediaType(as.MimeType, as.ContentType)
 	if len(as.BaseURL) > 0 {
 		pas.BaseURL = as.BaseURL[0].Value
 		for _, bu := range as.BaseURL[1:] {
@@ -587,6 +576,11 @@ func parseAdaptationSet(as *gompeg.AdaptationSet, idx int, rawCPs []string, ext 
 		pr := parseRepresentation(&rep, as.MimeType, extRep)
 		pas.Representations = append(pas.Representations, pr)
 	}
+	var asCodecs string
+	if as.Codecs != nil {
+		asCodecs = *as.Codecs
+	}
+	pas.MediaType = inferMediaType(as.MimeType, as.ContentType, asCodecs, pas.Representations)
 	return pas, nil
 }
 
@@ -683,7 +677,11 @@ func xsdDateTimeToTime(dt *xsd.DateTime) time.Time {
 	return time.Time(*dt)
 }
 
-func inferMediaType(mimeType string, contentType *string) MediaType {
+// inferMediaType classifies an AdaptationSet. Its own contentType and
+// mimeType decide first. Otherwise each Representation is classified by its
+// mimeType, or for application/mp4 by its codecs (the AdaptationSet's when it
+// has none), and the AdaptationSet takes their type only if all agree.
+func inferMediaType(mimeType string, contentType *string, asCodecs string, reps []*ParsedRepresentation) MediaType {
 	if contentType != nil {
 		switch *contentType {
 		case "video":
@@ -694,6 +692,54 @@ func inferMediaType(mimeType string, contentType *string) MediaType {
 			return MediaText
 		}
 	}
+	if mt := mediaTypeOfMime(mimeType); mt != MediaUnknown {
+		return mt
+	}
+	agreed := MediaUnknown
+	for i, r := range reps {
+		mt := mediaTypeOfMime(r.MimeType)
+		if mt == MediaUnknown && r.MimeType == "application/mp4" {
+			codecs := r.Codecs
+			if codecs == "" {
+				codecs = asCodecs
+			}
+			mt = mediaTypeOfCodecs(codecs)
+		}
+		if mt == MediaUnknown || (i > 0 && mt != agreed) {
+			return MediaUnknown
+		}
+		agreed = mt
+	}
+	return agreed
+}
+
+// codecMediaTypes maps the sample entry that starts an RFC 6381 codec string
+// to its media type.
+var codecMediaTypes = map[string]MediaType{
+	"avc1": MediaVideo, "avc3": MediaVideo, "hvc1": MediaVideo, "hev1": MediaVideo,
+	"av01": MediaVideo, "vp08": MediaVideo, "vp09": MediaVideo,
+	"mp4a": MediaAudio, "ac-3": MediaAudio, "ec-3": MediaAudio, "ac-4": MediaAudio,
+	"opus": MediaAudio, "Opus": MediaAudio, "flac": MediaAudio, "fLaC": MediaAudio,
+	"stpp": MediaText, "wvtt": MediaText,
+}
+
+// mediaTypeOfCodecs returns the media type every codec in a codecs attribute
+// names, or MediaUnknown when one is unrecognised or they name different
+// types.
+func mediaTypeOfCodecs(codecs string) MediaType {
+	agreed := MediaUnknown
+	for i, c := range strings.Split(codecs, ",") {
+		entry, _, _ := strings.Cut(strings.TrimSpace(c), ".")
+		mt, ok := codecMediaTypes[entry]
+		if !ok || (i > 0 && mt != agreed) {
+			return MediaUnknown
+		}
+		agreed = mt
+	}
+	return agreed
+}
+
+func mediaTypeOfMime(mimeType string) MediaType {
 	switch {
 	case strings.HasPrefix(mimeType, "video/"):
 		return MediaVideo

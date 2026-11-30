@@ -54,13 +54,13 @@ func (s dashSource) Run(ctx context.Context) error { return s.w.Run(ctx) }
 
 // FinishedAsset is the manifest's presentation type.
 func (s dashSource) FinishedAsset() bool {
-	return s.w.UpstreamType() == string(imdp.PresentationStatic)
+	return s.w.OriginType() == string(imdp.PresentationStatic)
 }
 
 // Status is nil before the first MPD fetch.
 func (s dashSource) Status() *SourceStatus {
-	if t := s.w.UpstreamType(); t != "" {
-		return &SourceStatus{UpstreamType: t}
+	if t := s.w.OriginType(); t != "" {
+		return &SourceStatus{OriginType: t}
 	}
 	return nil
 }

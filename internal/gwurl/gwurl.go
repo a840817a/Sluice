@@ -139,14 +139,9 @@ func InitURL(base, channelID, periodID, repID string) string {
 }
 
 // KeyProxyBaseURL is the prefix a key ID is appended to, and therefore must
-// never end in a slash — KeyURL and the HLS playlist both join with "/".
+// never end in a slash — the HLS playlist joins it with "/".
 func KeyProxyBaseURL(base, channelID string) string {
 	return Base(base) + "/v1/channels/" + channelID + "/key"
-}
-
-// KeyURL is one AES-128 content key, addressed by its published key ID.
-func KeyURL(base, channelID, keyID string) string {
-	return KeyProxyBaseURL(base, channelID) + "/" + keyID
 }
 
 // LicenseURL is a channel's DRM license proxy for one DRM system

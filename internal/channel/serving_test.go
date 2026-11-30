@@ -61,29 +61,15 @@ func TestServingResolvesIndex(t *testing.T) {
 	}
 }
 
-func TestServingModePredicates(t *testing.T) {
-	tests := []struct {
-		mode                ChannelMode
-		isVOD, isStaticIngs bool
-	}{
-		{ModeLive, false, false},
-		{ModeTransitioning, false, false},
-		{ModeVOD, true, false},
-		{ModeStaticIngesting, false, true},
-		{ModeVODFailed, false, false},
-	}
-
-	for _, tc := range tests {
+// Serving carries the mode the runtime is in, so a handler branching on
+// Serving().Mode sees the same mode the lifecycle reached.
+func TestServingCarriesMode(t *testing.T) {
+	for _, mode := range []ChannelMode{ModeLive, ModeTransitioning, ModeVOD, ModeStaticIngesting, ModeVODFailed} {
 		rt := newRuntime("", Config{}, &ingestPipeline{index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})})
-		driveMode(t, rt, tc.mode)
-		sv := rt.Serving()
+		driveMode(t, rt, mode)
 
-		if sv.IsVOD() != tc.isVOD {
-			t.Errorf("mode %v: IsVOD() = %v, want %v", tc.mode, sv.IsVOD(), tc.isVOD)
-		}
-		if sv.IsStaticIngesting() != tc.isStaticIngs {
-			t.Errorf("mode %v: IsStaticIngesting() = %v, want %v",
-				tc.mode, sv.IsStaticIngesting(), tc.isStaticIngs)
+		if got := rt.Serving().Mode; got != mode {
+			t.Errorf("Serving().Mode = %v, want %v", got, mode)
 		}
 	}
 }

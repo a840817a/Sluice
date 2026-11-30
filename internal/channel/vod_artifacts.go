@@ -43,10 +43,6 @@ type vodAsset struct {
 // dir is the channel's directory, where its VOD files live.
 func (v vodAsset) dir(channelID string) string { return store.ChannelDir(v.dataDir, channelID) }
 
-func (v vodAsset) path(channelID, file string) string {
-	return filepath.Join(v.dir(channelID), file)
-}
-
 // checkpointSource makes the source's own restart state durable: for HLS its
 // variant description and, in passthrough, the keys the VOD still needs. It
 // may fetch keys over the network, so the transition runs it before configMu

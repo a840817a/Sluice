@@ -121,27 +121,6 @@ func (s *fmp4Source) Load(ctx context.Context, seg int, payload bool) ([]Fragmen
 	return out, nil
 }
 
-// newFMP4Track returns the Track of a single-track fMP4 Representation:
-// init and every segment-level init must have exactly one trak.
-func newFMP4Track(init []byte, segs []FMP4Segment) (Track, error) {
-	first, err := parseInit(init)
-	if err != nil {
-		return nil, fmt.Errorf("init: %w", err)
-	}
-	for i, s := range segs {
-		if s.Init != nil && !bytes.Equal(s.Init, init) {
-			if _, err := parseInit(s.Init); err != nil {
-				return nil, fmt.Errorf("segment %d init: %w", i, err)
-			}
-		}
-	}
-	src, err := newFMP4Source(init, segs, []string{first.Spec.Handler})
-	if err != nil {
-		return nil, err
-	}
-	return Group(src)[0], nil
-}
-
 // NewFMP4Tracks returns one Track per handler type in roles ("vide", "soun",
 // ...), in that order, for a Representation whose inits may carry several
 // traks (muxed audio and video). Each role takes the first trak of its
@@ -154,9 +133,4 @@ func NewFMP4Tracks(init []byte, segs []FMP4Segment, roles []string) ([]Track, er
 		return nil, err
 	}
 	return Group(src), nil
-}
-
-// bytesLoader returns a loader for in-memory segment bytes.
-func bytesLoader(b []byte) func(context.Context, bool) ([]byte, error) {
-	return func(context.Context, bool) ([]byte, error) { return b, nil }
 }

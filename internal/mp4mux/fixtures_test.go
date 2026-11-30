@@ -59,11 +59,34 @@ func fixtureTrackOf(t testing.TB, ft fixtureTrack, stretch func(i int) int) Trac
 		}
 		fs = append(fs, FMP4Segment{Stretch: st, Load: bytesLoader(s)})
 	}
-	tr, err := newFMP4Track(init, fs)
-	if err != nil {
-		t.Fatalf("newFMP4Track: %v", err)
+	return singleTrack(t, init, fs)
+}
+
+// bytesLoader returns a loader for in-memory segment bytes.
+func bytesLoader(b []byte) func(context.Context, bool) ([]byte, error) {
+	return func(context.Context, bool) ([]byte, error) { return b, nil }
+}
+
+// oneInit parses the init segment of a single-track fixture.
+func oneInit(t testing.TB, data []byte) *Init {
+	t.Helper()
+	ins, err := ParseInits(data)
+	if err != nil || len(ins) != 1 {
+		t.Fatalf("ParseInits = %d tracks, %v; want one track", len(ins), err)
 	}
-	return tr
+	return ins[0]
+}
+
+// singleTrack returns the Track of a single-track fixture Representation,
+// built the way production builds one: NewFMP4Tracks with the init's own
+// handler as the only role.
+func singleTrack(t testing.TB, init []byte, fs []FMP4Segment) Track {
+	t.Helper()
+	trs, err := NewFMP4Tracks(init, fs, []string{oneInit(t, init).Spec.Handler})
+	if err != nil {
+		t.Fatalf("NewFMP4Tracks: %v", err)
+	}
+	return trs[0]
 }
 
 // mux plans and writes tracks into memory.

@@ -43,8 +43,8 @@ func TestDASHSourceAnswersFromTheMPD(t *testing.T) {
 		wantStatus   *SourceStatus
 	}{
 		{"before the first fetch", "", false, nil},
-		{"live", imdp.PresentationDynamic, false, &SourceStatus{UpstreamType: "dynamic"}},
-		{"finished asset", imdp.PresentationStatic, true, &SourceStatus{UpstreamType: "static"}},
+		{"live", imdp.PresentationDynamic, false, &SourceStatus{OriginType: "dynamic"}},
+		{"finished asset", imdp.PresentationStatic, true, &SourceStatus{OriginType: "static"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := dashingest.NewWatcher(gocfg.Config{}, "c", nil, index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), nil)

@@ -263,12 +263,12 @@ func (w *Watcher) unstored(ctx context.Context, p *imdp.ParsedMPD, at time.Time,
 	return out, unlisted
 }
 
-// UpstreamType reports the presentation type of the most recently fetched MPD
+// OriginType reports the presentation type of the most recently fetched MPD
 // ("dynamic" or "static"), or "" before the first fetch.
 //
 // It is the DASH answer to the same question EndListProgress answers for HLS:
 // has the origin declared the stream finished yet.
-func (w *Watcher) UpstreamType() string {
+func (w *Watcher) OriginType() string {
 	p := w.desc.Live()
 	if p == nil {
 		return ""
