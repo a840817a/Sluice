@@ -38,6 +38,7 @@ import (
 	"github.com/a840817a/sluice/internal/cenc"
 	"github.com/a840817a/sluice/internal/queue"
 	"github.com/a840817a/sluice/internal/store"
+	"github.com/a840817a/sluice/internal/validate"
 )
 
 // StateFileName is the file in an AdaptationSet directory that records it as
@@ -78,8 +79,14 @@ type asState struct {
 	// VOD stores it and has republished its manifests (Refetched); while
 	// its keys are held it is no warning, only what to fetch again. It is
 	// kept on disk so a restart still reports the missing_key warning and
-	// knows what to fetch when the key arrives.
+	// knows what to fetch when the key arrives. In memory it is in
+	// Registry.records, and these fields are empty.
 	Withheld map[string][]withheldSegment `json:"withheld,omitempty"`
+	// WithheldKIDs lists, per representation, KIDs its segments were
+	// withheld for with no segment recorded: what a decrypt.json of an
+	// earlier format said. They keep the missing_key warning and offer the
+	// representation again when their key is added, which ends them.
+	WithheldKIDs map[string][]cenc.KID `json:"withheld_kids,omitempty"`
 }
 
 // FetchInit fetches the init segment ref locates from the origin.
@@ -123,12 +130,27 @@ type Registry struct {
 	// registry loaded or withheld a segment of, which with its ASKey
 	// places its directory.
 	mediaTypes map[ASKey]string
-	// dirty holds the AdaptationSets whose withheld segments changed since
-	// their decrypt.json was last written (Flush).
-	dirty map[ASKey]bool
-	// withheldCap, when not 0, is the most withheld segments kept per
-	// representation (BoundWithheld).
-	withheldCap int
+	// records holds each decrypted AdaptationSet's withheld segments by
+	// representation (asState.Withheld).
+	records map[ASKey]map[string]*repRecord
+	// seq counts the changes to each AdaptationSet's state and records,
+	// and written the last of them its decrypt.json holds (writeAS).
+	seq, written map[ASKey]uint64
+	// dirty holds the AdaptationSets changed since their decrypt.json was
+	// last written (Flush), and failing those whose last write failed.
+	dirty, failing map[ASKey]bool
+	// trackTS holds the track timescale of representations a withheld
+	// segment may need to be timed in (mediaSpan).
+	trackTS map[repKey]uint32
+	// bound, when not 0, bounds withheld records by the channel's
+	// retention and to that many per representation (BoundWithheld), and
+	// trimmedAt holds, per period, the
+	// retention cutoff they were last trimmed at.
+	bound     int
+	trimmedAt map[string]float64
+	// flushedBytes is the size of the largest decrypt.json the last Flush
+	// wrote, which spaces the next (RunFlusher).
+	flushedBytes atomic.Int64
 	// wake holds a pending wake-up of the converter (nudge).
 	wake chan struct{}
 	// wakeOnStore holds the representations whose init prepareInit found
@@ -141,6 +163,8 @@ type Registry struct {
 	// initLocks keep a conversion's swap from overlapping the storing of an
 	// init of the same AdaptationSet (holdInit).
 	initLocks map[ASKey]*sync.RWMutex
+	// fileLocks order the writes of each decrypt.json (writeAS).
+	fileLocks map[ASKey]*sync.Mutex
 }
 
 // repKey names one representation of an AdaptationSet.
@@ -168,11 +192,18 @@ func newRegistry(dataDir, channelID string, keys cenc.KeySet) *Registry {
 		seen:        make(map[cenc.KID]bool),
 		failed:      make(map[ASKey][]cenc.KID),
 		mediaTypes:  make(map[ASKey]string),
+		records:     make(map[ASKey]map[string]*repRecord),
+		seq:         make(map[ASKey]uint64),
+		written:     make(map[ASKey]uint64),
 		dirty:       make(map[ASKey]bool),
+		failing:     make(map[ASKey]bool),
+		trackTS:     make(map[repKey]uint32),
+		trimmedAt:   make(map[string]float64),
 		wake:        make(chan struct{}, 1),
 		wakeOnStore: make(map[repKey]bool),
 		locks:       make(map[ASKey]*sync.Mutex),
 		initLocks:   make(map[ASKey]*sync.RWMutex),
+		fileLocks:   make(map[ASKey]*sync.Mutex),
 	}
 	for kid, k := range keys {
 		r.keys[kid] = k
@@ -226,6 +257,7 @@ func (r *Registry) AddKeys(keys []cenc.Key, reoffer func(repKeys []string)) {
 		}
 	}
 	retriable := r.retriable(added)
+	r.dropHeldLegacy()
 	r.mu.Unlock()
 	r.keyEpoch.Add(1)
 	r.nudge()
@@ -283,9 +315,11 @@ func (r *Registry) retriable(added []cenc.KID) []refusedRep {
 				out = append(out, refusedRep{AS: as, RepID: id})
 			}
 		}
-		for id, segs := range st.Withheld {
+	}
+	for as, reps := range r.records {
+		for id, rec := range reps {
 			rep := refusedRep{AS: as, RepID: id}
-			if intersects(withheldKIDs(segs), added) && !slices.Contains(out, rep) {
+			if rec.needsAny(added) && !slices.Contains(out, rep) {
 				out = append(out, rep)
 			}
 		}
@@ -394,9 +428,8 @@ func (r *Registry) loadAS(key ASKey, as store.ASDir) {
 		// A segment whose keys arrived while the channel was stopped stays
 		// recorded until a VOD has stored it (Refetchable, Refetched).
 		// Warnings leave its KIDs out.
-		for _, segs := range st.Withheld {
-			r.markSeen(withheldKIDs(segs))
-		}
+		r.loadWithheld(key, st)
+		st.Withheld, st.WithheldKIDs = nil, nil
 		r.decrypted[key] = st
 		r.mediaTypes[key] = as.MediaType
 		for _, tp := range st.Reps {
@@ -575,16 +608,21 @@ func (r *Registry) addRep(key ASKey, task *queue.SegmentTask, st asState, orig [
 	r.mu.RUnlock()
 	r.mu.Lock()
 	r.markSeen(d.kids)
+	r.mediaTypes[key] = task.MediaType
+	// The timescale a segment of it withheld while it is refused is timed
+	// in (SegmentAbandoned).
+	if ts, err := validate.TimescaleFromInitBytes(orig); err == nil {
+		r.trackTS[repKey{key, task.RepID}] = ts
+	}
 	r.mu.Unlock()
-	asDir := location(r.dataDir, r.channelID, task).ASDir()
 	wasRefused := slices.Contains(st.Refused, task.RepID)
 	if d.warning != nil {
 		missing := slices.Clone(d.missing)
 		refusal := &RefusedError{RepID: task.RepID, ASID: key.ASID, Reason: d.warning.Message, KIDs: missing}
-		next := st
 		var err error
+		changed := false
 		if !wasRefused || !slices.Equal(st.RefusedKIDs[task.RepID], missing) {
-			next = st.clone()
+			next := st.clone()
 			if !wasRefused {
 				next.Refused = append(next.Refused, task.RepID)
 			}
@@ -592,22 +630,28 @@ func (r *Registry) addRep(key ASKey, task *queue.SegmentTask, st asState, orig [
 				next.RefusedKIDs = make(map[string][]cenc.KID)
 			}
 			next.RefusedKIDs[task.RepID] = missing
-			if err = writeState(asDir, next); err != nil {
-				// The refusal still holds; only a restart forgets it.
+			changed = true
+			r.mu.Lock()
+			r.decrypted[key] = next
+			r.touch(key)
+			r.mu.Unlock()
+		}
+		// The warning is recorded with the refusal, and the view of the
+		// representation changes with it, so whoever sees the warning also
+		// sees the representation hidden; a missing_key one follows from it.
+		if d.warning.Kind != KindMissingKey {
+			r.record(key, *d.warning)
+		}
+		if !wasRefused {
+			r.generation.Add(1)
+		}
+		if changed {
+			if _, err = r.writeAS(key); err != nil {
+				// The refusal still holds, and the flusher retries the
+				// write; only a restart before that forgets it.
 				slog.Warn("refused representation not recorded on disk", "channel", r.channelID,
 					"period", key.PeriodID, "as", key.ASID, "rep", task.RepID, "err", err)
 			}
-		}
-		r.mu.Lock()
-		r.decrypted[key] = next
-		// The warning is recorded with the refusal, so whoever sees it also
-		// sees the representation hidden; a missing_key one follows from it.
-		if d.warning.Kind != KindMissingKey {
-			r.recordLocked(key, *d.warning)
-		}
-		r.mu.Unlock()
-		if !wasRefused {
-			r.generation.Add(1)
 		}
 		return errors.Join(refusal, err)
 	}
@@ -624,16 +668,18 @@ func (r *Registry) addRep(key ASKey, task *queue.SegmentTask, st asState, orig [
 	if len(next.RefusedKIDs) == 0 {
 		next.RefusedKIDs = nil
 	}
-	if err := writeState(asDir, next); err != nil {
-		return err
-	}
 	r.mu.Lock()
 	r.decrypted[key] = next
+	r.touch(key)
+	r.mu.Unlock()
 	if wasRefused {
 		r.generation.Add(1)
 	}
-	r.mu.Unlock()
-	return nil
+	// Stored in memory first: an init refused for a write that failed would
+	// be offered again and find the representation accepted, so the clear
+	// init is stored while the flusher retries the write.
+	_, err := r.writeAS(key)
+	return err
 }
 
 // missingOf returns the missing_key warning of decrypted AdaptationSet as,
@@ -662,13 +708,13 @@ func (r *Registry) missingOf(as ASKey, st asState) (Warning, bool) {
 			refused = append(refused, id)
 		}
 	}
-	for id, segs := range st.Withheld {
+	for id, rec := range r.records[as] {
 		// A refused representation's segments are withheld for the KIDs
 		// it was refused for, which its refusal already names.
 		if slices.Contains(st.Refused, id) {
 			continue
 		}
-		if note(withheldKIDs(segs)) {
+		if note(rec.kidList()) {
 			withheld = append(withheld, id)
 		}
 	}
@@ -683,8 +729,7 @@ func (r *Registry) missingOf(as ASKey, st asState) (Warning, bool) {
 // clone returns a copy of st that shares nothing with it.
 func (st asState) clone() asState {
 	out := asState{Reps: make(map[string]cenc.TrackProtection, len(st.Reps)+1), URLVersion: st.URLVersion,
-		Refused: slices.Clone(st.Refused), RefusedKIDs: cloneKIDLists(st.RefusedKIDs),
-		Withheld: cloneWithheld(st.Withheld)}
+		Refused: slices.Clone(st.Refused), RefusedKIDs: cloneKIDLists(st.RefusedKIDs)}
 	for id, p := range st.Reps {
 		out.Reps[id] = p
 	}
@@ -773,28 +818,28 @@ func (r *Registry) DecryptSegment(task *queue.SegmentTask, seg []byte) error {
 		return k, ok
 	})
 	if err != nil {
-		r.segmentFailed(task, err)
+		r.segmentFailed(task, seg, err)
 		return err
 	}
 	r.segmentDecrypted(used)
 	return nil
 }
 
-// SegmentAbandoned reports that task's segment was dropped unstored because
-// its init could not be made usable, for err. When err is a refusal for
-// want of keys (RefusedError), the segment is withheld for them as a
+// SegmentAbandoned reports that task's segment, fetched as data, was dropped
+// unstored because its init could not be made usable, for err. When err is
+// a refusal for want of keys (RefusedError), the segment is withheld for them as a
 // segment that rotates to them is, so a VOD fetches it once they are held.
-func (r *Registry) SegmentAbandoned(task *queue.SegmentTask, err error) {
+func (r *Registry) SegmentAbandoned(task *queue.SegmentTask, data []byte, err error) {
 	refused := (*RefusedError)(nil)
 	if !errors.As(err, &refused) || len(refused.KIDs) == 0 {
 		return
 	}
-	r.withhold(task, refused.KIDs)
+	r.withhold(task, data, refused.KIDs)
 }
 
 // segmentFailed records why a segment of task's representation was not
 // decrypted.
-func (r *Registry) segmentFailed(task *queue.SegmentTask, err error) {
+func (r *Registry) segmentFailed(task *queue.SegmentTask, seg []byte, err error) {
 	as := asKeyOf(task)
 	mk := (*cenc.MissingKeyError)(nil)
 	if !errors.As(err, &mk) {
@@ -806,7 +851,7 @@ func (r *Registry) segmentFailed(task *queue.SegmentTask, err error) {
 			Message: fmt.Sprintf("segment %d of representation %s not decrypted: %v", task.SegNo, task.RepID, err)})
 		return
 	}
-	r.withhold(task, mk.KIDs)
+	r.withhold(task, seg, mk.KIDs)
 }
 
 // segmentDecrypted reports that a segment was decrypted with the keys of
@@ -915,12 +960,18 @@ func repDirsHoldFiles(asDir string) bool {
 }
 
 func writeState(asDir string, st asState) error {
+	_, err := writeStateSize(asDir, st)
+	return err
+}
+
+// writeStateSize is writeState, returning the bytes written.
+func writeStateSize(asDir string, st asState) (int, error) {
 	data, err := json.Marshal(st)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if err := store.WriteDurable(filepath.Join(asDir, StateFileName), data, 0o644); err != nil {
-		return fmt.Errorf("write decrypt state: %w", err)
+		return 0, fmt.Errorf("write decrypt state: %w", err)
 	}
-	return nil
+	return len(data), nil
 }

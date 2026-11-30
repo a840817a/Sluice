@@ -10,30 +10,47 @@ import (
 	"github.com/a840817a/sluice/internal/queue"
 )
 
-// A VOD of a channel that deleted what it aged out holds nothing before
-// the oldest segment it publishes of an AdaptationSet, so a segment
-// withheld more than a ring before then is not fetched into it: it would
-// come back alone before a gap. One closer may have been withheld before
-// the first one stored and is kept, as are those past the newest one, what
-// the VOD lacks. An AdaptationSet the VOD publishes nothing of is judged by
-// its period, and a period it publishes nothing of is not judged.
+// A VOD of a channel that deleted what it aged out holds, of a period, what
+// it publishes and the withheld segments that adjoin it by media time,
+// directly or through each other: those withheld before the first segment
+// stored, past the last, or in a gap. An older block, a period the VOD
+// holds nothing of, are not fetched into it: they would come back alone
+// before a gap. Time decides, not segment numbers, which AdaptationSets
+// count differently, so an AdaptationSet the VOD publishes nothing of is
+// judged by the period's other ones.
 func TestBeforeVOD(t *testing.T) {
 	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
-	seg := func(n uint64) index.SegmentState {
-		return index.SegmentState{SegNo: n, StartPTS: int64(n) * 2, EndPTS: int64(n)*2 + 2, Timescale: 1}
+	var video []index.SegmentState
+	for n := uint64(50); n <= 55; n++ {
+		video = append(video, index.SegmentState{SegNo: n, StartPTS: int64(2 * n), EndPTS: int64(2*n + 2), Timescale: 1})
 	}
-	indextest.Publish(t, ci, indextest.Segs(index.RepRef{PeriodID: "p", ASID: "0", RepID: "v", MediaType: index.MediaVideo}, seg(500), seg(501))...)
-	indextest.Publish(t, ci, indextest.Segs(index.RepRef{PeriodID: "p", ASID: "1", RepID: "a", MediaType: index.MediaAudio}, seg(400))...)
-	task := func(period, as string, n uint64) *queue.SegmentTask {
-		return &queue.SegmentTask{PeriodID: period, ASID: as, RepID: "r", SegNo: n}
+	indextest.Publish(t, ci, indextest.Segs(index.RepRef{PeriodID: "p", ASID: "0", RepID: "v", MediaType: index.MediaVideo}, video...)...)
+
+	type when struct{ start, end float64 }
+	spans := map[string]when{}
+	task := func(period, as string, n uint64, start, end float64) *queue.SegmentTask {
+		t := &queue.SegmentTask{PeriodID: period, ASID: as, RepID: "r" + as, SegNo: n}
+		if end > 0 {
+			spans[t.Key()] = when{start, end}
+		}
+		return t
+	}
+	span := func(t *queue.SegmentTask) (float64, float64, bool) {
+		w, ok := spans[t.Key()]
+		return w.start, w.end, ok
+	}
+	audio := func(n uint64) *queue.SegmentTask {
+		return task("p", "1", n, 2.048*float64(n-1), 2.048*float64(n))
 	}
 	withheld := []*queue.SegmentTask{
-		task("p", "0", 10), task("p", "0", 379), task("p", "0", 380), task("p", "0", 600),
-		task("p", "1", 279), task("p", "1", 280),
-		task("p", "2", 279), task("p", "2", 300),
-		task("gone", "0", 5),
+		// Video: 30 is an old block; 48 and 49 lead up to 50; 60 trails.
+		task("p", "0", 30, 60, 62), task("p", "0", 48, 96, 98), task("p", "0", 49, 98, 100), task("p", "0", 60, 120, 122),
+		task("p", "0", 61, 0, 0),
+		// Audio, all withheld, numbered lower than video for the same time.
+		audio(10), audio(11), audio(49), audio(50), audio(54),
+		task("gone", "0", 5, 10, 12),
 	}
-	inside, outside := beforeVOD(withheld, ci.Snapshot())
+	inside, outside := beforeVOD(withheld, ci.Snapshot(), span)
 	key := func(ts []*queue.SegmentTask) []string {
 		var out []string
 		for _, t := range ts {
@@ -41,10 +58,10 @@ func TestBeforeVOD(t *testing.T) {
 		}
 		return out
 	}
-	if got, want := key(inside), []string{"p/0/380", "p/0/600", "p/1/280", "p/2/300", "gone/0/5"}; !slices.Equal(got, want) {
+	if got, want := key(inside), []string{"p/0/48", "p/0/49", "p/0/60", "p/0/61", "p/1/49", "p/1/50", "p/1/54"}; !slices.Equal(got, want) {
 		t.Errorf("inside = %v, want %v", got, want)
 	}
-	if got, want := key(outside), []string{"p/0/10", "p/0/379", "p/1/279", "p/2/279"}; !slices.Equal(got, want) {
+	if got, want := key(outside), []string{"gone/0/5", "p/0/30", "p/1/10", "p/1/11"}; !slices.Equal(got, want) {
 		t.Errorf("outside = %v, want %v", got, want)
 	}
 }

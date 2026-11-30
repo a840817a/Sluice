@@ -195,38 +195,9 @@ func (in *Intake) Store(ctx context.Context, task *queue.SegmentTask, data []byt
 	// The index has expired what this commit pushed out of the window or the
 	// ring; delete the files it reports, holding none of its locks.
 	removeFiles(committed.Removed)
-	in.inits.protection.Stored(task, func() uint64 { return in.retainedFrom(task) })
+	in.inits.protection.Stored(task, in.ci.RetainedSince)
 
 	return Outcome{Stored: true, New: committed.New, Published: committed.Published, Bytes: len(data)}
-}
-
-// retainedFrom is retainedFrom of what the index holds of task's
-// representation.
-func (in *Intake) retainedFrom(task *queue.SegmentTask) uint64 {
-	rep := in.ci.FindRep(task.PeriodID, task.ASID, task.RepID)
-	if rep == nil {
-		return 0
-	}
-	return retainedFrom(rep.Held())
-}
-
-// retainedFrom is the segment number below which a bounded index has let go
-// of a representation's segments, given what it holds of it in number
-// order: past the newest one it expired, or, once its ring is full, from
-// the oldest one it holds, which pushed older ones out. It is 0 while the
-// index has let go of nothing, so a segment withheld before the first one
-// stored is not taken for one that aged out.
-func retainedFrom(held []index.SegmentState) uint64 {
-	var from uint64
-	for _, s := range held {
-		if s.Status == index.StatusExpired {
-			from = max(from, s.SegNo+1)
-		}
-	}
-	if len(held) >= index.LiveRingCapacity {
-		from = max(from, held[0].SegNo)
-	}
-	return from
 }
 
 // removeFiles deletes the segment files at paths. A file already gone is

@@ -620,10 +620,10 @@ func TestSegmentAbandonedForARefusalIsWithheld(t *testing.T) {
 	if refused := (*RefusedError)(nil); !errors.As(err, &refused) || !slices.Equal(refused.KIDs, []cenc.KID{mustKey(t, audioKey).KID}) {
 		t.Fatalf("prepareInit = %v, want a RefusedError for the audio KID", err)
 	}
-	r.SegmentAbandoned(r1, fmt.Errorf("init unavailable after 3 attempts: %w", err))
+	r.SegmentAbandoned(r1, nil, fmt.Errorf("init unavailable after 3 attempts: %w", err))
 	other := task("r1")
 	other.SegNo = 6
-	r.SegmentAbandoned(other, errors.New("init unavailable: 404"))
+	r.SegmentAbandoned(other, nil, errors.New("init unavailable: 404"))
 	if ws := r.Warnings(nil, true); len(ws) != 1 || strings.Contains(ws[0].Message, "withheld") {
 		t.Errorf("warnings = %+v, want one missing_key naming r1 as refused only", ws)
 	}

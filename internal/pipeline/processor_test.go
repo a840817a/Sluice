@@ -117,12 +117,13 @@ type keyedInits struct {
 	stored    atomic.Uint64
 }
 
-func (p *keyedInits) Abandoned(task *queue.SegmentTask, _ error) { p.abandoned.Store(task.SegNo) }
+func (p *keyedInits) Abandoned(task *queue.SegmentTask, _ []byte, _ error) {
+	p.abandoned.Store(task.SegNo)
+}
 
-// Stored records the segment Stored was last told of, and where the index
-// still holds the representation from, as segment*1000 + from.
-func (p *keyedInits) Stored(task *queue.SegmentTask, from func() uint64) {
-	p.stored.Store(task.SegNo*1000 + from())
+// Stored records the segment Stored was last told of.
+func (p *keyedInits) Stored(task *queue.SegmentTask, _ func(string) (float64, bool)) {
+	p.stored.Store(task.SegNo)
 }
 
 func (p *keyedInits) StoreInit(_ context.Context, _ *queue.SegmentTask, orig []byte, _ func() bool, _ dashdecrypt.FetchInit, write func([]byte) error) error {
@@ -166,7 +167,7 @@ func TestRunRetriesAnInitOnceKeysAreAdded(t *testing.T) {
 	if rep == nil || len(rep.Published()) != 1 || rep.Published()[0].SegNo != 2 {
 		t.Fatal("the init was not prepared again once keys were added")
 	}
-	if got := pr.stored.Load(); got != 2000 {
-		t.Errorf("protection told of stored segment %d from %d, want 2 from 0: nothing was let go of", got/1000, got%1000)
+	if got := pr.stored.Load(); got != 2 {
+		t.Errorf("protection told of stored segment %d, want 2", got)
 	}
 }

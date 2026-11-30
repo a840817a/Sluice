@@ -1,6 +1,9 @@
 package index
 
-import "time"
+import (
+	"math"
+	"time"
+)
 
 // liveRingCapacity is how many segments a bounded index holds per
 // representation. A segment pushed out of a full ring has left the index
@@ -111,6 +114,35 @@ func (ci *ChannelIndex) retain(ps *PeriodState, evicted *SegmentState) []string 
 		q.drained = true
 	}
 	return removed
+}
+
+// RetainedSince reports, for period id of a bounded index, the media time
+// in seconds before which retain lets the period's segments go: the start
+// of its window at the latest live edge it reached, 0 with no window, or
+// +Inf once it let the whole period go. It reports false for an unbounded
+// index, a period it does not know, and one with no live edge yet.
+func (ci *ChannelIndex) RetainedSince(id string) (float64, bool) {
+	r := ci.retention
+	if !r.Bounded {
+		return 0, false
+	}
+	ci.mu.RLock()
+	ps, ok := ci.periods[id]
+	ci.mu.RUnlock()
+	if !ok {
+		return 0, false
+	}
+	ci.retainMu.Lock()
+	defer ci.retainMu.Unlock()
+	switch {
+	case ps.drained:
+		return math.Inf(1), true
+	case ps.edgeSec <= 0:
+		return 0, false
+	case r.Window.Depth <= 0:
+		return 0, true
+	}
+	return max(r.Window.StartSec(ps.edgeSec), 0), true
 }
 
 // publishedEdgeSec returns the latest EndSec of the period's published

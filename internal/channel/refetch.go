@@ -5,8 +5,11 @@ package channel
 // would.
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/a840817a/sluice/internal/index"
@@ -135,7 +138,7 @@ func (m *Manager) refetchIntoVOD(ctx context.Context, rt *channelRuntime) {
 	if ret := pipeline.Retention(channelGatewayConfig(m.gwCfg, cfg)); ret.Bounded && ret.DeleteExpired {
 		if vodCI := rt.VODIndex(); vodCI != nil {
 			var outside []*queue.SegmentTask
-			withheld, outside = beforeVOD(withheld, vodCI.Snapshot())
+			withheld, outside = beforeVOD(withheld, vodCI.Snapshot(), rt.decrypt.MediaSpan)
 			if len(outside) > 0 {
 				slog.Info("withheld segments older than the VOD dropped", "channel", rt.ID, "segments", len(outside))
 				rt.decrypt.Refetched(outside)
@@ -203,40 +206,66 @@ func (m *Manager) refetchIntoVOD(ctx context.Context, rt *channelRuntime) {
 }
 
 // beforeVOD splits withheld into the segments a VOD can hold and those it
-// cannot: numbered more than a bounded index's ring below the oldest
-// segment snap publishes of their AdaptationSet, or of their period when it
-// publishes none of that AdaptationSet. No ring that held what the VOD
-// publishes also held such a segment, so it aged out before them. One
-// closer than that is kept, since nothing tells a segment withheld before
-// the first one stored from one that aged out, and so is one past the
-// newest (segments withheld up to the end are what the VOD lacks) and one
-// of a period snap publishes nothing of.
-func beforeVOD(withheld []*queue.SegmentTask, snap index.Snapshot) (inside, outside []*queue.SegmentTask) {
-	type asRef struct{ period, as string }
-	lowAS := make(map[asRef]uint64)
-	lowPeriod := make(map[string]uint64)
+// cannot, by media time, as span reports it (Registry.MediaSpan). Of a
+// period, the VOD holds what it publishes, of any AdaptationSet, and what
+// adjoins that, directly or through other withheld segments of the period:
+// a segment withheld before the first one stored, up to the end, or in a
+// gap. One that ends before that run starts is a block the channel had
+// already let go of, which would come back alone before a gap; so is every
+// segment of a period the VOD publishes nothing of. A segment whose time
+// was not recorded is kept.
+func beforeVOD(withheld []*queue.SegmentTask, snap index.Snapshot, span func(*queue.SegmentTask) (start, end float64, ok bool)) (inside, outside []*queue.SegmentTask) {
+	// A segment adjoins the next if it ends this close before it starts:
+	// track clocks and segment durations do not line up to the sample.
+	const slack = 0.5
+	first := make(map[string]float64)
 	snap.ForEachRep(func(ref index.RepRef, published []index.SegmentState) {
 		for _, s := range published {
-			k := asRef{ref.PeriodID, ref.ASID}
-			if v, ok := lowAS[k]; !ok || s.SegNo < v {
-				lowAS[k] = s.SegNo
-			}
-			if v, ok := lowPeriod[ref.PeriodID]; !ok || s.SegNo < v {
-				lowPeriod[ref.PeriodID] = s.SegNo
+			if v, ok := first[ref.PeriodID]; !ok || s.StartSec() < v {
+				first[ref.PeriodID] = s.StartSec()
 			}
 		}
 	})
+	type timed struct {
+		t          *queue.SegmentTask
+		start, end float64
+	}
+	byPeriod := make(map[string][]timed)
 	for _, t := range withheld {
-		low, ok := lowAS[asRef{t.PeriodID, t.ASID}]
+		start, end, ok := span(t)
 		if !ok {
-			low, ok = lowPeriod[t.PeriodID]
-		}
-		if ok && t.SegNo+index.LiveRingCapacity < low {
-			outside = append(outside, t)
-		} else {
 			inside = append(inside, t)
+			continue
+		}
+		byPeriod[t.PeriodID] = append(byPeriod[t.PeriodID], timed{t, start, end})
+	}
+	for p, ts := range byPeriod {
+		frontier, held := first[p]
+		if !held {
+			for _, x := range ts {
+				outside = append(outside, x.t)
+			}
+			continue
+		}
+		// Latest first, so each kept segment can carry the run back.
+		slices.SortFunc(ts, func(a, b timed) int { return cmp.Compare(b.start, a.start) })
+		for _, x := range ts {
+			if x.end+slack >= frontier {
+				inside = append(inside, x.t)
+				frontier = min(frontier, x.start)
+			} else {
+				outside = append(outside, x.t)
+			}
 		}
 	}
+	byTask := func(a, b *queue.SegmentTask) int {
+		if c := strings.Compare(a.RepKey(), b.RepKey()); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.SegNo, b.SegNo)
+	}
+	slices.SortFunc(inside, byTask)
+	slices.SortFunc(outside, byTask)
 	return inside, outside
 }
 
