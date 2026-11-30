@@ -27,7 +27,7 @@ func seg(segNo uint64) index.SegmentState {
 // statusIndex builds an index with two periods, mixed statuses:
 //
 //	p0/AS 0/v0: 2 published, 1 committed
-//	p0/AS 1/a0: 1 published, 1 expired
+//	p0/AS 1/a0: 2 published, 1 expired
 //	p1/AS 0/v0: 1 committed
 func statusIndex(t *testing.T) *index.ChannelIndex {
 	t.Helper()

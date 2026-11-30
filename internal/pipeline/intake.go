@@ -69,12 +69,6 @@ type Intake struct {
 	sidecarAppends map[string]int
 }
 
-// NewIntake returns an Intake storing channelID's segments under cfg's data
-// directory and committing them to ci.
-func NewIntake(cfg config.Config, channelID string, ci *index.ChannelIndex) *Intake {
-	return newIntake(cfg, channelID, ci, newInitPreparer(cfg, ci))
-}
-
 func newIntake(cfg config.Config, channelID string, ci *index.ChannelIndex, inits *initPreparer) *Intake {
 	return &Intake{
 		cfg:            cfg,
