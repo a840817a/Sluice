@@ -210,19 +210,38 @@ func (w *Watcher) Rediscover(repKeys []string) {
 // rediscoverStatic pushes the segments of static MPD p for the
 // representations want names that are not on disk.
 func (w *Watcher) rediscoverStatic(ctx context.Context, p *imdp.ParsedMPD, want map[string]bool) {
+	for _, t := range w.unstored(ctx, p, want) {
+		if !w.broker.PushPreserving(ctx, t) {
+			return
+		}
+	}
+}
+
+// Unstored returns the segment tasks static MPD p lists for the
+// representations repKeys name (queue.RepKey) that are not on disk, in
+// presentation order. It enqueues nothing: it is how a channel that no
+// longer ingests, a VOD, finds what to fetch for them.
+func (w *Watcher) Unstored(ctx context.Context, p *imdp.ParsedMPD, repKeys []string) []*queue.SegmentTask {
+	want := make(map[string]bool, len(repKeys))
+	for _, k := range repKeys {
+		want[k] = true
+	}
+	return w.unstored(ctx, p, want)
+}
+
+func (w *Watcher) unstored(ctx context.Context, p *imdp.ParsedMPD, want map[string]bool) []*queue.SegmentTask {
+	var out []*queue.SegmentTask
 	for _, t := range w.discoverTasks(ctx, p, time.Now(), nil).tasks {
 		if !want[t.RepKey()] {
 			continue
 		}
 		loc := store.RepLocation{DataDir: w.cfg.Store.DataDir, ChannelID: w.channelID,
 			PeriodID: t.PeriodID, MediaType: t.MediaType, ASID: t.ASID, RepID: t.RepID}
-		if store.SegmentOnDisk(loc.Dir(), t.SegNo) {
-			continue
-		}
-		if !w.broker.PushPreserving(ctx, t) {
-			return
+		if !store.SegmentOnDisk(loc.Dir(), t.SegNo) {
+			out = append(out, t)
 		}
 	}
+	return out
 }
 
 // UpstreamType reports the presentation type of the most recently fetched MPD

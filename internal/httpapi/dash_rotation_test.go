@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"encoding/xml"
 	"fmt"
 	"net/http"
 	"os"
@@ -239,40 +240,110 @@ func TestDASHDecryptStaticKeyRotation(t *testing.T) {
 	})
 }
 
-// The procedure the README gives for a VOD: segments withheld before the
-// transition stay holes when the key is added, and a restore to live
-// fetches them, so the next transition holds them.
-func TestDASHDecryptStaticKeyRotationAfterVOD(t *testing.T) {
-	o, release := rotatingStaticOrigin(t)
-	release()
-	f := newFixture(t)
-	f.createChannel("c", cencChannelConfig(o, cencVideoKey, cencAudioKey))
-	f.waitMode("c", ch.ModeVOD.String())
-	if _, ok := missingKeyWarning(decryptWarningsOf(f)); !ok {
-		t.Fatalf("warnings = %+v, want missing_key", decryptWarningsOf(f))
+// videoTimeline counts the segments the video Representation's
+// SegmentTimeline names in a served DASH manifest.
+func videoTimeline(t *testing.T, mpd []byte) int {
+	t.Helper()
+	var doc struct {
+		Reps []struct {
+			ID       string `xml:"id,attr"`
+			Timeline []struct {
+				R int `xml:"r,attr"`
+			} `xml:"SegmentTemplate>SegmentTimeline>S"`
+		} `xml:"Period>AdaptationSet>Representation"`
 	}
-	addKeys(f, cencRotationKey)
-	stays(t, "video segments 3 and 4 unserved by a VOD that ingested nothing", 300*time.Millisecond, func() bool {
-		for _, n := range []int{3, 4} {
-			if code, _ := f.get(segmentURL(cencReps[0], n)); code == http.StatusOK {
-				return false
-			}
+	if err := xml.Unmarshal(mpd, &doc); err != nil {
+		t.Fatalf("parse manifest: %v\n%s", err, mpd)
+	}
+	n := 0
+	for _, r := range doc.Reps {
+		if r.ID != cencReps[0].id {
+			continue
 		}
-		return true
-	})
+		for _, s := range r.Timeline {
+			n += s.R + 1
+		}
+	}
+	return n
+}
 
-	postAdmin(f, "restore-to-live", http.StatusOK)
-	waitFor(t, "video segments 3 and 4 to be served", func() bool { return servedClear(f, o, 3) && servedClear(f, o, 4) })
-	postAdmin(f, "transition-to-vod", http.StatusAccepted)
-	f.waitMode("c", ch.ModeVOD.String())
+// waitRefetchedIntoVOD waits until the VOD channel c serves video segments 3
+// and 4 clear, reports no decrypt warning, and both its served manifest and
+// the one it saved name all four video segments.
+func waitRefetchedIntoVOD(f *fixture, o *cencOrigin) {
+	t := f.t
+	t.Helper()
+	// Segments land in any order: wait for each one asserted.
+	waitFor(t, "video segments 3 and 4 to be served clear", func() bool { return servedClear(f, o, 3) && servedClear(f, o, 4) })
+	f.waitStatus("c", "the missing_key warning to clear", func(st ch.ChannelStatus) bool {
+		_, ok := missingKeyWarning(st.DecryptWarnings)
+		return !ok
+	})
+	waitFor(t, "the served VOD manifest to name four video segments", func() bool {
+		code, mpd := f.get("/v1/channels/c/manifest.mpd")
+		return code == http.StatusOK && videoTimeline(t, mpd) == cencReps[0].segments
+	})
+	waitFor(t, "the saved VOD manifest to name four video segments", func() bool {
+		saved, err := os.ReadFile(filepath.Join(store.ChannelDir(f.DataDir, "c"), "manifest.mpd"))
+		return err == nil && videoTimeline(t, saved) == cencReps[0].segments
+	})
+	if mode := f.status("c").Mode; mode != ch.ModeVOD.String() {
+		t.Errorf("mode = %s, want %s", mode, ch.ModeVOD)
+	}
 	for n := 1; n <= 4; n++ {
 		if !servedClear(f, o, n) {
-			t.Errorf("video segment %d not served by the new VOD", n)
+			t.Errorf("video segment %d not served by the VOD", n)
 		}
 	}
 	if ws := decryptWarningsOf(f); len(ws) != 0 {
 		t.Errorf("decrypt warnings = %+v, want none", ws)
 	}
+}
+
+// A channel that reached VOD with segments withheld for a rotation key
+// fetches them again once the key is added, and its VOD then serves them
+// and names them in its manifests. A channel stopped in VOD is not started
+// by the key: its next start fetches them.
+func TestDASHDecryptStaticKeyRotationAfterVOD(t *testing.T) {
+	reachVOD := func(t *testing.T) (*cencOrigin, *fixture) {
+		o, release := rotatingStaticOrigin(t)
+		release()
+		f := newFixture(t)
+		f.createChannel("c", cencChannelConfig(o, cencVideoKey, cencAudioKey))
+		f.waitMode("c", ch.ModeVOD.String())
+		if _, ok := missingKeyWarning(decryptWarningsOf(f)); !ok {
+			t.Fatalf("warnings = %+v, want missing_key", decryptWarningsOf(f))
+		}
+		code, mpd := f.get("/v1/channels/c/manifest.mpd")
+		if n := videoTimeline(t, mpd); code != http.StatusOK || n != 2 {
+			t.Fatalf("VOD manifest before the key: %d, %d video segments, want 200 and 2", code, n)
+		}
+		return o, f
+	}
+
+	t.Run("running", func(t *testing.T) {
+		o, f := reachVOD(t)
+		audio := o.requests("a/seg-1.m4s")
+		addKeys(f, cencRotationKey)
+		waitRefetchedIntoVOD(f, o)
+		if n := o.requests("a/seg-1.m4s"); n != audio {
+			t.Errorf("audio segment 1 requested %d times after the key, want %d: only the withheld representation is fetched", n, audio)
+		}
+	})
+
+	t.Run("stopped", func(t *testing.T) {
+		o, f := reachVOD(t)
+		if err := f.mgr.Stop("c"); err != nil {
+			t.Fatal(err)
+		}
+		fetched := o.requests("v/seg-3.m4s")
+		addKeys(f, cencRotationKey)
+		stays(t, "the stopped channel stays stopped after the key", 300*time.Millisecond, func() bool {
+			return f.mgr.Get("c") == nil && o.requests("v/seg-3.m4s") == fetched
+		})
+		postAdmin(f, "restart", http.StatusOK)
+		waitRefetchedIntoVOD(f, o)
+	})
 }
 
 // A live channel restarted while segments are withheld reads the withheld

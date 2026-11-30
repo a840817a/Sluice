@@ -117,6 +117,9 @@ type Registry struct {
 	// AddKeys ends an entry when it adds a key for one of those KIDs, or
 	// adds any key for an entry that lists none.
 	failed map[ASKey][]cenc.KID
+	// unwithheld holds the representations whose withheld KIDs load found
+	// keys for, so dropped from their state (Retriable).
+	unwithheld []refusedRep
 	// wake holds a pending wake-up of the converter (nudge).
 	wake chan struct{}
 	// wakeOnStore holds the representations whose init prepareInit found
@@ -218,11 +221,37 @@ func (r *Registry) AddKeys(keys []cenc.Key, reoffer func(repKeys []string)) {
 	if reoffer == nil || len(retriable) == 0 {
 		return
 	}
-	reps := make([]string, len(retriable))
-	for i, rep := range retriable {
-		reps[i] = queue.RepKey(r.channelID, rep.AS.PeriodID, rep.AS.ASID, rep.RepID)
+	reoffer(r.repKeys(retriable))
+}
+
+// Retriable lists, as queue.RepKey, the representations worth fetching
+// again with the keys the registry holds: those AddKeys would offer had
+// each held key just been added, and those whose segments were withheld
+// for a KID load found a key for. Keys added while the channel was stopped
+// are found this way when it starts again.
+func (r *Registry) Retriable() []string {
+	r.mu.RLock()
+	held := make([]cenc.KID, 0, len(r.keys))
+	for kid := range r.keys {
+		held = append(held, kid)
 	}
-	reoffer(reps)
+	retriable := r.retriable(held)
+	for _, rep := range r.unwithheld {
+		if !slices.Contains(retriable, rep) {
+			retriable = append(retriable, rep)
+		}
+	}
+	r.mu.RUnlock()
+	return r.repKeys(retriable)
+}
+
+// repKeys names reps as queue.RepKey does.
+func (r *Registry) repKeys(reps []refusedRep) []string {
+	out := make([]string, len(reps))
+	for i, rep := range reps {
+		out[i] = queue.RepKey(r.channelID, rep.AS.PeriodID, rep.AS.ASID, rep.RepID)
+	}
+	return out
 }
 
 // intersects reports whether any KID of kids is in set.
@@ -372,13 +401,18 @@ func (r *Registry) loadAS(key ASKey, as store.ASDir) {
 			st.Reps = make(map[string]cenc.TrackProtection)
 		}
 		r.mu.Lock()
-		// A KID whose key arrived while the channel was stopped needs no
-		// retry: this run's ingest offers the withheld segments again, as
-		// for any segment not stored. Its file entry goes with the next
-		// write.
+		// A KID whose key arrived while the channel was stopped leaves the
+		// state: this run's ingest offers the withheld segments again, as
+		// for any segment not stored, and a VOD fetches those its
+		// representation lists in Retriable. Its file entry goes with the
+		// next write.
 		for id, kids := range st.Withheld {
 			r.markSeen(kids)
+			n := len(kids)
 			kids = slices.DeleteFunc(kids, func(k cenc.KID) bool { _, ok := r.keys[k]; return ok })
+			if len(kids) < n {
+				r.unwithheld = append(r.unwithheld, refusedRep{AS: key, RepID: id})
+			}
 			if len(kids) == 0 {
 				delete(st.Withheld, id)
 			} else {

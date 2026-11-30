@@ -64,7 +64,7 @@ The move of a channel from ingesting to VOD, which ends when the finished asset 
 _Avoid_: Finalization, rebuild
 
 **VOD**:
-A channel whose ingest is complete and which serves a fixed asset. A static source that is still being ingested is not yet VOD.
+A channel whose ingest is complete and which serves a fixed asset. A static source that is still being ingested is not yet VOD. The one addition a VOD takes is a DASH decrypt channel's segments withheld for want of a content key, fetched once that key is added.
 _Avoid_: Static channel, archive
 
 **Channel mode**:

@@ -395,7 +395,14 @@ func (m *Manager) start(parentCtx context.Context, id string, cfg Config) (*chan
 	m.launchConversions(lifecycleCtx, rt)
 
 	// VOD channels are fully served from disk; no ingest goroutines needed.
+	// Only segments withheld for keys added while the channel was stopped
+	// are fetched, once it serves its VOD.
 	if cfg.IsVOD {
+		if decrypt != nil {
+			if reps := decrypt.Retriable(); len(reps) > 0 {
+				m.launchRefetch(rt, reps)
+			}
+		}
 		m.mu.Unlock()
 		slog.Info("channel started", "id", id)
 		return rt, nil
