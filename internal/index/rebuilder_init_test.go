@@ -90,3 +90,49 @@ func TestRebuildExcludesUnreadyInit(t *testing.T) {
 		}
 	}
 }
+
+// A rebuild under the A/V barrier, as for a DASH channel entering VOD,
+// publishes every stored text segment, including those past the end of the
+// video and audio, just as live ingest published them.
+func TestRebuildPublishesTextUnderTheAVBarrier(t *testing.T) {
+	for _, mode := range []string{"live", "vod"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			tracks := []struct {
+				loc  store.RepLocation
+				segs int
+			}{
+				{store.RepLocation{DataDir: dir, ChannelID: "ch", PeriodID: "p", MediaType: MediaVideo, ASID: "0", RepID: "v"}, 2},
+				{store.RepLocation{DataDir: dir, ChannelID: "ch", PeriodID: "p", MediaType: MediaAudio, ASID: "1", RepID: "a"}, 2},
+				{store.RepLocation{DataDir: dir, ChannelID: "ch", PeriodID: "p", MediaType: MediaText, ASID: "2", RepID: "t"}, 3},
+			}
+			for _, tr := range tracks {
+				if err := store.Write(tr.loc.InitPath(), minimalInit(1000)); err != nil {
+					t.Fatal(err)
+				}
+				for no := 1; no <= tr.segs; no++ {
+					if err := store.Write(tr.loc.SegmentPath(uint64(no), store.ExtFMP4), minimalFMP4(uint64(no-1)*2000)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			retention := Retention{Bounded: true}
+			if mode == "vod" {
+				retention = Retention{}
+			}
+			ci := NewChannelIndex(PublishAVBarrier, retention)
+			if err := RebuildFromDisk(ci, dir, "ch"); err != nil {
+				t.Fatal(err)
+			}
+			for _, tr := range tracks {
+				rep := ci.FindRep("p", tr.loc.ASID, tr.loc.RepID)
+				if rep == nil {
+					t.Fatalf("%s representation not rebuilt", tr.loc.MediaType)
+				}
+				if got := len(rep.Published()); got != tr.segs {
+					t.Errorf("%s: %d of %d segments published", tr.loc.MediaType, got, tr.segs)
+				}
+			}
+		})
+	}
+}
