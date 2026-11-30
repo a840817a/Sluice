@@ -296,6 +296,32 @@ test('the 需要處理 tile toggles the 異常 filter and stays in step with the
   assert.equal(nextFilter('degraded', 'degraded'), 'degraded', 'the 異常 pill itself does not toggle');
 });
 
+test('markFilter lights the active pill and presses the tile only for 異常', () => {
+  const html = fs.readFileSync(`${__dirname}/static/admin/index.html`, 'utf8');
+  const names = [...html.matchAll(/class="pill[^"]*" data-filter="(\w+)"/g)].map(m => m[1]);
+  assert.deepEqual(names, ['all', 'live', 'ingesting', 'vod', 'degraded', 'stopped']);
+  const fake = () => {
+    const el = { on: false, pressed: null };
+    el.classList = { toggle: (c, force) => { assert.equal(c, 'on'); el.on = force; } };
+    el.setAttribute = (k, v) => { assert.equal(k, 'aria-pressed'); el.pressed = v; };
+    return el;
+  };
+  const pillsOf = () => names.map(n => Object.assign(fake(), { dataset: { filter: n } }));
+  for (const active of names) {
+    const pills = pillsOf();
+    const tile = fake();
+    dashboard.markFilter(pills, tile, active);
+    assert.deepEqual(pills.filter(p => p.on).map(p => p.dataset.filter), [active]);
+    assert.equal(tile.pressed, String(active === 'degraded'));
+  }
+  // The tile's own toggle moves the pills and the tile together.
+  const pills = pillsOf();
+  const tile = fake();
+  dashboard.markFilter(pills, tile, dashboard.nextFilter('all', 'tile'));
+  assert.equal(tile.pressed, 'true');
+  assert.equal(pills.find(p => p.on).dataset.filter, 'degraded');
+});
+
 test('a card shows when it passes the chip and the search', () => {
   const { matchesFilter } = dashboard;
   const card = { mode: 'static_ingesting', degraded: false, search: 'sports 體育台' };
