@@ -7,8 +7,10 @@ import (
 	"crypto/cipher"
 	"encoding/binary"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -394,6 +396,28 @@ func TestStoreDeletesWhatTheRingEvicted(t *testing.T) {
 				t.Error("0.ts is still on disk after the ring evicted it")
 			}
 		})
+	}
+}
+
+// Expiry deletes the files the index reports: one already gone is not worth
+// a warning, while one that cannot be removed is.
+func TestRemoveFilesWarnsOnlyOfRealFailures(t *testing.T) {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing.ts")
+	// os.Remove cannot remove a directory that is not empty.
+	stuck := filepath.Join(dir, "stuck")
+	if err := os.MkdirAll(filepath.Join(stuck, "child"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	removeFiles([]string{missing, stuck})
+
+	if n := strings.Count(logs.String(), "level=WARN"); n != 1 || !strings.Contains(logs.String(), stuck) {
+		t.Errorf("logged %d warnings, want one naming %s:\n%s", n, stuck, logs.String())
 	}
 }
 
