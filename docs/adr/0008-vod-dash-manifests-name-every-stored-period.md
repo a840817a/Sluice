@@ -11,4 +11,4 @@ In a multi-period VOD each period starts at the start its origin gave it, or whe
 - A period stored before these copies existed borrows the description of the last MPD's period with the same origin Period ID, which covers a restarted stream. A period with neither is left out of the DASH manifests and named in `vod_warnings` (ADR-0004).
 - A live DASH manifest still lists only the periods of the origin's current MPD (ADR-0007).
 - A single-period VOD keeps its origin start and its index-scanned duration.
-- `upstream.mpd` stays the raw last MPD; the periods are rebuilt from the copies on every restore.
+- `origin.mpd` stays the raw last MPD; the periods are rebuilt from the copies on every restore.
