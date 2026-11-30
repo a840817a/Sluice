@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -204,9 +205,18 @@ func TestSegmentsSkipTSSegmentsWithNoMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, s := range segments(t, tsRep(dir)) {
-		if s.SegNo == 99 {
-			t.Error("segment with no sidecar record was restored")
+	// A restored record-less segment would carry a zero SegmentMeta, so its
+	// SegNo is 0, not 99: compare the whole set, not one number.
+	segs := segments(t, tsRep(dir))
+	if len(segs) != 3 {
+		t.Fatalf("restored %d segments, want only the 3 with a sidecar record", len(segs))
+	}
+	for i, s := range segs {
+		if s.SegNo != uint64(i) {
+			t.Errorf("segment %d restored as SegNo %d", i, s.SegNo)
+		}
+		if strings.HasSuffix(s.Path, "99.ts") {
+			t.Errorf("segment with no sidecar record was restored: %s", s.Path)
 		}
 	}
 }
