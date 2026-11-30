@@ -130,5 +130,8 @@ release the manager lock before waiting, or every HTTP handler stalls.
   A wire-format change must update both.
 - Segments publish out of order. After waiting for a playlist, request a
   segment it actually lists (`firstSegmentFile`), never a fixed number.
+  Segment N being served says nothing about the ones before it: wait for each
+  segment you assert. To reproduce such a flake, build `go test -race -c` and
+  run 16 copies of the one test at once; a lone run rarely fails.
 - `http.FileServer` redirects `/admin/index.html` to `/admin/`; request the
   directory in router tests.
