@@ -347,6 +347,36 @@ func TestInspectUnrecordedWebVTTIsAHole(t *testing.T) {
 	}
 }
 
+// A WebVTT Representation is subtitles: choosing it is refused as an
+// unsupported codec, not diagnosed as a broken MPEG-TS or fMP4 Representation.
+func TestInspectWebVTTRepresentationIsText(t *testing.T) {
+	dir := t.TempDir()
+	rep := fixRep{"s", "text", "2", "text/s"}
+	l := loc(dir, "c", "p", rep)
+	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
+	ref := index.RepRef{PeriodID: "p", ASID: "2", RepID: "s", MediaType: "text"}
+	var states []index.SegmentState
+	for n := uint64(1); n <= 2; n++ {
+		if _, err := l.WriteSegment(n, store.ExtVTT, []byte("WEBVTT\n")); err != nil {
+			t.Fatal(err)
+		}
+		states = append(states, index.SegmentState{SegNo: n, Path: l.SegmentPath(n, store.ExtVTT), StartPTS: int64(n) * 90000, EndPTS: int64(n+1) * 90000, Timescale: 90000})
+	}
+	indextest.Publish(t, ci, indextest.Segs(ref, states...)...)
+
+	p := Inspect(View{Running: true, VOD: true, Index: ci}, Selection{})
+	if len(p.Options) != 1 {
+		t.Fatalf("options = %+v, want the one subtitle Representation", p.Options)
+	}
+	o := p.Options[0]
+	if o.RepID != "s" || o.Format != "text" || o.Selectable {
+		t.Fatalf("option = %+v, want s as an unselectable text Representation", o)
+	}
+	if o.Problem == nil || o.Problem.Code != CodeUnsupportedCodec || o.Problem.Detail != "subtitle Representations are not exported" {
+		t.Fatalf("problem = %+v, want the subtitle refusal", o.Problem)
+	}
+}
+
 // An init is encrypted because of what its boxes say, not because its bytes
 // contain a protected-entry name: a clear init whose handler name happens to
 // spell "encv" is clear.
