@@ -162,6 +162,11 @@ func (t *vodTransition) publish(finalMPD *imdp.ParsedMPD) vodOutcome {
 	rt.enterVOD(vodCI, true)
 	rt.configMu.Unlock()
 	slog.Info("channel VOD ready", "id", rt.ID)
+	// A runtime restored VOD failed had no MPD to list its representations
+	// by, so its converter converted nothing; it lists them now.
+	if rt.restored && rt.decrypt != nil {
+		rt.decrypt.Reconsider()
+	}
 
 	// Optional artifacts use the same capture, but cannot revoke durable VOD.
 	// They remain inside this counted VOD transition so Stop also joins their

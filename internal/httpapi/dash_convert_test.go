@@ -242,6 +242,41 @@ func TestDASHConvertKeysAddedWhileStopped(t *testing.T) {
 	waitSavedManifestClear(t, saved, "")
 }
 
+// A channel restarted in VOD without its saved origin MPD starts VOD failed
+// and lists no representations, so it converts nothing. The retry that
+// finds the MPD again converts what keys stored while stopped complete,
+// without another key being added.
+func TestDASHConvertAfterRestoredVODRetry(t *testing.T) {
+	o := startCENCOrigin(t, "cenc", nil)
+	f := newFixture(t)
+	f.createChannel("c", cencChannelConfig(o, cencVideoKey))
+	f.waitMode("c", ch.ModeVOD.String())
+	if err := f.mgr.Stop("c"); err != nil {
+		t.Fatal(err)
+	}
+	addKeys(f, cencAudioKey)
+	originMPD := store.ChannelOriginMPDPath(f.DataDir, "c")
+	aside := originMPD + ".aside"
+	if err := os.Rename(originMPD, aside); err != nil {
+		t.Fatal(err)
+	}
+
+	if w := f.admin(http.MethodPost, "/admin/api/channels/c/restart", nil); w.Code != http.StatusOK {
+		t.Fatalf("POST restart: %d %s", w.Code, w.Body)
+	}
+	f.waitMode("c", ch.ModeVODFailed.String())
+	if err := os.Rename(aside, originMPD); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.mgr.TransitionToVOD("c"); err != nil {
+		t.Fatal(err)
+	}
+	f.waitMode("c", ch.ModeVOD.String())
+	waitConverted(f)
+	assertConvertedOutput(f, o)
+	assertNoStaging(f)
+}
+
 // A conversion that fails leaves the audio exactly as stored and served,
 // protected in the manifest, and says so in a conversion_failed warning.
 func TestDASHConvertFailureKeepsCiphertext(t *testing.T) {
