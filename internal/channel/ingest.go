@@ -110,8 +110,9 @@ func restoreIndex(chGwCfg gocfg.Config, id string, cfg Config) *index.ChannelInd
 // It is one function rather than a sequence of steps on the Manager because the
 // order inside it carries meaning that a reader should not have to reassemble
 // from four call sites: the index is restored before the processor is built, so
-// the two agree on ring capacity, and the source is attached last because it
-// configures the processor it is handed.
+// the processor is handed the restored index and the progress counters are
+// seeded from it, and the source is attached last because it configures the
+// processor it is handed.
 func newIngestPipeline(gwCfg gocfg.Config, id string, cfg Config, decrypt *dashdecrypt.Registry) *ingestPipeline {
 	// One config from here down. The merged copy differs from the gateway's only
 	// in the fields this channel overrides, so passing both would be two names
