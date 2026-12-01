@@ -15,6 +15,7 @@ import (
 	"github.com/a840817a/sluice/internal/cenc"
 	"github.com/a840817a/sluice/internal/queue"
 	"github.com/a840817a/sluice/internal/store"
+	"github.com/a840817a/sluice/internal/validate"
 )
 
 // v0Loc is where decryptedVideo's representation v0 is stored.
@@ -104,6 +105,31 @@ func TestWithheldSegmentIsTimed(t *testing.T) {
 	r.mu.RUnlock()
 	if s.StartTimescale != 12288 {
 		t.Errorf("recorded start timescale %d, want the video track's 12288", s.StartTimescale)
+	}
+}
+
+// The track timescale a withheld segment is timed in follows the init
+// stored for its representation: a new init that changes the timescale
+// replaces the cached one.
+func TestTimingFollowsAStoredInit(t *testing.T) {
+	dir := t.TempDir()
+	r := storedVideo(t, dir, videoKey)
+	seg := readFixture(t, "cenc", "video", "avc1", "seg-2.m4s")
+	tk := segTask(2)
+	if _, ts := r.timing(tk, seg); ts != 12288 {
+		t.Fatalf("timescale %d, want the video track's 12288", ts)
+	}
+	audio := readFixture(t, "cenc", "audio", "und", "mp4a.40.2", "init.mp4")
+	want, err := validate.TimescaleFromInitBytes(audio)
+	if err != nil || want == 12288 {
+		t.Fatalf("audio init timescale %d, %v: need one that differs from 12288", want, err)
+	}
+	if err := store.Write(v0Loc(dir).InitPath(), audio); err != nil {
+		t.Fatal(err)
+	}
+	r.initStored(tk)
+	if _, ts := r.timing(tk, seg); ts != want {
+		t.Errorf("timescale %d after a new init was stored, want %d", ts, want)
 	}
 }
 
