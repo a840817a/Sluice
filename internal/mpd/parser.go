@@ -57,6 +57,11 @@ type ParsedPeriod struct {
 	AdaptationSets []*ParsedAdaptationSet
 }
 
+// Accessibility is one <Accessibility> descriptor of an AdaptationSet.
+type Accessibility struct {
+	ID, SchemeIDURI, Value string
+}
+
 // ParsedAdaptationSet is one AdaptationSet.
 type ParsedAdaptationSet struct {
 	ID                 string
@@ -68,6 +73,9 @@ type ParsedAdaptationSet struct {
 	ContentProtections []gompeg.Descriptor
 	// Roles are the source's <Role> elements (e.g. subtitle, main).
 	Roles []*gompeg.Descriptor
+	// Accessibility holds the source's <Accessibility> elements (audio
+	// description, CEA-608 caption signalling). go-mpd does not model them.
+	Accessibility []Accessibility
 	// RawCPs holds the source bytes of each ContentProtection element, so
 	// namespace-prefixed attributes and children (cenc:default_KID, cenc:pssh,
 	// mspr:pro) keep their literal prefixes: DRM tools match on them.
@@ -349,9 +357,16 @@ type extPeriod struct {
 }
 
 type extAS struct {
-	SegList *extSegmentList `xml:"SegmentList"`
-	SegBase *extSegmentBase `xml:"SegmentBase"`
-	Reps    []extRep        `xml:"Representation"`
+	Accessibility []extAccessibility `xml:"Accessibility"`
+	SegList       *extSegmentList    `xml:"SegmentList"`
+	SegBase       *extSegmentBase    `xml:"SegmentBase"`
+	Reps          []extRep           `xml:"Representation"`
+}
+
+type extAccessibility struct {
+	ID          string `xml:"id,attr"`
+	SchemeIDURI string `xml:"schemeIdUri,attr"`
+	Value       string `xml:"value,attr"`
 }
 
 type extRep struct {
@@ -567,6 +582,9 @@ func parseAdaptationSet(as *gompeg.AdaptationSet, idx int, rawCPs []string, ext 
 		pas.SegTemplate = parseSegmentTemplate(as.SegmentTemplate)
 	}
 	if ext != nil {
+		for _, a := range ext.Accessibility {
+			pas.Accessibility = append(pas.Accessibility, Accessibility(a))
+		}
 		pas.SegList = convertSegmentList(ext.SegList)
 		pas.SegBase = convertSegmentBase(ext.SegBase)
 	}

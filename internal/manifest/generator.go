@@ -239,6 +239,7 @@ func Generate(
 	if err != nil {
 		return nil, err
 	}
+	encoded = injectAccessibility(encoded, orig, emitted)
 	return encoded, nil
 }
 
@@ -270,6 +271,25 @@ func buildAdaptationSet(
 	as := &gompeg.AdaptationSet{
 		MimeType: adaptationSetMimeType(origAS),
 		Role:     origAS.Roles,
+	}
+	// go-mpd has no Accessibility element. Stubs ahead of the Roles hold its
+	// place in the schema order; injectAccessibility fills them in.
+	// A source Role that uses the placeholder scheme would be mistaken for
+	// one, so such Roles are dropped.
+	as.Role = nil
+	for _, r := range origAS.Roles {
+		if r != nil && r.SchemeIDURI != nil && *r.SchemeIDURI == accessibilityStubScheme {
+			continue
+		}
+		as.Role = append(as.Role, r)
+	}
+	if len(origAS.Accessibility) > 0 {
+		stubs := make([]*gompeg.Descriptor, len(origAS.Accessibility), len(origAS.Accessibility)+len(as.Role))
+		for i := range stubs {
+			scheme := accessibilityStubScheme
+			stubs[i] = &gompeg.Descriptor{SchemeIDURI: &scheme}
+		}
+		as.Role = append(stubs, as.Role...)
 	}
 	if origAS.MediaType != imdp.MediaUnknown && origAS.MediaType != "" {
 		ct := string(origAS.MediaType)
@@ -589,6 +609,49 @@ func injectContentProtections(encoded []byte, orig *imdp.ParsedMPD, cfg Generato
 		s = s[:idx] + r.raw + s[idx+len(r.stub):]
 	}
 	return []byte(s), nil
+}
+
+// accessibilityStubScheme marks the placeholder Role elements that
+// injectAccessibility replaces with Accessibility elements.
+const accessibilityStubScheme = "urn:sluice:accessibility-stub"
+
+// injectAccessibility replaces the placeholder Role elements buildAdaptationSet
+// wrote with the source's Accessibility elements, in document order.
+func injectAccessibility(encoded []byte, orig *imdp.ParsedMPD, emitted map[*imdp.ParsedAdaptationSet]bool) []byte {
+	const stub = `<Role schemeIdUri="` + accessibilityStubScheme + `"/>`
+	s := string(encoded)
+	for _, period := range orig.Periods {
+		for _, as := range period.AdaptationSets {
+			if !emitted[as] {
+				continue
+			}
+			for _, a := range as.Accessibility {
+				idx := strings.Index(s, stub)
+				if idx < 0 {
+					continue
+				}
+				s = s[:idx] + accessibilityElement(a) + s[idx+len(stub):]
+			}
+		}
+	}
+	return []byte(s)
+}
+
+// accessibilityElement spells a as an Accessibility element, attributes
+// escaped as encoding/xml escapes them.
+func accessibilityElement(a imdp.Accessibility) string {
+	var b strings.Builder
+	b.WriteString(`<Accessibility`)
+	for _, attr := range []struct{ name, val string }{{"id", a.ID}, {"schemeIdUri", a.SchemeIDURI}, {"value", a.Value}} {
+		if attr.val == "" {
+			continue
+		}
+		b.WriteString(` ` + attr.name + `="`)
+		_ = xml.EscapeText(&b, []byte(attr.val))
+		b.WriteString(`"`)
+	}
+	b.WriteString(`/>`)
+	return b.String()
 }
 
 // contentProtectionStub spells the element go-mpd writes for cp: its
