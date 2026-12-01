@@ -93,6 +93,23 @@ func TestSegmentNumbersAreBounded(t *testing.T) {
 		}
 	})
 
+	t.Run("open-ended S over a static period long enough to overflow memory", func(t *testing.T) {
+		p := &ParsedMPD{Type: PresentationStatic}
+		period := &ParsedPeriod{Duration: 1_000_000 * time.Hour}
+		tmpl := &ParsedSegmentTemplate{
+			Timescale: 90000, StartNumber: 1, Media: "$Time$.m4s",
+			Timeline: []SegmentTimelineEntry{{T: 0, D: 90000, R: -1}},
+		}
+
+		refs, truncated := segmentNumbers(p, period, tmpl, time.Now())
+		if uint64(len(refs)) != maxSegmentsPerPass {
+			t.Errorf("got %d segments, want %d", len(refs), maxSegmentsPerPass)
+		}
+		if !truncated {
+			t.Error("truncated = false, want true when the cap was applied")
+		}
+	})
+
 	t.Run("repeat counts summed across entries stay capped", func(t *testing.T) {
 		p := &ParsedMPD{Type: PresentationStatic}
 		period := &ParsedPeriod{}

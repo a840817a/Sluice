@@ -28,6 +28,17 @@ func addressingMPD(typ, mpdAttrs, period string) string {
 </MPD>`, typ, mpdAttrs, period)
 }
 
+// liveAddressingMPD wraps period, the inside of one Period with no end, in
+// a dynamic MPD with mpdAttrs on its root.
+func liveAddressingMPD(mpdAttrs, period string) string {
+	return fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" minBufferTime="PT2S" %s>
+  <Period id="p0" start="PT0S">
+%s
+  </Period>
+</MPD>`, mpdAttrs, period)
+}
+
 // firstAddressing is the Addressing of the first Representation of the
 // first AdaptationSet of raw.
 func firstAddressing(t *testing.T, raw string) *Addressing {
@@ -187,7 +198,7 @@ func TestAddressing(t *testing.T) {
 		},
 		{
 			name: "dynamic template lists the live window at now",
-			raw: addressingMPD("dynamic", `availabilityStartTime="2026-01-01T00:00:02Z"`, `
+			raw: liveAddressingMPD(`availabilityStartTime="2026-01-01T00:00:02Z"`, `
     <AdaptationSet mimeType="video/mp4">
       <Representation id="v0" bandwidth="1">
         <SegmentTemplate timescale="1" duration="2" startNumber="1"
@@ -373,7 +384,7 @@ func TestSegmentLocationMatchesSegments(t *testing.T) {
 // ends at now: as the wall clock passes timeShiftBufferDepth, the oldest
 // numbers leave it and new ones join at the live edge once they end.
 func TestDynamicDurationWindowFollowsLiveEdge(t *testing.T) {
-	a := firstAddressing(t, addressingMPD("dynamic",
+	a := firstAddressing(t, liveAddressingMPD(
 		`availabilityStartTime="2026-01-01T00:00:00Z" timeShiftBufferDepth="PT6S"`, `
     <AdaptationSet mimeType="video/mp4">
       <Representation id="v0" bandwidth="1">

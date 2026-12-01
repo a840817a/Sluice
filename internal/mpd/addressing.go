@@ -452,10 +452,12 @@ func segmentNumbersFromTimeline(p *ParsedMPD, period *ParsedPeriod, tmpl *Parsed
 		repeat := s.R
 		if repeat < 0 {
 			// An open-ended S repeats until the next S starts or, as the last
-			// S of a live MPD, until the live edge (ISO/IEC 23009-1 5.3.9.6).
+			// S, until the Period ends (ISO/IEC 23009-1 5.3.9.6), and in a
+			// live MPD no further than the live edge.
 			if s.D == 0 {
 				break
 			}
+			inPeriod, endKnown := periodRunLength(p, period, tmpl, curTime, s.D)
 			if i+1 < len(tmpl.Timeline) && tmpl.Timeline[i+1].T > curTime {
 				repeat = int64((tmpl.Timeline[i+1].T-curTime+s.D-1)/s.D) - 1
 			} else if i+1 == len(tmpl.Timeline) && p.Type == PresentationDynamic && !p.AvailabilityStartTime.IsZero() {
@@ -468,6 +470,9 @@ func segmentNumbersFromTimeline(p *ParsedMPD, period *ParsedPeriod, tmpl *Parsed
 				segNo += skip
 				curTime += skip * s.D
 				repeat = int64(n) - 1
+			} else if i+1 == len(tmpl.Timeline) && endKnown {
+				// One past the cap, so the cap below still reports truncation.
+				repeat = int64(min(inPeriod, maxSegmentsPerPass+1)) - 1
 			} else {
 				_, count := liveWindow(p, period, s.D, tmpl.Timescale, now)
 				repeat = int64(count) - 1
@@ -511,12 +516,33 @@ func openEndedLiveRun(p *ParsedMPD, period *ParsedPeriod, tmpl *ParsedSegmentTem
 	window := windowSegments(p, d, timescale)
 	if complete > window {
 		skip = complete - window
-		return skip, window, t + skip*d
+		earliest = t + skip*d
+	} else if back := (window - complete) * d; back < t {
+		earliest = t - back
 	}
-	if back := (window - complete) * d; back < t {
-		return 0, complete, t - back
+	// Past the Period's end the S has no more segments, while the window
+	// keeps sliding by the wall clock.
+	n = complete
+	if inPeriod, ok := periodRunLength(p, period, tmpl, t, d); ok {
+		n = min(n, inPeriod)
 	}
-	return 0, complete, 0
+	n -= min(n, skip)
+	return skip, n, earliest
+}
+
+// periodRunLength is how many segments of duration d, from media time t,
+// start before period ends, and whether its end is known
+// (periodDuration).
+func periodRunLength(p *ParsedMPD, period *ParsedPeriod, tmpl *ParsedSegmentTemplate, t, d uint64) (uint64, bool) {
+	dur := p.periodDuration(period)
+	if dur <= 0 {
+		return 0, false
+	}
+	end := ticks(dur, max(tmpl.Timescale, 1)) + tmpl.PresentationTimeOffset
+	if end <= t {
+		return 0, true
+	}
+	return (end - t + d - 1) / d, true
 }
 
 // windowSegments is how many segments of duration d the timeShiftBufferDepth
@@ -560,14 +586,19 @@ func liveWindow(p *ParsedMPD, period *ParsedPeriod, d, timescale uint64, now tim
 	if elapsed <= 0 {
 		return 0, 0
 	}
-	count = ticks(elapsed, timescale) / d
+	complete := ticks(elapsed, timescale) / d
 
-	// Clamp to shift buffer window, which ends at the live edge.
-	if count > windowSegs {
-		left = count - windowSegs
-		count = windowSegs
+	// The shift buffer window ends at the live edge and slides by the wall
+	// clock, past the Period's end too, when the Period has no more
+	// segments.
+	if complete > windowSegs {
+		left = complete - windowSegs
 	}
-	return left, count
+	last := complete
+	if dur := p.periodDuration(period); dur > 0 {
+		last = min(last, (ticks(dur, timescale)+d-1)/d)
+	}
+	return left, last - min(last, left)
 }
 
 // ticks is the non-negative duration dur in units of timescale, to the
