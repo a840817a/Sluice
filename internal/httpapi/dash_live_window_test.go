@@ -15,11 +15,13 @@ import (
 // A live origin addressed by SegmentTemplate@duration, whose
 // availabilityStartTime is a minute past and whose window is six seconds,
 // has its segments fetched at the live edge, not those of the first window
-// it ever had, which left the window long ago.
+// it ever had, which left the window long ago, and none before it ends:
+// the origin answers 404 for a segment still in progress.
 func TestDASHDurationTemplateFetchesTheLiveEdge(t *testing.T) {
 	ast := time.Now().Add(-time.Minute).Truncate(time.Second)
 	var mu sync.Mutex
 	requested := make(map[int]bool)
+	early := make(map[int]bool)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/manifest.mpd", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `<?xml version="1.0"?>
@@ -43,8 +45,14 @@ func TestDASHDurationTemplateFetchesTheLiveEdge(t *testing.T) {
 			return
 		}
 		mu.Lock()
+		defer mu.Unlock()
+		// Segment n is available once it ends, n*2 s after AST.
+		if time.Now().Before(ast.Add(time.Duration(n) * 2 * time.Second)) {
+			early[n] = true
+			http.NotFound(w, r)
+			return
+		}
 		requested[n] = true
-		mu.Unlock()
 		w.Write(restartSegment(uint64(n-1)*180000, 'A'))
 	})
 	origin := httptest.NewServer(mux)
@@ -74,5 +82,8 @@ func TestDASHDurationTemplateFetchesTheLiveEdge(t *testing.T) {
 		if n < low-1 {
 			t.Errorf("segment %d requested; the window at ingest start began past %d", n, low-1)
 		}
+	}
+	for n := range early {
+		t.Errorf("segment %d requested before it ended", n)
 	}
 }

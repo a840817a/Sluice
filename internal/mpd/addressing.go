@@ -491,10 +491,10 @@ func segmentNumbersFromTimeline(p *ParsedMPD, period *ParsedPeriod, tmpl *Parsed
 // SegmentTimeline when that S repeats without end, starting at media time t
 // with segments of duration d. As liveWindow does for a
 // SegmentTemplate@duration, the window holds the newest windowSegments
-// segments whose presentation start is at or before the live edge, the one
-// still in progress included. skip is how many of the S's segments have aged
-// out before the window, n how many are in it, and earliest the media time
-// before which segments of earlier S elements are outside it.
+// segments that have ended by the live edge: one still in progress is not
+// yet available. skip is how many of the S's segments have aged out before
+// the window, n how many are in it, and earliest the media time before
+// which segments of earlier S elements are outside it.
 func openEndedLiveRun(p *ParsedMPD, period *ParsedPeriod, tmpl *ParsedSegmentTemplate, t, d uint64, now time.Time) (skip, n, earliest uint64) {
 	timescale := max(tmpl.Timescale, 1)
 	elapsed := now.Sub(p.AvailabilityStartTime) - period.Start
@@ -507,16 +507,16 @@ func openEndedLiveRun(p *ParsedMPD, period *ParsedPeriod, tmpl *ParsedSegmentTem
 	if edge < t {
 		return 0, 0, 0
 	}
-	last := (edge - t) / d
+	complete := (edge - t) / d
 	window := windowSegments(p, d, timescale)
-	if last+1 > window {
-		skip = last + 1 - window
+	if complete > window {
+		skip = complete - window
 		return skip, window, t + skip*d
 	}
-	if back := (window - last - 1) * d; back < t {
-		return 0, last + 1, t - back
+	if back := (window - complete) * d; back < t {
+		return 0, complete, t - back
 	}
-	return 0, last + 1, 0
+	return 0, complete, 0
 }
 
 // windowSegments is how many segments of duration d the timeShiftBufferDepth
@@ -532,11 +532,13 @@ func windowSegments(p *ParsedMPD, d, timescale uint64) uint64 {
 // liveWindow returns the live window at now for segments of duration d: left
 // is how many of the period's segments have aged out of the
 // timeShiftBufferDepth window before it, and count how many are inside it.
+// A segment is available once it has ended (ISO/IEC 23009-1 5.3.9.5.3), so
+// the window ends with the newest complete segment, not the one in progress.
 // Without an availabilityStartTime there is no live edge to place, so left
 // is 0.
 //
 // It deliberately takes no start number: availability is anchored on the period
-// rather than on segment numbering — see the comment on tStartSec below.
+// rather than on segment numbering — see the comment on elapsed below.
 func liveWindow(p *ParsedMPD, period *ParsedPeriod, d, timescale uint64, now time.Time) (left, count uint64) {
 	if d == 0 {
 		return 0, 0
@@ -556,9 +558,9 @@ func liveWindow(p *ParsedMPD, period *ParsedPeriod, d, timescale uint64, now tim
 	// from 1.
 	elapsed := now.Sub(p.AvailabilityStartTime) - period.Start
 	if elapsed <= 0 {
-		return 0, 1
+		return 0, 0
 	}
-	count = ticks(elapsed, timescale)/d + 1
+	count = ticks(elapsed, timescale) / d
 
 	// Clamp to shift buffer window, which ends at the live edge.
 	if count > windowSegs {
