@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"math"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -404,7 +403,13 @@ func segmentNumbersFromDuration(p *ParsedMPD, period *ParsedPeriod, tmpl *Parsed
 	if end-start >= maxSegmentsPerPass {
 		slog.Warn("origin segment range truncated",
 			"start", start, "end", end, "cap", maxSegmentsPerPass)
-		end = start + maxSegmentsPerPass - 1
+		// A static MPD is fetched from its start; a live window keeps its
+		// live edge (keepsNewest).
+		if keepsNewest(p) {
+			start = end - maxSegmentsPerPass + 1
+		} else {
+			end = start + maxSegmentsPerPass - 1
+		}
 		truncated = true
 	}
 
@@ -440,8 +445,42 @@ func (p *ParsedMPD) periodDuration(period *ParsedPeriod) time.Duration {
 	return 0
 }
 
+// keepsNewest reports that a list of p's segments cut at maxSegmentsPerPass
+// keeps its newest segments. Discovery lists the same cut on every pass and
+// drops what it has enqueued, so a live window cut to its oldest segments
+// would leave the gateway behind the live edge by the rest of the window for
+// as long as the stream runs. A static MPD is fetched from its start, and
+// the next pass after a cut lists the same segments again.
+func keepsNewest(p *ParsedMPD) bool { return p.Type == PresentationDynamic }
+
+// timelineRun is n segments of one S element: numbered from segNo, the first
+// at media time t, each of duration d.
+type timelineRun struct{ segNo, t, d, n uint64 }
+
+// trimBefore drops from runs the segments whose media time is before
+// earliest.
+func trimBefore(runs []timelineRun, earliest uint64) []timelineRun {
+	out := runs[:0]
+	for _, r := range runs {
+		if r.t < earliest {
+			if r.d == 0 {
+				continue
+			}
+			k := (earliest - r.t + r.d - 1) / r.d
+			if k >= r.n {
+				continue
+			}
+			r.segNo, r.t, r.n = r.segNo+k, r.t+k*r.d, r.n-k
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
 func segmentNumbersFromTimeline(p *ParsedMPD, period *ParsedPeriod, tmpl *ParsedSegmentTemplate, now time.Time) ([]segRef, bool) {
-	var refs []segRef
+	// The S elements are first counted as runs, so that a cut list can keep
+	// either end of them without listing what it drops.
+	var runs []timelineRun
 	segNo := tmpl.StartNumber
 	curTime := uint64(0)
 
@@ -449,8 +488,8 @@ func segmentNumbersFromTimeline(p *ParsedMPD, period *ParsedPeriod, tmpl *Parsed
 		if i == 0 || s.T != 0 {
 			curTime = s.T
 		}
-		repeat := s.R
-		if repeat < 0 {
+		n := uint64(s.R) + 1
+		if s.R < 0 {
 			// An open-ended S repeats until the next S starts or, as the last
 			// S, until the Period ends (ISO/IEC 23009-1 5.3.9.6), and in a
 			// live MPD no further than the live edge.
@@ -459,37 +498,52 @@ func segmentNumbersFromTimeline(p *ParsedMPD, period *ParsedPeriod, tmpl *Parsed
 			}
 			inPeriod, endKnown := periodRunLength(p, period, tmpl, curTime, s.D)
 			if i+1 < len(tmpl.Timeline) && tmpl.Timeline[i+1].T > curTime {
-				repeat = int64((tmpl.Timeline[i+1].T-curTime+s.D-1)/s.D) - 1
+				n = (tmpl.Timeline[i+1].T - curTime + s.D - 1) / s.D
 			} else if i+1 == len(tmpl.Timeline) && p.Type == PresentationDynamic && !p.AvailabilityStartTime.IsZero() {
-				skip, n, earliest := openEndedLiveRun(p, period, tmpl, curTime, s.D, now)
+				skip, live, earliest := openEndedLiveRun(p, period, tmpl, curTime, s.D, now)
 				// Earlier S elements keep only what the window still holds.
-				refs = slices.DeleteFunc(refs, func(r segRef) bool { return r.segTime < earliest })
-				if n == 0 {
-					break
-				}
+				runs = trimBefore(runs, earliest)
 				segNo += skip
 				curTime += skip * s.D
-				repeat = int64(n) - 1
+				n = live
 			} else if i+1 == len(tmpl.Timeline) && endKnown {
-				// One past the cap, so the cap below still reports truncation.
-				repeat = int64(min(inPeriod, maxSegmentsPerPass+1)) - 1
+				n = inPeriod
 			} else {
-				_, count := liveWindow(p, period, s.D, tmpl.Timescale, now)
-				repeat = int64(count) - 1
+				_, n = liveWindow(p, period, s.D, tmpl.Timescale, now)
 			}
 		}
-		for range repeat + 1 {
-			if uint64(len(refs)) >= maxSegmentsPerPass {
-				slog.Warn("origin SegmentTimeline truncated",
-					"entries", len(tmpl.Timeline), "cap", maxSegmentsPerPass)
-				return refs, true
-			}
-			refs = append(refs, segRef{segNo: segNo, segTime: curTime, dur: s.D})
-			segNo++
-			curTime += s.D
+		if n > 0 {
+			runs = append(runs, timelineRun{segNo: segNo, t: curTime, d: s.D, n: n})
+		}
+		segNo += n
+		curTime += n * s.D
+	}
+
+	var total uint64
+	for _, r := range runs {
+		total += min(r.n, math.MaxUint64-total)
+	}
+	truncated := total > maxSegmentsPerPass
+	var drop uint64
+	if truncated {
+		slog.Warn("origin SegmentTimeline truncated",
+			"entries", len(tmpl.Timeline), "cap", maxSegmentsPerPass)
+		if keepsNewest(p) {
+			drop = total - maxSegmentsPerPass
 		}
 	}
-	return refs, false
+	refs := make([]segRef, 0, min(total, maxSegmentsPerPass))
+	for _, r := range runs {
+		if drop >= r.n {
+			drop -= r.n
+			continue
+		}
+		for k := drop; k < r.n && uint64(len(refs)) < maxSegmentsPerPass; k++ {
+			refs = append(refs, segRef{segNo: r.segNo + k, segTime: r.t + k*r.d, dur: r.d})
+		}
+		drop = 0
+	}
+	return refs, truncated
 }
 
 // openEndedLiveRun places the live window on the last S of a dynamic MPD's
