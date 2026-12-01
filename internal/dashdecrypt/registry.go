@@ -679,7 +679,10 @@ func (r *Registry) addRep(key ASKey, task *queue.SegmentTask, st asState, orig [
 	}
 	// Stored in memory first: an init refused for a write that failed would
 	// be offered again and find the representation accepted, so the clear
-	// init is stored while the flusher retries the write.
+	// init is stored while the flusher retries the write. Should the process
+	// stop before it lands, the representation has no entry after a restart,
+	// and prepareInit hands it to addRep again the next time its init is
+	// prepared.
 	_, err := r.writeAS(key)
 	return err
 }
