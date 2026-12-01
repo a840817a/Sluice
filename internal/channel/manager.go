@@ -515,6 +515,12 @@ func lifecycleContext(rt *channelRuntime) context.Context {
 // lock would stall the entire gateway for as long as one channel takes to drain.
 // The runtime is removed from the map first, so nothing new can find it while it
 // is winding down.
+//
+// No production code calls Stop: the gateway stops one channel only to restart
+// or delete it (restartWithConfig, Restart, Delete call stop directly), and all
+// of them at shutdown (StopAll). It is kept on purpose for tests, which stop a
+// single channel and leave its config in place, including those that race a
+// stop against other operations. deadcode lists it; that is expected.
 func (m *Manager) Stop(id string) error {
 	op, err := m.admit(id, opStop)
 	if err != nil {
