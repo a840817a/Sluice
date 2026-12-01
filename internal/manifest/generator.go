@@ -2,8 +2,12 @@ package manifest
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/xml"
 	"errors"
+	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -185,6 +189,10 @@ func Generate(
 	// emitted is the origin AdaptationSets that made it into the output; a
 	// dropped one must not lend its ContentProtection to a later one.
 	emitted := map[*imdp.ParsedAdaptationSet]bool{}
+	slots, err := newCPSlots(cfg)
+	if err != nil {
+		return nil, err
+	}
 	for _, origPeriod := range orig.Periods {
 		period := &gompeg.Period{}
 		if origPeriod.ID != "" {
@@ -202,7 +210,7 @@ func Generate(
 		}
 
 		for _, origAS := range origPeriod.AdaptationSets {
-			as, err := buildAdaptationSet(orig, origAS, origPeriod, snap, cfg)
+			as, err := buildAdaptationSet(orig, origAS, origPeriod, snap, cfg, slots)
 			if err != nil {
 				return nil, err
 			}
@@ -232,10 +240,10 @@ func Generate(
 	encoded = injectNamespaces(encoded)
 
 	// Go's encoding/xml silently drops namespace-prefixed element names
-	// (mspr:pro, cenc:pssh, cenc:default_KID) inside Descriptor, so replace
-	// the bare <ContentProtection .../> stubs with the source elements, with
-	// the PlayReady LA_URL rewritten on the way.
-	encoded, err = injectContentProtections(encoded, orig, cfg, emitted)
+	// (mspr:pro, cenc:pssh, cenc:default_KID) inside Descriptor, so fill the
+	// ContentProtection slots with the source elements, with the PlayReady
+	// LA_URL rewritten on the way.
+	encoded, err = slots.fill(encoded)
 	if err != nil {
 		return nil, err
 	}
@@ -267,6 +275,7 @@ func buildAdaptationSet(
 	origPeriod *imdp.ParsedPeriod,
 	snap index.Snapshot,
 	cfg GeneratorConfig,
+	slots *cpSlots,
 ) (*gompeg.AdaptationSet, error) {
 	as := &gompeg.AdaptationSet{
 		MimeType: adaptationSetMimeType(origAS),
@@ -299,10 +308,6 @@ func buildAdaptationSet(
 		as.Lang = &origAS.Lang
 	}
 
-	// Set ContentProtections so go-mpd emits stubs in the correct positions.
-	// The stubs are then replaced with full verbatim XML in injectContentProtections.
-	as.ContentProtections = filterContentProtections(origAS.ContentProtections, cfg)
-
 	for _, origRep := range origAS.Representations {
 		rep, segTmpl, err := buildRepresentation(orig, origRep, origAS, origPeriod, snap, cfg)
 		if err != nil {
@@ -313,12 +318,14 @@ func buildAdaptationSet(
 		}
 		// Attach SegmentTemplate at rep level
 		rep.SegmentTemplate = segTmpl
+		rep.ContentProtections = slots.add(origRep.ParsedContentProtections)
 		as.Representations = append(as.Representations, *rep)
 	}
 
 	if len(as.Representations) == 0 {
 		return nil, nil
 	}
+	as.ContentProtections = slots.add(origAS.ParsedContentProtections)
 	return as, nil
 }
 
@@ -509,23 +516,6 @@ func projectPublishedSegments(segs []index.SegmentState, cfg GeneratorConfig) []
 	return out
 }
 
-func filterContentProtections(cps []gompeg.Descriptor, cfg GeneratorConfig) []gompeg.Descriptor {
-	if !cfg.DisablePlayReady && !cfg.DisableWidevine {
-		return cps
-	}
-	out := make([]gompeg.Descriptor, 0, len(cps))
-	for _, cp := range cps {
-		sid := ""
-		if cp.SchemeIDURI != nil {
-			sid = *cp.SchemeIDURI
-		}
-		if contentProtectionAllowed(sid, cfg) {
-			out = append(out, cp)
-		}
-	}
-	return out
-}
-
 func contentProtectionAllowed(schemeIDURI string, cfg GeneratorConfig) bool {
 	switch imdp.ClassifyScheme(schemeIDURI) {
 	case imdp.ContentProtectionPlayReady:
@@ -556,59 +546,100 @@ func nextTimelinePTS(s *gompeg.SegmentTimelineS) uint64 {
 	return *s.T + repeats*s.D
 }
 
-// injectContentProtections replaces bare <ContentProtection .../> stubs emitted
-// by go-mpd with the source bytes of each element (ParsedAdaptationSet.RawCPs,
-// by way of ParsedContentProtection.RawXML). This preserves mspr:pro,
-// cenc:pssh, and cenc:default_KID, prefixes included, which encoding/xml
-// cannot write.
+// cpSlotScheme starts the schemeIdUri of the placeholder ContentProtection
+// elements cpSlots writes; the rest of it names the slot.
+const cpSlotScheme = "urn:sluice:cp-slot"
+
+// cpSlots carries the source's ContentProtection elements through go-mpd,
+// which cannot write their prefixed attributes and children. add puts a
+// placeholder where each element goes, and fill swaps every placeholder for
+// the source bytes of its own element (ParsedContentProtection.RawXML).
 //
-// Stubs are replaced in document order, one per element, so that each
-// AdaptationSet's ContentProtection elements receive their own correct PSSH/KID
-// (important when video and audio use different keys under the same schemeIdUri).
-// An AdaptationSet that is not in emitted has no stubs in encoded, so it has
-// none to replace.
-func injectContentProtections(encoded []byte, orig *imdp.ParsedMPD, cfg GeneratorConfig, emitted map[*imdp.ParsedAdaptationSet]bool) ([]byte, error) {
-	type sub struct {
-		stub string
-		raw  string
-	}
-	var subs []sub
+// A placeholder names its element by number, after a nonce drawn per
+// manifest, so it is found by identity: never by matching attributes, which
+// two elements may share, and never confused with text the source wrote.
+type cpSlots struct {
+	cfg    GeneratorConfig
+	prefix string // every slot's schemeIdUri, up to its number
+	raws   []string
+}
 
-	rewriteLAURL := !cfg.DisablePlayReady && cfg.LicenseURL != ""
-	for _, period := range orig.Periods {
-		for _, as := range period.AdaptationSets {
-			if !emitted[as] {
-				continue
-			}
-			for _, cp := range as.ParsedContentProtections {
-				if cp.SchemeIDURI == "" || !contentProtectionAllowed(cp.SchemeIDURI, cfg) {
-					continue
-				}
-				raw := cp.RawXML
-				if rewriteLAURL {
-					raw = rewriteProElements(raw, cfg.LicenseURL)
-				}
-				subs = append(subs, sub{stub: contentProtectionStub(cp), raw: raw})
-			}
-		}
+func newCPSlots(cfg GeneratorConfig) (*cpSlots, error) {
+	var nonce [8]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return nil, err
 	}
+	return &cpSlots{cfg: cfg, prefix: cpSlotScheme + ":" + hex.EncodeToString(nonce[:]) + ":"}, nil
+}
 
-	if len(subs) == 0 {
-		return encoded, nil
-	}
-
-	// Replace each stub exactly once (the next occurrence in document order).
-	// This ensures that when video and audio share a schemeIdUri but have
-	// different PSSHs, each AdaptationSet's stub is replaced with its own CP.
-	s := string(encoded)
-	for _, r := range subs {
-		idx := strings.Index(s, r.stub)
-		if idx < 0 {
+// add returns a slot for each element of cps the config serves, holding the
+// element with its PlayReady LA_URL already rewritten. Call it only for an
+// element that will be written: fill fails on a slot it does not find.
+func (c *cpSlots) add(cps []imdp.ParsedContentProtection) []gompeg.Descriptor {
+	var out []gompeg.Descriptor
+	rewriteLAURL := !c.cfg.DisablePlayReady && c.cfg.LicenseURL != ""
+	for _, cp := range cps {
+		if cp.SchemeIDURI == "" || !contentProtectionAllowed(cp.SchemeIDURI, c.cfg) {
 			continue
 		}
-		s = s[:idx] + r.raw + s[idx+len(r.stub):]
+		raw := cp.RawXML
+		if rewriteLAURL {
+			raw = rewriteProElements(raw, c.cfg.LicenseURL)
+		}
+		scheme := c.prefix + strconv.Itoa(len(c.raws))
+		c.raws = append(c.raws, raw)
+		out = append(out, gompeg.Descriptor{SchemeIDURI: &scheme})
 	}
-	return []byte(s), nil
+	return out
+}
+
+// fill replaces each slot in encoded with its element. Every slot handed out
+// must appear exactly once; anything else is an error, not a manifest that
+// hands a player another track's keys.
+func (c *cpSlots) fill(encoded []byte) ([]byte, error) {
+	if len(c.raws) == 0 {
+		return encoded, nil
+	}
+	open := `<ContentProtection schemeIdUri="` + c.prefix
+	s := string(encoded)
+	var b strings.Builder
+	used := make([]bool, len(c.raws))
+	for {
+		i := strings.Index(s, open)
+		if i < 0 {
+			break
+		}
+		rest := s[i+len(open):]
+		q := strings.IndexByte(rest, '"')
+		if q < 0 {
+			return nil, errors.New("manifest: unterminated ContentProtection slot")
+		}
+		n, err := strconv.Atoi(rest[:q])
+		if err != nil || n < 0 || n >= len(c.raws) || used[n] {
+			return nil, fmt.Errorf("manifest: unknown or repeated ContentProtection slot %q", rest[:q])
+		}
+		rest = rest[q+1:]
+		var tail int
+		switch {
+		case strings.HasPrefix(rest, "/>"):
+			tail = len("/>")
+		case strings.HasPrefix(rest, "></ContentProtection>"):
+			tail = len("></ContentProtection>")
+		default:
+			return nil, fmt.Errorf("manifest: ContentProtection slot %d is not empty", n)
+		}
+		used[n] = true
+		b.WriteString(s[:i])
+		b.WriteString(c.raws[n])
+		s = rest[tail:]
+	}
+	b.WriteString(s)
+	for n, ok := range used {
+		if !ok {
+			return nil, fmt.Errorf("manifest: ContentProtection slot %d was not written", n)
+		}
+	}
+	return []byte(b.String()), nil
 }
 
 // accessibilityStubScheme marks the placeholder Role elements that
@@ -648,24 +679,6 @@ func accessibilityElement(a imdp.Accessibility) string {
 		}
 		b.WriteString(` ` + attr.name + `="`)
 		_ = xml.EscapeText(&b, []byte(attr.val))
-		b.WriteString(`"`)
-	}
-	b.WriteString(`/>`)
-	return b.String()
-}
-
-// contentProtectionStub spells the element go-mpd writes for cp: its
-// attributes as encoding/xml escapes them, schemeIdUri first. It is built from
-// the parsed values, not by searching the source text, which may quote with '
-// or space the attributes differently.
-func contentProtectionStub(cp imdp.ParsedContentProtection) string {
-	var b strings.Builder
-	b.WriteString(`<ContentProtection schemeIdUri="`)
-	_ = xml.EscapeText(&b, []byte(cp.SchemeIDURI))
-	b.WriteString(`"`)
-	if cp.Value != "" {
-		b.WriteString(` value="`)
-		_ = xml.EscapeText(&b, []byte(cp.Value))
 		b.WriteString(`"`)
 	}
 	b.WriteString(`/>`)

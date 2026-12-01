@@ -91,6 +91,31 @@ func TestServeStripsDecryptedContentProtection(t *testing.T) {
 	}
 }
 
+// A source may signal protection on the Representations instead of the
+// AdaptationSet. Serve strips it there too, on copies.
+func TestServeStripsRepresentationContentProtection(t *testing.T) {
+	r := newRegistry(t.TempDir(), "c", keySet(t, videoKey, audioKey))
+	p := fixtureMPD(t)
+	video := p.Periods[0].AdaptationSets[0]
+	for _, rep := range video.Representations {
+		rep.RawCPs, rep.ParsedContentProtections = video.RawCPs, video.ParsedContentProtections
+	}
+	video.ContentProtections, video.RawCPs, video.ParsedContentProtections = nil, nil, nil
+	if !video.Protected() {
+		t.Fatal("Representation-level ContentProtection does not count as protected")
+	}
+
+	if err := prepare(r, p, "0", video.Representations[0].ID, "video", videoInit(t)); err != nil {
+		t.Fatal(err)
+	}
+	if r.Serve(p).Periods[0].AdaptationSets[0].Protected() {
+		t.Error("the decrypted video AdaptationSet still carries Representation-level ContentProtection")
+	}
+	if len(video.Representations[0].RawCPs) == 0 {
+		t.Error("the source MPD was modified")
+	}
+}
+
 // Serve leaves out a refused representation, so neither the manifest nor
 // the HLS track list offers it, and an AdaptationSet whose every listed
 // representation is refused, and leaves the source MPD alone.

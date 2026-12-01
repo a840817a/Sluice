@@ -46,12 +46,13 @@ type localPeriod struct {
 	AdaptationSets []localAS `xml:"AdaptationSet"`
 }
 
-// RawCPs carries the ContentProtection elements verbatim. encoding/xml drops
-// namespace-prefixed attributes and children (cenc:default_KID, cenc:pssh,
-// mspr:pro), which is the same reason the served manifest re-injects them, so
-// the parser's preserved source text is written through untouched. It relies
-// on the root declaring cenc and mspr, as imdp.ParsedAdaptationSet.RawCPs
-// requires.
+// RawCPs carries the ContentProtection elements verbatim, the
+// AdaptationSet's here and each Representation's on its localRep.
+// encoding/xml drops namespace-prefixed attributes and children
+// (cenc:default_KID, cenc:pssh, mspr:pro), which is the same reason the
+// served manifest re-injects them, so the parser's preserved source text is
+// written through untouched. It relies on the root declaring cenc and mspr,
+// as imdp.ParsedAdaptationSet.RawCPs requires.
 type localAS struct {
 	MimeType string     `xml:"mimeType,attr,omitempty"`
 	Lang     string     `xml:"lang,attr,omitempty"`
@@ -66,6 +67,7 @@ type localRep struct {
 	Height      uint64           `xml:"height,attr,omitempty"`
 	Bandwidth   uint64           `xml:"bandwidth,attr,omitempty"`
 	Codecs      string           `xml:"codecs,attr,omitempty"`
+	RawCPs      string           `xml:",innerxml"`
 	SegmentList localSegmentList `xml:"SegmentList"`
 }
 
@@ -173,6 +175,7 @@ func GenerateLocalMPD(orig *imdp.ParsedMPD, snap index.Snapshot, channelDir stri
 					Height:      origRep.Height,
 					Bandwidth:   origRep.Bandwidth,
 					Codecs:      origRep.Codecs,
+					RawCPs:      strings.Join(origRep.RawCPs, "\n"),
 					SegmentList: sl,
 				})
 			}
