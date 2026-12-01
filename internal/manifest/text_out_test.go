@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"reflect"
 	"regexp"
 	"testing"
 
@@ -121,5 +122,81 @@ func TestAdaptationSetsCarryContentTypeAndRole(t *testing.T) {
 		if !regexp.MustCompile(want).MatchString(xml) {
 			t.Errorf("served MPD does not match %s:\n%s", want, xml)
 		}
+	}
+}
+
+// A served AdaptationSet keeps the source's Accessibility elements (audio
+// description, CEA-608 caption signalling), ahead of its Role elements as the
+// DASH schema orders them, and the served MPD parses back to the same set.
+func TestAdaptationSetsCarryAccessibility(t *testing.T) {
+	raw := `<?xml version="1.0" encoding="utf-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT6S" minBufferTime="PT2S" profiles="urn:mpeg:dash:profile:isoff-live:2011">
+  <Period id="p0">
+    <AdaptationSet mimeType="video/mp4" contentType="video">
+      <Accessibility schemeIdUri="urn:scte:dash:cc:cea-608:2015" value="CC1=eng;CC3=spa"/>
+      <Representation id="v0" codecs="avc1.64001e" bandwidth="790142" width="640" height="360">
+        <SegmentTemplate timescale="1000" duration="2000" initialization="v/init.mp4" media="v/$Number$.m4s" startNumber="1"/>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet mimeType="audio/mp4" contentType="audio" lang="en">
+      <Accessibility id="ad" schemeIdUri="urn:tva:metadata:cs:AudioPurposeCS:2007" value="1"/>
+      <Role schemeIdUri="urn:mpeg:dash:role:2011" value="description"/>
+      <Representation id="a0" codecs="mp4a.40.2" bandwidth="128000">
+        <SegmentTemplate timescale="1000" duration="2000" initialization="a/init.mp4" media="a/$Number$.m4s" startNumber="1"/>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet mimeType="application/mp4" contentType="text" lang="en">
+      <Role schemeIdUri="urn:mpeg:dash:role:2011" value="subtitle"/>
+      <Representation id="t0" codecs="wvtt" bandwidth="1000">
+        <SegmentTemplate timescale="1000" duration="2000" initialization="t/init.mp4" media="t/$Number$.m4s" startNumber="1"/>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>`
+	p, err := imdp.Parse([]byte(raw))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	ci := index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})
+	var segs []indextest.Seg
+	for _, as := range p.Periods[0].AdaptationSets {
+		ref := index.RepRef{PeriodID: "p0", ASID: as.ID, RepID: as.Representations[0].ID, MediaType: string(as.MediaType)}
+		for no := uint64(1); no <= 3; no++ {
+			segs = append(segs, indextest.Segs(ref, index.SegmentState{
+				SegNo: no, StartPTS: int64(no-1) * 2000, EndPTS: int64(no) * 2000, Timescale: 1000,
+			})...)
+		}
+	}
+	indextest.Publish(t, ci, segs...)
+
+	xml := generateOrFail(t, raw, ci.Snapshot())
+	for _, want := range []string{
+		`(?s)<AdaptationSet[^>]*contentType="video"[^>]*>\s*<Accessibility schemeIdUri="urn:scte:dash:cc:cea-608:2015" value="CC1=eng;CC3=spa"\s*/>\s*<Representation id="v0"`,
+		`(?s)<AdaptationSet[^>]*contentType="audio"[^>]*>\s*<Accessibility id="ad" schemeIdUri="urn:tva:metadata:cs:AudioPurposeCS:2007" value="1"\s*/>\s*<Role schemeIdUri="urn:mpeg:dash:role:2011" value="description"\s*/>\s*<Representation id="a0"`,
+		`(?s)<AdaptationSet[^>]*contentType="text"[^>]*>\s*<Role schemeIdUri="urn:mpeg:dash:role:2011" value="subtitle"\s*/>\s*<Representation id="t0"`,
+	} {
+		if !regexp.MustCompile(want).MatchString(xml) {
+			t.Errorf("served MPD does not match %s:\n%s", want, xml)
+		}
+	}
+
+	back, err := imdp.Parse([]byte(xml))
+	if err != nil {
+		t.Fatalf("served MPD does not parse: %v\n%s", err, xml)
+	}
+	got := back.Periods[0].AdaptationSets
+	if len(got) != 3 {
+		t.Fatalf("served MPD has %d AdaptationSets, want 3", len(got))
+	}
+	want := []imdp.Accessibility{{SchemeIDURI: "urn:scte:dash:cc:cea-608:2015", Value: "CC1=eng;CC3=spa"}}
+	if !reflect.DeepEqual(got[0].Accessibility, want) {
+		t.Errorf("video Accessibility after round trip = %+v, want %+v", got[0].Accessibility, want)
+	}
+	want = []imdp.Accessibility{{ID: "ad", SchemeIDURI: "urn:tva:metadata:cs:AudioPurposeCS:2007", Value: "1"}}
+	if !reflect.DeepEqual(got[1].Accessibility, want) {
+		t.Errorf("audio Accessibility after round trip = %+v, want %+v", got[1].Accessibility, want)
+	}
+	if len(got[2].Accessibility) != 0 {
+		t.Errorf("text Accessibility after round trip = %+v, want none", got[2].Accessibility)
 	}
 }
