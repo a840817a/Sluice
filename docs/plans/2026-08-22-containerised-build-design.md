@@ -55,7 +55,7 @@ Verified, not assumed. These shape every decision below.
 |---|---|---|
 | Pure Go, no cgo, no `os/exec`, no ffmpeg | `CGO_ENABLED=0 go build` passes | Fully static binary; runtime image needs no libc |
 | Front end is embedded, not built | `internal/web/embed.go:16` | No Node stage today; assets must exist under `internal/web/` *before* `go build` |
-| Gateway fetches upstream over HTTPS | `internal/fetch` | Runtime image must carry a CA bundle |
+| Gateway fetches the origin over HTTPS | `internal/fetch` | Runtime image must carry a CA bundle |
 | `internal/gwurl` is the single definition of URL shape | package doc, `gwurl.go` | Relative-URL support is a one-package concern (§3) |
 | `base_url` has no default and no validation | `config.go:27`; absent from `applyDefaults` | Empty is already legal — relative output needs no new config plumbing |
 | Only runtime state is `store.data_dir` | `config.go:92` | One volume; the runtime user must own it |
@@ -240,6 +240,10 @@ and a hard failure at start is cheaper than one discovered later.
 
 Only two categories get overrides: **secrets**, and **deployment topology**.
 
+> The `upstream` names this plan first used were renamed to `origin`
+> (`SLUICE_ORIGIN_AUTH_*`, `origin.*`) with the code; the table uses the
+> current names.
+
 | Variable | Field |
 |---|---|
 | `SLUICE_CONFIG` | config file path (currently `-config` flag only) |
@@ -247,17 +251,17 @@ Only two categories get overrides: **secrets**, and **deployment topology**.
 | `SLUICE_SERVER_BASE_URL` | `server.base_url` (override; empty = relative, §3) |
 | `SLUICE_ADMIN_USERNAME` / `SLUICE_ADMIN_PASSWORD` | `admin.*` |
 | `SLUICE_STORE_DATA_DIR` | `store.data_dir` |
-| `SLUICE_UPSTREAM_AUTH_HEADER` / `SLUICE_UPSTREAM_AUTH_VALUE` | `upstream.*` |
+| `SLUICE_ORIGIN_AUTH_HEADER` / `SLUICE_ORIGIN_AUTH_VALUE` | `origin.*` |
 | `SLUICE_TLS_SELF_SIGNED` / `SLUICE_TLS_IP` | `server.tls.*` |
 | `SLUICE_TLS_CERT_FILE` / `SLUICE_TLS_KEY_FILE` | `server.tls.*` |
 
-Tuning knobs (`worker.*`, `window.*`, `upstream.poll_interval`,
+Tuning knobs (`worker.*`, `window.*`, `origin.poll_interval`,
 `store.cleanup`) stay YAML-only. Rule for future additions: **a field earns an
 env override only if it is a secret or changes between deployments of the same
 build.**
 
 The two secrets also accept a `_FILE` suffix
-(`SLUICE_ADMIN_PASSWORD_FILE`, `SLUICE_UPSTREAM_AUTH_VALUE_FILE`) reading the
+(`SLUICE_ADMIN_PASSWORD_FILE`, `SLUICE_ORIGIN_AUTH_VALUE_FILE`) reading the
 value from a path, so Docker and Kubernetes secrets — which arrive as mounted
 files — work without a wrapper.
 
@@ -286,7 +290,7 @@ user maps onto 65532 — so this trap is Docker-specific, which is exactly why i
 is easy to miss when moving between engines. Use `0644` for non-secret files;
 use compose `secrets:` with `uid: "65532"` for secret ones.
 
-**Private or corporate CA** (upstream origin with a non-public CA) needs no code
+**Private or corporate CA** (an origin with a non-public CA) needs no code
 change — Go honours `SSL_CERT_FILE` / `SSL_CERT_DIR` on Linux:
 
 ```yaml
@@ -295,7 +299,7 @@ environment: { SSL_CERT_FILE: /etc/sluice/ca.pem }
 ```
 
 Note this **replaces** rather than augments the system bundle, so the file must
-concatenate the corporate CA with the public roots or ordinary HTTPS upstreams
+concatenate the corporate CA with the public roots or ordinary HTTPS origins
 will fail.
 
 **Read-only rootfs.** Since no code writes to `/tmp` (§1), the container runs
