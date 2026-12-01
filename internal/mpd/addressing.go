@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"math"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -450,13 +451,27 @@ func segmentNumbersFromTimeline(p *ParsedMPD, period *ParsedPeriod, tmpl *Parsed
 		}
 		repeat := s.R
 		if repeat < 0 {
-			// Infinite repeat: treat as live dynamic count.
-			segDurSec := float64(s.D) / float64(tmpl.Timescale)
-			_, count := liveWindow(p, period, s.D, tmpl.Timescale, now)
-			if segDurSec <= 0 || count == 0 {
+			// An open-ended S repeats until the next S starts or, as the last
+			// S of a live MPD, until the live edge (ISO/IEC 23009-1 5.3.9.6).
+			if s.D == 0 {
 				break
 			}
-			repeat = int64(count) - 1
+			if i+1 < len(tmpl.Timeline) && tmpl.Timeline[i+1].T > curTime {
+				repeat = int64((tmpl.Timeline[i+1].T-curTime+s.D-1)/s.D) - 1
+			} else if i+1 == len(tmpl.Timeline) && p.Type == PresentationDynamic && !p.AvailabilityStartTime.IsZero() {
+				skip, n, earliest := openEndedLiveRun(p, period, tmpl, curTime, s.D, now)
+				// Earlier S elements keep only what the window still holds.
+				refs = slices.DeleteFunc(refs, func(r segRef) bool { return r.segTime < earliest })
+				if n == 0 {
+					break
+				}
+				segNo += skip
+				curTime += skip * s.D
+				repeat = int64(n) - 1
+			} else {
+				_, count := liveWindow(p, period, s.D, tmpl.Timescale, now)
+				repeat = int64(count) - 1
+			}
 		}
 		for range repeat + 1 {
 			if uint64(len(refs)) >= maxSegmentsPerPass {
@@ -470,6 +485,50 @@ func segmentNumbersFromTimeline(p *ParsedMPD, period *ParsedPeriod, tmpl *Parsed
 		}
 	}
 	return refs, false
+}
+
+// openEndedLiveRun places the live window on the last S of a dynamic MPD's
+// SegmentTimeline when that S repeats without end, starting at media time t
+// with segments of duration d. As liveWindow does for a
+// SegmentTemplate@duration, the window holds the newest windowSegments
+// segments whose presentation start is at or before the live edge, the one
+// still in progress included. skip is how many of the S's segments have aged
+// out before the window, n how many are in it, and earliest the media time
+// before which segments of earlier S elements are outside it.
+func openEndedLiveRun(p *ParsedMPD, period *ParsedPeriod, tmpl *ParsedSegmentTemplate, t, d uint64, now time.Time) (skip, n, earliest uint64) {
+	timescale := max(tmpl.Timescale, 1)
+	elapsed := now.Sub(p.AvailabilityStartTime) - period.Start
+	if elapsed < 0 {
+		return 0, 0, 0
+	}
+	// The live edge in media time: its presentation time in the period plus
+	// presentationTimeOffset.
+	edge := uint64(elapsed/time.Second)*timescale +
+		uint64(elapsed%time.Second)*timescale/uint64(time.Second) +
+		tmpl.PresentationTimeOffset
+	if edge < t {
+		return 0, 0, 0
+	}
+	last := (edge - t) / d
+	window := windowSegments(p, d, timescale)
+	if last+1 > window {
+		skip = last + 1 - window
+		return skip, window, t + skip*d
+	}
+	if back := (window - last - 1) * d; back < t {
+		return 0, last + 1, t - back
+	}
+	return 0, last + 1, 0
+}
+
+// windowSegments is how many segments of duration d the timeShiftBufferDepth
+// window holds, 30 s worth when the MPD names no depth.
+func windowSegments(p *ParsedMPD, d, timescale uint64) uint64 {
+	windowDepth := p.TimeShiftBufferDepth
+	if windowDepth <= 0 {
+		windowDepth = 30 * time.Second
+	}
+	return uint64(math.Ceil(windowDepth.Seconds() / (float64(d) / float64(timescale))))
 }
 
 // liveWindow returns the live window at now for segments of duration d: left
@@ -510,11 +569,7 @@ func liveWindow(p *ParsedMPD, period *ParsedPeriod, d, timescale uint64, now tim
 	count = uint64((presentationNow-tStartSec)/segDurSec) + 1
 
 	// Clamp to shift buffer window, which ends at the live edge.
-	windowDepth := p.TimeShiftBufferDepth
-	if windowDepth <= 0 {
-		windowDepth = 30 * time.Second
-	}
-	windowSegs := uint64(math.Ceil(windowDepth.Seconds() / segDurSec))
+	windowSegs := windowSegments(p, d, timescale)
 	if count > windowSegs {
 		if !p.AvailabilityStartTime.IsZero() {
 			left = count - windowSegs
