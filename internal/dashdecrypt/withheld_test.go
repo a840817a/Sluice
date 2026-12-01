@@ -3,6 +3,7 @@ package dashdecrypt
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"math"
 	"os"
@@ -338,5 +339,83 @@ func TestRunFlusher(t *testing.T) {
 	<-done
 	if raw, _ := os.ReadFile(filepath.Join(v0Loc(dir).ASDir(), StateFileName)); !bytes.Contains(raw, []byte(`"number":3`)) {
 		t.Errorf("RunFlusher stopped without writing:\n%s", raw)
+	}
+}
+
+// refusedAudio refuses r1, an audio init no key covers, in decryptedVideo's
+// AdaptationSet, and returns the refusal, the init and a segment of it.
+// The init is not stored, so a withheld segment of r1 can only be timed by
+// the timescale addRep read from it.
+func refusedAudio(t *testing.T) (*Registry, error, []byte, []byte) {
+	t.Helper()
+	audio := readFixture(t, "cenc", "audio", "und", "mp4a.40.2", "init.mp4")
+	seg := readFixture(t, "cenc", "audio", "und", "mp4a.40.2", "seg-2.m4s")
+	r := decryptedVideo(t, t.TempDir(), videoKey)
+	_, err := r.prepareInit(context.Background(), task("r1"), audio, false, nil)
+	if refused := (*RefusedError)(nil); !errors.As(err, &refused) || len(refused.KIDs) == 0 {
+		t.Fatalf("prepareInit = %v, want a RefusedError for want of a key", err)
+	}
+	return r, err, audio, seg
+}
+
+// startTimescaleOf returns the timescale segment n of r1 was recorded timed in.
+func startTimescaleOf(t *testing.T, r *Registry, n uint64) uint32 {
+	t.Helper()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	rec := r.recordOf(ASKey{"p0", "0"}, "r1", false)
+	if rec == nil || !rec.has(n, nil) {
+		t.Fatalf("segment %d of r1 is not recorded", n)
+	}
+	return rec.segs[rec.at[n]].StartTimescale
+}
+
+func abandonR1(r *Registry, n uint64, seg []byte, err error) {
+	tk := task("r1")
+	tk.SegNo = n
+	r.SegmentAbandoned(tk, seg, err)
+}
+
+// A refused representation's init is not stored, so the timescale its
+// withheld segments are timed in is the one addRep read from it. It stays
+// when the record of the representation empties, as a VOD refetches its
+// segments: the next segment withheld is still timed.
+func TestRefusedRepKeepsItsTimescaleWhenItsRecordEmpties(t *testing.T) {
+	r, refusal, audio, seg := refusedAudio(t)
+	want, err := validate.TimescaleFromInitBytes(audio)
+	if err != nil || want == 0 {
+		t.Fatalf("audio init timescale %d, %v", want, err)
+	}
+	abandonR1(r, 5, seg, refusal)
+	if got := startTimescaleOf(t, r, 5); got != want {
+		t.Fatalf("segment 5 timed in %d, want the refused init's %d", got, want)
+	}
+	tk := task("r1")
+	tk.SegNo = 5
+	r.Refetched([]*queue.SegmentTask{tk})
+	if rec := recordedOf(r, ASKey{"p0", "0"}, "r1"); len(rec) != 0 {
+		t.Fatalf("r1 still records %v after Refetched", rec)
+	}
+	abandonR1(r, 6, seg, refusal)
+	if got := startTimescaleOf(t, r, 6); got != want {
+		t.Errorf("segment 6, withheld after the record emptied, timed in %d, want %d", got, want)
+	}
+}
+
+// When a representation's init is refused again and its timescale cannot
+// be read, the one read from its earlier init is not used for its withheld
+// segments.
+func TestUnreadableInitDropsTheEarlierTimescale(t *testing.T) {
+	r, refusal, _, seg := refusedAudio(t)
+	abandonR1(r, 5, seg, refusal)
+	if startTimescaleOf(t, r, 5) == 0 {
+		t.Fatal("segment 5 not timed after the first refusal")
+	}
+	if _, err := r.prepareInit(context.Background(), task("r1"), []byte("not an init"), false, nil); err == nil {
+		t.Fatal("an unreadable init was accepted")
+	}
+	abandonR1(r, 6, seg, refusal)
+	if got := startTimescaleOf(t, r, 6); got != 0 {
+		t.Errorf("segment 6 timed in %d after an unreadable init, want 0 (untimed)", got)
 	}
 }
