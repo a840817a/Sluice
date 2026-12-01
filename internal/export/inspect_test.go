@@ -369,8 +369,8 @@ func TestInspectWebVTTRepresentationIsText(t *testing.T) {
 		t.Fatalf("options = %+v, want the one subtitle Representation", p.Options)
 	}
 	o := p.Options[0]
-	if o.RepID != "s" || o.Format != "text" || o.Selectable {
-		t.Fatalf("option = %+v, want s as an unselectable text Representation", o)
+	if o.RepID != "s" || o.Format != "text" || o.Kind != "text" || o.Selectable {
+		t.Fatalf("option = %+v, want s as an unselectable text Representation of kind text", o)
 	}
 	if o.Problem == nil || o.Problem.Code != CodeUnsupportedCodec || o.Problem.Detail != "subtitle Representations are not exported" {
 		t.Fatalf("problem = %+v, want the subtitle refusal", o.Problem)

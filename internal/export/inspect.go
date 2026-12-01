@@ -576,6 +576,8 @@ func kindFromMedia(m string) string {
 		return "video"
 	case index.MediaAudio:
 		return "audio"
+	case index.MediaText:
+		return "text"
 	}
 	return "unknown"
 }

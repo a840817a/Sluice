@@ -92,7 +92,7 @@ type Hole struct {
 // RepOption is one Representation the operator can choose from.
 type RepOption struct {
 	RepID string `json:"rep_id"`
-	// Kind is "video", "audio" or "unknown", from the init's handler (or
+	// Kind is "video", "audio", "text" or "unknown", from the init's handler (or
 	// from the index for MPEG-TS, which has no init).
 	Kind string `json:"kind"`
 	// Format is "fmp4" or "ts".

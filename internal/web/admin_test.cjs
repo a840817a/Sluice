@@ -540,6 +540,19 @@ const answer = (extra = {}) => ({
   estimated_bytes: 3000, free_bytes: 1 << 30, ...extra,
 });
 
+test('a subtitle option (kind text) is listed in neither the video selector nor the audio list', async () => {
+  const h = exportsDom();
+  h.ctx.openExport('ch');
+  const sub = rep('s1', 'text', { format: 'text', selectable: false, problem: { code: 'unsupported_codec' } });
+  h.calls[0].resolve(answer({ options: [...answer().options, sub] })); await h.calls[0].promise;
+  await new Promise(r => setImmediate(r));
+  const ids = list => list.children.map(c => c.value || (c.children && c.children[0] && c.children[0].value));
+  assert.equal(h.node('exportVideo').children.length, 2);
+  assert.ok(!ids(h.node('exportVideo')).includes('s1'));
+  assert.deepEqual(h.node('exportAudio').children.map(r => r.children[0].value), ['a1']);
+  assert.equal(h.node('exportSubmit').disabled, false, 'a subtitle option does not make the export ineligible');
+});
+
 test('the drawer starts from the default, writes Representation ids as text, and enables Start', async () => {
   const h = exportsDom();
   h.ctx.openExport('ch');
