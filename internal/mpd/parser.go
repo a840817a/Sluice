@@ -66,6 +66,8 @@ type ParsedAdaptationSet struct {
 	BaseURL            string   // primary <BaseURL>
 	AltBaseURLs        []string // fallback <BaseURL> elements (index 1+)
 	ContentProtections []gompeg.Descriptor
+	// Roles are the source's <Role> elements (e.g. subtitle, main).
+	Roles []*gompeg.Descriptor
 	// RawCPs holds the source bytes of each ContentProtection element, so
 	// namespace-prefixed attributes and children (cenc:default_KID, cenc:pssh,
 	// mspr:pro) keep their literal prefixes: DRM tools match on them.
@@ -548,6 +550,7 @@ func parseAdaptationSet(as *gompeg.AdaptationSet, idx int, rawCPs []string, ext 
 		ID:                       fmt.Sprintf("%d", idx),
 		MimeType:                 as.MimeType,
 		ContentProtections:       as.ContentProtections,
+		Roles:                    as.Role,
 		RawCPs:                   rawCPs,
 		ParsedContentProtections: parseRawContentProtections(rawCPs),
 	}

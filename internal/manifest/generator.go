@@ -269,6 +269,11 @@ func buildAdaptationSet(
 ) (*gompeg.AdaptationSet, error) {
 	as := &gompeg.AdaptationSet{
 		MimeType: adaptationSetMimeType(origAS),
+		Role:     origAS.Roles,
+	}
+	if origAS.MediaType != imdp.MediaUnknown && origAS.MediaType != "" {
+		ct := string(origAS.MediaType)
+		as.ContentType = &ct
 	}
 	if origAS.Lang != "" {
 		as.Lang = &origAS.Lang
