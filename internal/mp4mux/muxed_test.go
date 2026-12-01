@@ -137,6 +137,52 @@ func TestMuxedEqualsSeparate(t *testing.T) {
 	}
 }
 
+// Each segment is read with the init in force for it. From segment 2 on, a
+// new init numbers the traks the other way round (audio 1, video 2), and the
+// segments follow it; the output is still the file muxed from the two
+// elementary streams read separately.
+func TestMuxedInitChangeRenumbersTracks(t *testing.T) {
+	vi, vs := fixtureSegments(t, fixtureTracks[0])
+	ai, as := fixtureSegments(t, fixtureTracks[1])
+	first, err := mp4muxtest.MuxInits(vi, ai)
+	if err != nil {
+		t.Fatal(err)
+	}
+	swapped, err := mp4muxtest.MuxInits(ai, vi)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fs []FMP4Segment
+	for i := range as {
+		var v []byte
+		if i < len(vs) {
+			v = vs[i]
+		}
+		fsg := FMP4Segment{}
+		var seg []byte
+		if i < 2 {
+			seg, err = mp4muxtest.MuxSegments(v, as[i])
+		} else {
+			fsg.Init = swapped
+			seg, err = mp4muxtest.MuxSegments(as[i], v)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		fsg.Load = bytesLoader(seg)
+		fs = append(fs, fsg)
+	}
+	trs, err := NewFMP4Tracks(first, fs, []string{"vide", "soun"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := mux(t, trs...)
+	want, _ := mux(t, fixtureTrackOf(t, fixtureTracks[0], nil), fixtureTrackOf(t, fixtureTracks[1], nil))
+	if !bytes.Equal(got, want) {
+		t.Fatalf("output across the init change (%d bytes) differs from the separate one (%d bytes)", len(got), len(want))
+	}
+}
+
 // A role picks the first trak of its handler; others are not read.
 func TestMuxedRoles(t *testing.T) {
 	trs, _ := muxedTracks(t, []string{"soun"}, nil)

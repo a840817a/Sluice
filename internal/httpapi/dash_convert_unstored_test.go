@@ -59,10 +59,12 @@ func TestDASHConvertWaitsForEveryListedRepresentation(t *testing.T) {
 		return p != nil && p.LastSegmentError != nil && p.LastSegmentError.RepID == joinRep.id &&
 			strings.Contains(p.LastSegmentError.Message, "init unavailable")
 	})
-	waitFor(t, "v segment 2", func() bool {
-		code, _ := f.get(segmentURL(video, 2))
-		return code == http.StatusOK
-	})
+	for _, n := range []int{1, 2} {
+		waitFor(t, fmt.Sprintf("v segment %d", n), func() bool {
+			code, _ := f.get(segmentURL(video, n))
+			return code == http.StatusOK
+		})
+	}
 	if code, seg := f.get(segmentURL(video, 1)); code != http.StatusOK || !bytes.Equal(seg, o.fixture(t, "cenc", video, "seg-1.m4s")) {
 		t.Fatalf("v segment 1: %d, want the origin's ciphertext", code)
 	}
