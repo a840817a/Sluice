@@ -14,6 +14,7 @@ import (
 
 	ch "github.com/a840817a/sluice/internal/channel"
 	"github.com/a840817a/sluice/internal/config"
+	"github.com/a840817a/sluice/internal/store"
 )
 
 // dashPeriodSummary is what a DASH manifest says about one period: where it
@@ -59,8 +60,9 @@ func summarizeDASH(t *testing.T, data []byte) (duration string, periods []dashPe
 // A DASH VOD names every period the gateway stored, not only those the
 // origin's last MPD lists (ADR-0008): the period an origin restart ended
 // (ADR-0007), and one that rolled off the MPD before ingest finished. The
-// served manifest, the local one and the manifest a restarted gateway serves
-// all lay the two periods out one after the other.
+// served manifest, the local one, the manifest a restarted gateway serves,
+// and the one a VOD retry serves after a restart that lacked the saved origin
+// MPD all lay the two periods out one after the other.
 func TestDASHVODKeepsPeriodsTheLastMPDDoesNotList(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -171,6 +173,31 @@ func TestDASHVODKeepsPeriodsTheLastMPDDoesNotList(t *testing.T) {
 				t.Fatalf("manifest after restart: %d", code)
 			}
 			check("manifest after restart", restored)
+
+			// A restart without the saved origin MPD starts VOD failed; the
+			// retry that finds it again serves what a plain restart does.
+			originMPD := store.ChannelOriginMPDPath(dataDir, id)
+			aside := originMPD + ".aside"
+			if err := os.Rename(originMPD, aside); err != nil {
+				t.Fatal(err)
+			}
+			f = f.reboot()
+			f.waitMode(id, ch.ModeVODFailed.String())
+			if err := os.Rename(aside, originMPD); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.mgr.TransitionToVOD(id); err != nil {
+				t.Fatal(err)
+			}
+			f.waitMode(id, ch.ModeVOD.String())
+			code, retried := f.get("/v1/channels/" + id + "/manifest.mpd")
+			if code != http.StatusOK {
+				t.Fatalf("manifest after the VOD retry: %d", code)
+			}
+			check("manifest after the VOD retry", retried)
+			if string(retried) != string(restored) {
+				t.Errorf("manifest after the VOD retry differs from the restarted one:\n%s\nwant\n%s", retried, restored)
+			}
 		})
 	}
 }
