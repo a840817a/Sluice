@@ -44,8 +44,9 @@ func TestBeforeVOD(t *testing.T) {
 		return task("p", "1", n, 2.048*float64(n-1), 2.048*float64(n))
 	}
 	withheld := []*queue.SegmentTask{
-		// Video: 30 is an old block; 48 and 49 lead up to 50; 60 trails.
-		task("p", "0", 30, 60, 62), task("p", "0", 48, 96, 98), task("p", "0", 49, 98, 100), task("p", "0", 60, 120, 122),
+		// Video: 30 is an old block; 48 and 49 lead up to 50, 47 of unknown
+		// duration (start == end) before them; 60 trails.
+		task("p", "0", 30, 60, 62), task("p", "0", 47, 94, 94), task("p", "0", 48, 96, 98), task("p", "0", 49, 98, 100), task("p", "0", 60, 120, 122),
 		task("p", "0", 61, 0, 0),
 		// Audio, all withheld, numbered lower than video for the same time.
 		audio(10), audio(11), audio(49), audio(50), audio(54),
@@ -59,7 +60,7 @@ func TestBeforeVOD(t *testing.T) {
 		}
 		return out
 	}
-	if got, want := key(inside), []string{"p/0/48", "p/0/49", "p/0/60", "p/0/61", "p/1/49", "p/1/50", "p/1/54"}; !slices.Equal(got, want) {
+	if got, want := key(inside), []string{"p/0/47", "p/0/48", "p/0/49", "p/0/60", "p/0/61", "p/1/49", "p/1/50", "p/1/54"}; !slices.Equal(got, want) {
 		t.Errorf("inside = %v, want %v", got, want)
 	}
 	if got, want := key(outside), []string{"p/0/30", "p/1/10", "p/1/11"}; !slices.Equal(got, want) {
