@@ -30,8 +30,8 @@ func liveTimelineMPD(templateAttrs, timeline string) string {
 // A SegmentTimeline whose last S repeats without end (@r="-1") lists, in a
 // dynamic MPD, the segments of the window that ends at the live edge. Like a
 // SegmentTemplate@duration, the window is the newest ceil(TSBD/d) segments
-// whose presentation start is at or before now-availabilityStartTime, the
-// one still in progress included. A segment's media time is S@t + k*S@d,
+// that have ended by now-availabilityStartTime: one still in progress is
+// not yet available. A segment's media time is S@t + k*S@d,
 // its presentation time that less presentationTimeOffset, and its number
 // counts up from startNumber across every S.
 func TestDynamicOpenEndedTimelineFollowsLiveEdge(t *testing.T) {
@@ -50,10 +50,11 @@ func TestDynamicOpenEndedTimelineFollowsLiveEdge(t *testing.T) {
 			name:     "single S at t=0",
 			timeline: `<S t="0" d="2000" r="-1"/>`,
 			at: []at{
-				{3 * time.Second, []uint64{1, 2}, []uint64{0, 2000}},
-				{10 * time.Second, []uint64{4, 5, 6}, []uint64{6000, 8000, 10000}},
-				{30 * time.Second, []uint64{14, 15, 16}, []uint64{26000, 28000, 30000}},
-				{31 * time.Second, []uint64{14, 15, 16}, []uint64{26000, 28000, 30000}},
+				{time.Second, nil, nil},
+				{3 * time.Second, []uint64{1}, []uint64{0}},
+				{10 * time.Second, []uint64{3, 4, 5}, []uint64{4000, 6000, 8000}},
+				{30 * time.Second, []uint64{13, 14, 15}, []uint64{24000, 26000, 28000}},
+				{31 * time.Second, []uint64{13, 14, 15}, []uint64{24000, 26000, 28000}},
 			},
 		},
 		{
@@ -61,9 +62,10 @@ func TestDynamicOpenEndedTimelineFollowsLiveEdge(t *testing.T) {
 			timeline: `<S t="4000" d="2000" r="-1"/>`,
 			at: []at{
 				{3 * time.Second, nil, nil},
-				{5 * time.Second, []uint64{1}, []uint64{4000}},
-				{10 * time.Second, []uint64{2, 3, 4}, []uint64{6000, 8000, 10000}},
-				{30 * time.Second, []uint64{12, 13, 14}, []uint64{26000, 28000, 30000}},
+				{5 * time.Second, nil, nil},
+				{6 * time.Second, []uint64{1}, []uint64{4000}},
+				{10 * time.Second, []uint64{1, 2, 3}, []uint64{4000, 6000, 8000}},
+				{30 * time.Second, []uint64{11, 12, 13}, []uint64{24000, 26000, 28000}},
 			},
 		},
 		{
@@ -71,8 +73,8 @@ func TestDynamicOpenEndedTimelineFollowsLiveEdge(t *testing.T) {
 			templateAttrs: `presentationTimeOffset="50000"`,
 			timeline:      `<S t="50000" d="2000" r="-1"/>`,
 			at: []at{
-				{10 * time.Second, []uint64{4, 5, 6}, []uint64{56000, 58000, 60000}},
-				{30 * time.Second, []uint64{14, 15, 16}, []uint64{76000, 78000, 80000}},
+				{10 * time.Second, []uint64{3, 4, 5}, []uint64{54000, 56000, 58000}},
+				{30 * time.Second, []uint64{13, 14, 15}, []uint64{74000, 76000, 78000}},
 			},
 		},
 		{
@@ -80,18 +82,18 @@ func TestDynamicOpenEndedTimelineFollowsLiveEdge(t *testing.T) {
 			templateAttrs: `presentationTimeOffset="4000"`,
 			timeline:      `<S t="0" d="2000" r="-1"/>`,
 			at: []at{
-				{10 * time.Second, []uint64{6, 7, 8}, []uint64{10000, 12000, 14000}},
-				{30 * time.Second, []uint64{16, 17, 18}, []uint64{30000, 32000, 34000}},
+				{10 * time.Second, []uint64{5, 6, 7}, []uint64{8000, 10000, 12000}},
+				{30 * time.Second, []uint64{15, 16, 17}, []uint64{28000, 30000, 32000}},
 			},
 		},
 		{
 			name:     "finite S before the open-ended one",
 			timeline: `<S t="0" d="1000" r="3"/><S d="2000" r="-1"/>`,
 			at: []at{
-				{5 * time.Second, []uint64{1, 2, 3, 4, 5}, []uint64{0, 1000, 2000, 3000, 4000}},
-				{7 * time.Second, []uint64{3, 4, 5, 6}, []uint64{2000, 3000, 4000, 6000}},
-				{10 * time.Second, []uint64{6, 7, 8}, []uint64{6000, 8000, 10000}},
-				{30 * time.Second, []uint64{16, 17, 18}, []uint64{26000, 28000, 30000}},
+				{5 * time.Second, []uint64{1, 2, 3, 4}, []uint64{0, 1000, 2000, 3000}},
+				{8 * time.Second, []uint64{3, 4, 5, 6}, []uint64{2000, 3000, 4000, 6000}},
+				{10 * time.Second, []uint64{5, 6, 7}, []uint64{4000, 6000, 8000}},
+				{30 * time.Second, []uint64{15, 16, 17}, []uint64{24000, 26000, 28000}},
 			},
 		},
 		{
@@ -99,8 +101,8 @@ func TestDynamicOpenEndedTimelineFollowsLiveEdge(t *testing.T) {
 			templateAttrs: `startNumber="10"`,
 			timeline:      `<S t="0" d="2000" r="-1"/>`,
 			at: []at{
-				{10 * time.Second, []uint64{13, 14, 15}, []uint64{6000, 8000, 10000}},
-				{30 * time.Second, []uint64{23, 24, 25}, []uint64{26000, 28000, 30000}},
+				{10 * time.Second, []uint64{12, 13, 14}, []uint64{4000, 6000, 8000}},
+				{30 * time.Second, []uint64{22, 23, 24}, []uint64{24000, 26000, 28000}},
 			},
 		},
 		{
@@ -141,5 +143,53 @@ func TestDynamicOpenEndedTimelineFollowsLiveEdge(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// liveEdgeMPD is a dynamic MPD whose availabilityStartTime is ast and whose
+// window is twenty seconds, with one video Representation addressed by
+// template, a SegmentTemplate at timescale 1000.
+func liveEdgeMPD(ast, template string) string {
+	return fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" minBufferTime="PT2S"
+     availabilityStartTime="%s" timeShiftBufferDepth="PT20S">
+  <Period id="p0" start="PT0S">
+    <AdaptationSet mimeType="video/mp4">
+      <Representation id="v0" bandwidth="1">
+        %s
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>`, ast, template)
+}
+
+// A SegmentTemplate@duration and a SegmentTimeline whose S repeats without
+// end place the live edge at the same instant, to the sub-second: with an
+// availabilityStartTime half a second past a whole second, both list the
+// same newest complete segment on either side of a segment boundary.
+func TestLiveEdgeIsPlacedToTheSubSecond(t *testing.T) {
+	const ast = "2026-01-01T00:00:00.5Z"
+	dur := firstAddressing(t, liveEdgeMPD(ast,
+		`<SegmentTemplate timescale="1000" duration="2000" startNumber="1" initialization="init.mp4" media="$Number$.m4s"/>`))
+	tl := firstAddressing(t, liveEdgeMPD(ast,
+		`<SegmentTemplate timescale="1000" startNumber="1" initialization="init.mp4" media="$Number$-$Time$.m4s">
+          <SegmentTimeline><S t="0" d="2000" r="-1"/></SegmentTimeline>
+        </SegmentTemplate>`))
+	start := time.Date(2026, 1, 1, 0, 0, 0, 500_000_000, time.UTC)
+	for _, tc := range []struct {
+		elapsed time.Duration
+		top     uint64
+	}{
+		// 9.7 s in, segment 4 (6-8 s) is the newest complete.
+		{9700 * time.Millisecond, 4},
+		{10 * time.Second, 5},
+		{10300 * time.Millisecond, 5},
+	} {
+		now := start.Add(tc.elapsed)
+		for name, a := range map[string]*Addressing{"duration": dur, "timeline": tl} {
+			if top, ok := a.HighestListed(now); !ok || top != tc.top {
+				t.Errorf("%s at AST+%v HighestListed = %d, %v; want %d", name, tc.elapsed, top, ok, tc.top)
+			}
+		}
 	}
 }

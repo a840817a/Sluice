@@ -15,12 +15,15 @@ import (
 // A live origin addressed by a SegmentTimeline whose one S repeats without
 // end, whose availabilityStartTime is a minute past and whose window is six
 // seconds, has its segments fetched at the live edge, by the number and
-// time the S places there, not those of the first window it ever had.
+// time the S places there, not those of the first window it ever had, and
+// none before it ends: the origin answers 404 for a segment still in
+// progress.
 func TestDASHOpenEndedTimelineFetchesTheLiveEdge(t *testing.T) {
 	const base = 900000 // S@t and presentationTimeOffset
 	ast := time.Now().Add(-time.Minute).Truncate(time.Second)
 	var mu sync.Mutex
 	requested := make(map[int]bool)
+	early := make(map[int]bool)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/manifest.mpd", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `<?xml version="1.0"?>
@@ -47,8 +50,14 @@ func TestDASHOpenEndedTimelineFetchesTheLiveEdge(t *testing.T) {
 			return
 		}
 		mu.Lock()
+		defer mu.Unlock()
+		// Segment n is available once it ends, n*2 s after AST.
+		if time.Now().Before(ast.Add(time.Duration(n) * 2 * time.Second)) {
+			early[n] = true
+			http.NotFound(w, r)
+			return
+		}
 		requested[n] = true
-		mu.Unlock()
 		w.Write(restartSegment(uint64(tm), 'A'))
 	})
 	origin := httptest.NewServer(mux)
@@ -78,5 +87,8 @@ func TestDASHOpenEndedTimelineFetchesTheLiveEdge(t *testing.T) {
 		if n < low-1 {
 			t.Errorf("segment %d requested; the window at ingest start began past %d", n, low-1)
 		}
+	}
+	for n := range early {
+		t.Errorf("segment %d requested before it ended", n)
 	}
 }

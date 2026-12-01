@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"math"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -404,7 +403,13 @@ func segmentNumbersFromDuration(p *ParsedMPD, period *ParsedPeriod, tmpl *Parsed
 	if end-start >= maxSegmentsPerPass {
 		slog.Warn("origin segment range truncated",
 			"start", start, "end", end, "cap", maxSegmentsPerPass)
-		end = start + maxSegmentsPerPass - 1
+		// A static MPD is fetched from its start; a live window keeps its
+		// live edge (keepsNewest).
+		if keepsNewest(p) {
+			start = end - maxSegmentsPerPass + 1
+		} else {
+			end = start + maxSegmentsPerPass - 1
+		}
 		truncated = true
 	}
 
@@ -440,8 +445,42 @@ func (p *ParsedMPD) periodDuration(period *ParsedPeriod) time.Duration {
 	return 0
 }
 
+// keepsNewest reports that a list of p's segments cut at maxSegmentsPerPass
+// keeps its newest segments. Discovery lists the same cut on every pass and
+// drops what it has enqueued, so a live window cut to its oldest segments
+// would leave the gateway behind the live edge by the rest of the window for
+// as long as the stream runs. A static MPD is fetched from its start, and
+// the next pass after a cut lists the same segments again.
+func keepsNewest(p *ParsedMPD) bool { return p.Type == PresentationDynamic }
+
+// timelineRun is n segments of one S element: numbered from segNo, the first
+// at media time t, each of duration d.
+type timelineRun struct{ segNo, t, d, n uint64 }
+
+// trimBefore drops from runs the segments whose media time is before
+// earliest.
+func trimBefore(runs []timelineRun, earliest uint64) []timelineRun {
+	out := runs[:0]
+	for _, r := range runs {
+		if r.t < earliest {
+			if r.d == 0 {
+				continue
+			}
+			k := (earliest - r.t + r.d - 1) / r.d
+			if k >= r.n {
+				continue
+			}
+			r.segNo, r.t, r.n = r.segNo+k, r.t+k*r.d, r.n-k
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
 func segmentNumbersFromTimeline(p *ParsedMPD, period *ParsedPeriod, tmpl *ParsedSegmentTemplate, now time.Time) ([]segRef, bool) {
-	var refs []segRef
+	// The S elements are first counted as runs, so that a cut list can keep
+	// either end of them without listing what it drops.
+	var runs []timelineRun
 	segNo := tmpl.StartNumber
 	curTime := uint64(0)
 
@@ -449,52 +488,72 @@ func segmentNumbersFromTimeline(p *ParsedMPD, period *ParsedPeriod, tmpl *Parsed
 		if i == 0 || s.T != 0 {
 			curTime = s.T
 		}
-		repeat := s.R
-		if repeat < 0 {
+		n := uint64(s.R) + 1
+		if s.R < 0 {
 			// An open-ended S repeats until the next S starts or, as the last
-			// S of a live MPD, until the live edge (ISO/IEC 23009-1 5.3.9.6).
+			// S, until the Period ends (ISO/IEC 23009-1 5.3.9.6), and in a
+			// live MPD no further than the live edge.
 			if s.D == 0 {
 				break
 			}
+			inPeriod, endKnown := periodRunLength(p, period, tmpl, curTime, s.D)
 			if i+1 < len(tmpl.Timeline) && tmpl.Timeline[i+1].T > curTime {
-				repeat = int64((tmpl.Timeline[i+1].T-curTime+s.D-1)/s.D) - 1
+				n = (tmpl.Timeline[i+1].T - curTime + s.D - 1) / s.D
 			} else if i+1 == len(tmpl.Timeline) && p.Type == PresentationDynamic && !p.AvailabilityStartTime.IsZero() {
-				skip, n, earliest := openEndedLiveRun(p, period, tmpl, curTime, s.D, now)
+				skip, live, earliest := openEndedLiveRun(p, period, tmpl, curTime, s.D, now)
 				// Earlier S elements keep only what the window still holds.
-				refs = slices.DeleteFunc(refs, func(r segRef) bool { return r.segTime < earliest })
-				if n == 0 {
-					break
-				}
+				runs = trimBefore(runs, earliest)
 				segNo += skip
 				curTime += skip * s.D
-				repeat = int64(n) - 1
+				n = live
+			} else if i+1 == len(tmpl.Timeline) && endKnown {
+				n = inPeriod
 			} else {
-				_, count := liveWindow(p, period, s.D, tmpl.Timescale, now)
-				repeat = int64(count) - 1
+				_, n = liveWindow(p, period, s.D, tmpl.Timescale, now)
 			}
 		}
-		for range repeat + 1 {
-			if uint64(len(refs)) >= maxSegmentsPerPass {
-				slog.Warn("origin SegmentTimeline truncated",
-					"entries", len(tmpl.Timeline), "cap", maxSegmentsPerPass)
-				return refs, true
-			}
-			refs = append(refs, segRef{segNo: segNo, segTime: curTime, dur: s.D})
-			segNo++
-			curTime += s.D
+		if n > 0 {
+			runs = append(runs, timelineRun{segNo: segNo, t: curTime, d: s.D, n: n})
+		}
+		segNo += n
+		curTime += n * s.D
+	}
+
+	var total uint64
+	for _, r := range runs {
+		total += min(r.n, math.MaxUint64-total)
+	}
+	truncated := total > maxSegmentsPerPass
+	var drop uint64
+	if truncated {
+		slog.Warn("origin SegmentTimeline truncated",
+			"entries", len(tmpl.Timeline), "cap", maxSegmentsPerPass)
+		if keepsNewest(p) {
+			drop = total - maxSegmentsPerPass
 		}
 	}
-	return refs, false
+	refs := make([]segRef, 0, min(total, maxSegmentsPerPass))
+	for _, r := range runs {
+		if drop >= r.n {
+			drop -= r.n
+			continue
+		}
+		for k := drop; k < r.n && uint64(len(refs)) < maxSegmentsPerPass; k++ {
+			refs = append(refs, segRef{segNo: r.segNo + k, segTime: r.t + k*r.d, dur: r.d})
+		}
+		drop = 0
+	}
+	return refs, truncated
 }
 
 // openEndedLiveRun places the live window on the last S of a dynamic MPD's
 // SegmentTimeline when that S repeats without end, starting at media time t
 // with segments of duration d. As liveWindow does for a
 // SegmentTemplate@duration, the window holds the newest windowSegments
-// segments whose presentation start is at or before the live edge, the one
-// still in progress included. skip is how many of the S's segments have aged
-// out before the window, n how many are in it, and earliest the media time
-// before which segments of earlier S elements are outside it.
+// segments that have ended by the live edge: one still in progress is not
+// yet available. skip is how many of the S's segments have aged out before
+// the window, n how many are in it, and earliest the media time before
+// which segments of earlier S elements are outside it.
 func openEndedLiveRun(p *ParsedMPD, period *ParsedPeriod, tmpl *ParsedSegmentTemplate, t, d uint64, now time.Time) (skip, n, earliest uint64) {
 	timescale := max(tmpl.Timescale, 1)
 	elapsed := now.Sub(p.AvailabilityStartTime) - period.Start
@@ -503,22 +562,41 @@ func openEndedLiveRun(p *ParsedMPD, period *ParsedPeriod, tmpl *ParsedSegmentTem
 	}
 	// The live edge in media time: its presentation time in the period plus
 	// presentationTimeOffset.
-	edge := uint64(elapsed/time.Second)*timescale +
-		uint64(elapsed%time.Second)*timescale/uint64(time.Second) +
-		tmpl.PresentationTimeOffset
+	edge := ticks(elapsed, timescale) + tmpl.PresentationTimeOffset
 	if edge < t {
 		return 0, 0, 0
 	}
-	last := (edge - t) / d
+	complete := (edge - t) / d
 	window := windowSegments(p, d, timescale)
-	if last+1 > window {
-		skip = last + 1 - window
-		return skip, window, t + skip*d
+	if complete > window {
+		skip = complete - window
+		earliest = t + skip*d
+	} else if back := (window - complete) * d; back < t {
+		earliest = t - back
 	}
-	if back := (window - last - 1) * d; back < t {
-		return 0, last + 1, t - back
+	// Past the Period's end the S has no more segments, while the window
+	// keeps sliding by the wall clock.
+	n = complete
+	if inPeriod, ok := periodRunLength(p, period, tmpl, t, d); ok {
+		n = min(n, inPeriod)
 	}
-	return 0, last + 1, 0
+	n -= min(n, skip)
+	return skip, n, earliest
+}
+
+// periodRunLength is how many segments of duration d, from media time t,
+// start before period ends, and whether its end is known
+// (periodDuration).
+func periodRunLength(p *ParsedMPD, period *ParsedPeriod, tmpl *ParsedSegmentTemplate, t, d uint64) (uint64, bool) {
+	dur := p.periodDuration(period)
+	if dur <= 0 {
+		return 0, false
+	}
+	end := ticks(dur, max(tmpl.Timescale, 1)) + tmpl.PresentationTimeOffset
+	if end <= t {
+		return 0, true
+	}
+	return (end - t + d - 1) / d, true
 }
 
 // windowSegments is how many segments of duration d the timeShiftBufferDepth
@@ -534,49 +612,55 @@ func windowSegments(p *ParsedMPD, d, timescale uint64) uint64 {
 // liveWindow returns the live window at now for segments of duration d: left
 // is how many of the period's segments have aged out of the
 // timeShiftBufferDepth window before it, and count how many are inside it.
+// A segment is available once it has ended (ISO/IEC 23009-1 5.3.9.5.3), so
+// the window ends with the newest complete segment, not the one in progress.
 // Without an availabilityStartTime there is no live edge to place, so left
 // is 0.
 //
 // It deliberately takes no start number: availability is anchored on the period
-// rather than on segment numbering — see the comment on tStartSec below.
+// rather than on segment numbering — see the comment on elapsed below.
 func liveWindow(p *ParsedMPD, period *ParsedPeriod, d, timescale uint64, now time.Time) (left, count uint64) {
 	if d == 0 {
 		return 0, 0
 	}
-	// Guard: treat missing timescale as 1 (DASH spec default) to avoid +Inf arithmetic.
-	if timescale == 0 {
-		timescale = 1
-	}
-	segDurSec := float64(d) / float64(timescale)
-
-	// tStartSec is the wall-clock time when the period's first segment became
-	// available. For a duration-based SegmentTemplate the presentation time of
-	// that segment within the period is 0, so availability = AST + period.start,
-	// regardless of the actual startNumber value — do NOT add
-	// (startNumber-1)*segDurSec, which wrongly assumes startNumber is
-	// sequential from 1.
-	var tStartSec float64
-	if p.AvailabilityStartTime.IsZero() {
-		tStartSec = 0
-	} else {
-		tStartSec = float64(p.AvailabilityStartTime.Unix()) + period.Start.Seconds()
-	}
-
-	presentationNow := float64(now.Unix())
-	if presentationNow <= tStartSec {
-		return 0, 1
-	}
-	count = uint64((presentationNow-tStartSec)/segDurSec) + 1
-
-	// Clamp to shift buffer window, which ends at the live edge.
+	// Guard: treat missing timescale as 1 (DASH spec default).
+	timescale = max(timescale, 1)
 	windowSegs := windowSegments(p, d, timescale)
-	if count > windowSegs {
-		if !p.AvailabilityStartTime.IsZero() {
-			left = count - windowSegs
-		}
-		count = windowSegs
+	if p.AvailabilityStartTime.IsZero() {
+		return 0, windowSegs
 	}
-	return left, count
+
+	// elapsed is how far the live edge is into the period. For a
+	// duration-based SegmentTemplate the presentation time of the period's
+	// first segment is 0, so it became available at AST + period.start,
+	// regardless of the actual startNumber value — do NOT add
+	// (startNumber-1)*d, which wrongly assumes startNumber is sequential
+	// from 1.
+	elapsed := now.Sub(p.AvailabilityStartTime) - period.Start
+	if elapsed <= 0 {
+		return 0, 0
+	}
+	complete := ticks(elapsed, timescale) / d
+
+	// The shift buffer window ends at the live edge and slides by the wall
+	// clock, past the Period's end too, when the Period has no more
+	// segments.
+	if complete > windowSegs {
+		left = complete - windowSegs
+	}
+	last := complete
+	if dur := p.periodDuration(period); dur > 0 {
+		last = min(last, (ticks(dur, timescale)+d-1)/d)
+	}
+	return left, last - min(last, left)
+}
+
+// ticks is the non-negative duration dur in units of timescale, to the
+// nanosecond, so that both live paths place the live edge at the same
+// instant.
+func ticks(dur time.Duration, timescale uint64) uint64 {
+	return uint64(dur/time.Second)*timescale +
+		uint64(dur%time.Second)*timescale/uint64(time.Second)
 }
 
 // parseByteRange parses a "start-end" byte range string.

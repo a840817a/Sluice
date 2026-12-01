@@ -28,6 +28,17 @@ func addressingMPD(typ, mpdAttrs, period string) string {
 </MPD>`, typ, mpdAttrs, period)
 }
 
+// liveAddressingMPD wraps period, the inside of one Period with no end, in
+// a dynamic MPD with mpdAttrs on its root.
+func liveAddressingMPD(mpdAttrs, period string) string {
+	return fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" minBufferTime="PT2S" %s>
+  <Period id="p0" start="PT0S">
+%s
+  </Period>
+</MPD>`, mpdAttrs, period)
+}
+
 // firstAddressing is the Addressing of the first Representation of the
 // first AdaptationSet of raw.
 func firstAddressing(t *testing.T, raw string) *Addressing {
@@ -187,7 +198,7 @@ func TestAddressing(t *testing.T) {
 		},
 		{
 			name: "dynamic template lists the live window at now",
-			raw: addressingMPD("dynamic", `availabilityStartTime="2026-01-01T00:00:02Z"`, `
+			raw: liveAddressingMPD(`availabilityStartTime="2026-01-01T00:00:02Z"`, `
     <AdaptationSet mimeType="video/mp4">
       <Representation id="v0" bandwidth="1">
         <SegmentTemplate timescale="1" duration="2" startNumber="1"
@@ -196,8 +207,8 @@ func TestAddressing(t *testing.T) {
     </AdaptationSet>`),
 			check: func(t *testing.T, a *Addressing) {
 				segs, _ := a.Segments(addressingNow)
-				if len(segs) != 5 {
-					t.Fatalf("Segments = %d, want 5 (8s at 2s each, plus the one in progress)", len(segs))
+				if len(segs) != 4 {
+					t.Fatalf("Segments = %d, want 4 (8s at 2s each, none in progress)", len(segs))
 				}
 				top, ok := a.HighestListed(addressingNow)
 				if !ok || top != segs[len(segs)-1].Number {
@@ -371,9 +382,9 @@ func TestSegmentLocationMatchesSegments(t *testing.T) {
 
 // A live SegmentTemplate@duration lists the segments of the window that
 // ends at now: as the wall clock passes timeShiftBufferDepth, the oldest
-// numbers leave it and new ones join at the live edge.
+// numbers leave it and new ones join at the live edge once they end.
 func TestDynamicDurationWindowFollowsLiveEdge(t *testing.T) {
-	a := firstAddressing(t, addressingMPD("dynamic",
+	a := firstAddressing(t, liveAddressingMPD(
 		`availabilityStartTime="2026-01-01T00:00:00Z" timeShiftBufferDepth="PT6S"`, `
     <AdaptationSet mimeType="video/mp4">
       <Representation id="v0" bandwidth="1">
@@ -386,9 +397,10 @@ func TestDynamicDurationWindowFollowsLiveEdge(t *testing.T) {
 		elapsed time.Duration
 		want    []uint64
 	}{
-		{3 * time.Second, []uint64{5, 6}},
-		{10 * time.Second, []uint64{8, 9, 10}},
-		{30 * time.Second, []uint64{18, 19, 20}},
+		{time.Second, nil},
+		{3 * time.Second, []uint64{5}},
+		{10 * time.Second, []uint64{7, 8, 9}},
+		{30 * time.Second, []uint64{17, 18, 19}},
 	} {
 		now := ast.Add(tc.elapsed)
 		segs, _ := a.Segments(now)
@@ -399,7 +411,11 @@ func TestDynamicDurationWindowFollowsLiveEdge(t *testing.T) {
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("at AST+%v Segments = %v, want %v", tc.elapsed, got, tc.want)
 		}
-		if top, ok := a.HighestListed(now); !ok || top != tc.want[len(tc.want)-1] {
+		if len(tc.want) == 0 {
+			if top, ok := a.HighestListed(now); ok {
+				t.Errorf("at AST+%v HighestListed = %d, want none", tc.elapsed, top)
+			}
+		} else if top, ok := a.HighestListed(now); !ok || top != tc.want[len(tc.want)-1] {
 			t.Errorf("at AST+%v HighestListed = %d, %v; want %d", tc.elapsed, top, ok, tc.want[len(tc.want)-1])
 		}
 	}

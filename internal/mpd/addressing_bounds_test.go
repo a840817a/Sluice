@@ -55,6 +55,10 @@ func TestSegmentNumbersAreBounded(t *testing.T) {
 		if !truncated {
 			t.Error("truncated = false, want true when the cap was applied")
 		}
+		// A static MPD is fetched from its start: the cut keeps the oldest.
+		if len(refs) > 0 && refs[0].segNo != 1 {
+			t.Errorf("first segment %d, want 1", refs[0].segNo)
+		}
 	})
 
 	t.Run("startNumber 0 with a sub-tick period does not run away", func(t *testing.T) {
@@ -91,6 +95,26 @@ func TestSegmentNumbersAreBounded(t *testing.T) {
 		if !truncated {
 			t.Error("truncated = false, want true when the cap was applied")
 		}
+		if len(refs) > 0 && (refs[0].segNo != 1 || refs[0].segTime != 0) {
+			t.Errorf("first segment %d at %d, want 1 at 0", refs[0].segNo, refs[0].segTime)
+		}
+	})
+
+	t.Run("open-ended S over a static period long enough to overflow memory", func(t *testing.T) {
+		p := &ParsedMPD{Type: PresentationStatic}
+		period := &ParsedPeriod{Duration: 1_000_000 * time.Hour}
+		tmpl := &ParsedSegmentTemplate{
+			Timescale: 90000, StartNumber: 1, Media: "$Time$.m4s",
+			Timeline: []SegmentTimelineEntry{{T: 0, D: 90000, R: -1}},
+		}
+
+		refs, truncated := segmentNumbers(p, period, tmpl, time.Now())
+		if uint64(len(refs)) != maxSegmentsPerPass {
+			t.Errorf("got %d segments, want %d", len(refs), maxSegmentsPerPass)
+		}
+		if !truncated {
+			t.Error("truncated = false, want true when the cap was applied")
+		}
 	})
 
 	t.Run("repeat counts summed across entries stay capped", func(t *testing.T) {
@@ -112,6 +136,49 @@ func TestSegmentNumbersAreBounded(t *testing.T) {
 			t.Error("truncated = false, want true when the cap was applied")
 		}
 	})
+}
+
+// A live window longer than the cap keeps its newest segments, the live
+// edge, not its oldest: discovery drops what it has already enqueued and
+// lists the same cut on every pass, so a cut that kept the oldest would
+// leave the gateway behind the live edge by the rest of the window for as
+// long as the stream runs.
+func TestCappedLiveWindowKeepsTheLiveEdge(t *testing.T) {
+	const complete = 150_000 // one-second segments ended since AST
+	ast := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	now := ast.Add(complete * time.Second)
+	p := &ParsedMPD{
+		Type:                  PresentationDynamic,
+		AvailabilityStartTime: ast,
+		TimeShiftBufferDepth:  200_000 * time.Second,
+	}
+	for name, tmpl := range map[string]*ParsedSegmentTemplate{
+		"duration": {Timescale: 1, Duration: 1, StartNumber: 1, Media: "$Number$.m4s"},
+		"open-ended timeline": {Timescale: 1, StartNumber: 1, Media: "$Time$.m4s",
+			Timeline: []SegmentTimelineEntry{{T: 0, D: 1, R: -1}}},
+		"finite timeline": {Timescale: 1, StartNumber: 1, Media: "$Time$.m4s",
+			Timeline: []SegmentTimelineEntry{{T: 0, D: 1, R: 99_999}, {D: 1, R: complete - 100_001}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			refs, truncated := segmentNumbers(p, &ParsedPeriod{}, tmpl, now)
+			if !truncated {
+				t.Error("truncated = false, want true when the cap was applied")
+			}
+			if uint64(len(refs)) != maxSegmentsPerPass {
+				t.Fatalf("got %d segments, want %d", len(refs), maxSegmentsPerPass)
+			}
+			first, last := refs[0], refs[len(refs)-1]
+			if want := uint64(complete - maxSegmentsPerPass + 1); first.segNo != want {
+				t.Errorf("first segment %d, want %d", first.segNo, want)
+			}
+			if last.segNo != complete {
+				t.Errorf("last segment %d, want %d, the live edge", last.segNo, complete)
+			}
+			if tmpl.Duration == 0 && last.segTime != complete-1 {
+				t.Errorf("last segment time %d, want %d", last.segTime, complete-1)
+			}
+		})
+	}
 }
 
 // A normal manifest must be entirely unaffected by the cap. This is the case that
