@@ -3,6 +3,7 @@ package manifest
 import (
 	"reflect"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/a840817a/sluice/internal/index"
@@ -198,5 +199,52 @@ func TestAdaptationSetsCarryAccessibility(t *testing.T) {
 	}
 	if len(got[2].Accessibility) != 0 {
 		t.Errorf("text Accessibility after round trip = %+v, want none", got[2].Accessibility)
+	}
+}
+
+// A source Role that spells the generator's placeholder scheme is not an
+// Accessibility placeholder: it is dropped, and a later AdaptationSet's
+// Accessibility stays on that AdaptationSet.
+func TestSourceRoleCannotImpersonateAccessibilityPlaceholder(t *testing.T) {
+	raw := `<?xml version="1.0" encoding="utf-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT6S" minBufferTime="PT2S" profiles="urn:mpeg:dash:profile:isoff-live:2011">
+  <Period id="p0">
+    <AdaptationSet mimeType="video/mp4" contentType="video">
+      <Role schemeIdUri="urn:sluice:accessibility-stub"/>
+      <Representation id="v0" codecs="avc1.64001e" bandwidth="790142" width="640" height="360">
+        <SegmentTemplate timescale="1000" duration="2000" initialization="v/init.mp4" media="v/$Number$.m4s" startNumber="1"/>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet mimeType="audio/mp4" contentType="audio">
+      <Accessibility schemeIdUri="urn:later" value="later"/>
+      <Representation id="a0" codecs="mp4a.40.2" bandwidth="128000">
+        <SegmentTemplate timescale="1000" duration="2000" initialization="a/init.mp4" media="a/$Number$.m4s" startNumber="1"/>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>`
+	p, err := imdp.Parse([]byte(raw))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	ci := index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})
+	var segs []indextest.Seg
+	for _, as := range p.Periods[0].AdaptationSets {
+		ref := index.RepRef{PeriodID: "p0", ASID: as.ID, RepID: as.Representations[0].ID, MediaType: string(as.MediaType)}
+		for no := uint64(1); no <= 3; no++ {
+			segs = append(segs, indextest.Segs(ref, index.SegmentState{
+				SegNo: no, StartPTS: int64(no-1) * 2000, EndPTS: int64(no) * 2000, Timescale: 1000,
+			})...)
+		}
+	}
+	indextest.Publish(t, ci, segs...)
+
+	xml := generateOrFail(t, raw, ci.Snapshot())
+	if strings.Contains(xml, "accessibility-stub") {
+		t.Errorf("served MPD carries the placeholder:\n%s", xml)
+	}
+	re := regexp.MustCompile(`(?s)<AdaptationSet[^>]*contentType="audio"[^>]*>\s*<Accessibility schemeIdUri="urn:later" value="later"\s*/>\s*<Representation id="a0"`)
+	if !re.MatchString(xml) {
+		t.Errorf("audio AdaptationSet lost its Accessibility:\n%s", xml)
 	}
 }

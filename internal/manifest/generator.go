@@ -274,13 +274,22 @@ func buildAdaptationSet(
 	}
 	// go-mpd has no Accessibility element. Stubs ahead of the Roles hold its
 	// place in the schema order; injectAccessibility fills them in.
+	// A source Role that uses the placeholder scheme would be mistaken for
+	// one, so such Roles are dropped.
+	as.Role = nil
+	for _, r := range origAS.Roles {
+		if r != nil && r.SchemeIDURI != nil && *r.SchemeIDURI == accessibilityStubScheme {
+			continue
+		}
+		as.Role = append(as.Role, r)
+	}
 	if len(origAS.Accessibility) > 0 {
-		stubs := make([]*gompeg.Descriptor, len(origAS.Accessibility), len(origAS.Accessibility)+len(origAS.Roles))
+		stubs := make([]*gompeg.Descriptor, len(origAS.Accessibility), len(origAS.Accessibility)+len(as.Role))
 		for i := range stubs {
 			scheme := accessibilityStubScheme
 			stubs[i] = &gompeg.Descriptor{SchemeIDURI: &scheme}
 		}
-		as.Role = append(stubs, origAS.Roles...)
+		as.Role = append(stubs, as.Role...)
 	}
 	if origAS.MediaType != imdp.MediaUnknown && origAS.MediaType != "" {
 		ct := string(origAS.MediaType)
