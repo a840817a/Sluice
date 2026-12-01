@@ -79,7 +79,9 @@ type ParsedAdaptationSet struct {
 	// RawCPs holds the source bytes of each ContentProtection element, so
 	// namespace-prefixed attributes and children (cenc:default_KID, cenc:pssh,
 	// mspr:pro) keep their literal prefixes: DRM tools match on them.
-	// Indexed in the same order as ContentProtections.
+	// Indexed in the same order as ContentProtections. Only the
+	// AdaptationSet's own elements are here; a Representation's are on the
+	// Representation.
 	//
 	// A prefix the element borrows from an ancestor is declared on the
 	// element itself, unless it is cenc or mspr bound to NamespaceCENC or
@@ -97,10 +99,18 @@ type ParsedAdaptationSet struct {
 	SegBase *ParsedSegmentBase
 }
 
-// Protected reports whether as carries ContentProtection, in any of the
-// forms the parser keeps it.
+// Protected reports whether as or any of its Representations carries
+// ContentProtection, in any of the forms the parser keeps it.
 func (as *ParsedAdaptationSet) Protected() bool {
-	return len(as.ContentProtections) > 0 || len(as.RawCPs) > 0 || len(as.ParsedContentProtections) > 0
+	if len(as.ContentProtections) > 0 || len(as.RawCPs) > 0 || len(as.ParsedContentProtections) > 0 {
+		return true
+	}
+	for _, rep := range as.Representations {
+		if len(rep.RawCPs) > 0 || len(rep.ParsedContentProtections) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // ParsedRepresentation is one Representation inside an AdaptationSet.
@@ -120,6 +130,11 @@ type ParsedRepresentation struct {
 	SegList *ParsedSegmentList
 	// SegBase overrides AS-level if present.
 	SegBase *ParsedSegmentBase
+
+	// RawCPs and ParsedContentProtections are the Representation's own
+	// ContentProtection elements, kept as ParsedAdaptationSet keeps its own.
+	RawCPs                   []string
+	ParsedContentProtections []ParsedContentProtection
 }
 
 // ContentProtectionSystem identifies the DRM system signaled by a
@@ -523,7 +538,7 @@ func Parse(data []byte) (*ParsedMPD, error) {
 	return p, nil
 }
 
-func parsePeriod(rp *gompeg.Period, rawCPs [][]string, asIdx *int, ext *extPeriod) (*ParsedPeriod, error) {
+func parsePeriod(rp *gompeg.Period, rawCPs []rawASCPs, asIdx *int, ext *extPeriod) (*ParsedPeriod, error) {
 	pp := &ParsedPeriod{}
 	if rp.ID != nil {
 		pp.ID = *rp.ID
@@ -542,7 +557,7 @@ func parsePeriod(rp *gompeg.Period, rawCPs [][]string, asIdx *int, ext *extPerio
 	}
 
 	for i, as := range rp.AdaptationSets {
-		var myCPs []string
+		var myCPs rawASCPs
 		if *asIdx < len(rawCPs) {
 			myCPs = rawCPs[*asIdx]
 		}
@@ -560,14 +575,14 @@ func parsePeriod(rp *gompeg.Period, rawCPs [][]string, asIdx *int, ext *extPerio
 	return pp, nil
 }
 
-func parseAdaptationSet(as *gompeg.AdaptationSet, idx int, rawCPs []string, ext *extAS) (*ParsedAdaptationSet, error) {
+func parseAdaptationSet(as *gompeg.AdaptationSet, idx int, rawCPs rawASCPs, ext *extAS) (*ParsedAdaptationSet, error) {
 	pas := &ParsedAdaptationSet{
 		ID:                       fmt.Sprintf("%d", idx),
 		MimeType:                 as.MimeType,
 		ContentProtections:       as.ContentProtections,
 		Roles:                    as.Role,
-		RawCPs:                   rawCPs,
-		ParsedContentProtections: parseRawContentProtections(rawCPs),
+		RawCPs:                   rawCPs.AS,
+		ParsedContentProtections: parseRawContentProtections(rawCPs.AS),
 	}
 	if as.Lang != nil {
 		pas.Lang = *as.Lang
@@ -595,6 +610,10 @@ func parseAdaptationSet(as *gompeg.AdaptationSet, idx int, rawCPs []string, ext 
 			extRep = &ext.Reps[i]
 		}
 		pr := parseRepresentation(&rep, as.MimeType, extRep)
+		if i < len(rawCPs.Reps) && len(rawCPs.Reps[i]) > 0 {
+			pr.RawCPs = rawCPs.Reps[i]
+			pr.ParsedContentProtections = parseRawContentProtections(rawCPs.Reps[i])
+		}
 		pas.Representations = append(pas.Representations, pr)
 	}
 	var asCodecs string
@@ -780,22 +799,31 @@ const (
 	NamespaceMSPR = "urn:microsoft:playready"
 )
 
-// extractRawContentProtections returns one []string per AdaptationSet, where
-// each string is the source bytes of one ContentProtection element (see
-// ParsedAdaptationSet.RawCPs).
+// rawASCPs is the source bytes of the ContentProtection elements of one
+// AdaptationSet: its own, and each of its Representations' in Representation
+// order.
+type rawASCPs struct {
+	AS   []string
+	Reps [][]string
+}
+
+// extractRawContentProtections returns the ContentProtection elements of
+// each AdaptationSet in document order, each one as its source bytes (see
+// ParsedAdaptationSet.RawCPs). An element is kept only where go-mpd models
+// one, as a child of an AdaptationSet or of a Representation, so these lists
+// line up with go-mpd's ContentProtections; one nested deeper is dropped.
 //
 // The bytes are sliced from the source rather than re-encoded: encoding/xml
 // cannot write a prefix, so a round trip turns cenc:default_KID into
 // _:default_KID and <cenc:pssh> into <pssh xmlns="urn:mpeg:cenc:2013">.
-//
-// Outer slice index = AdaptationSet order in document.
-// Inner slice index = ContentProtection order within that AdaptationSet.
-func extractRawContentProtections(data []byte) [][]string {
-	var result [][]string
-	var current []string
+func extractRawContentProtections(data []byte) []rawASCPs {
+	var result []rawASCPs
+	var current rawASCPs
 	inAS := false
-	// scopes[i] holds the prefixes declared on the i-th open element.
+	// scopes[i] holds the prefixes declared on the i-th open element, and
+	// names[i] its local name.
 	var scopes []map[string]string
+	var names []string
 
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	dec.Strict = false
@@ -810,24 +838,40 @@ func extractRawContentProtections(data []byte) [][]string {
 		switch t := tok.(type) {
 		case xml.StartElement:
 			if t.Name.Local == "ContentProtection" && inAS {
-				if end, ok := skipElement(dec); ok {
-					current = append(current, declareBorrowedPrefixes(data[start:end], scopes))
+				end, ok := skipElement(dec)
+				if !ok {
+					continue
+				}
+				raw := declareBorrowedPrefixes(data[start:end], scopes)
+				switch parent := names[len(names)-1]; {
+				case parent == "AdaptationSet":
+					current.AS = append(current.AS, raw)
+				case parent == "Representation" && len(current.Reps) > 0:
+					last := len(current.Reps) - 1
+					current.Reps[last] = append(current.Reps[last], raw)
 				}
 				continue
 			}
 			scopes = append(scopes, declaredPrefixes(t.Attr))
-			if t.Name.Local == "AdaptationSet" {
+			names = append(names, t.Name.Local)
+			switch t.Name.Local {
+			case "AdaptationSet":
 				inAS = true
-				current = nil
+				current = rawASCPs{}
+			case "Representation":
+				if inAS {
+					current.Reps = append(current.Reps, nil)
+				}
 			}
 		case xml.EndElement:
 			if len(scopes) > 0 {
 				scopes = scopes[:len(scopes)-1]
+				names = names[:len(names)-1]
 			}
 			if t.Name.Local == "AdaptationSet" {
 				result = append(result, current)
 				inAS = false
-				current = nil
+				current = rawASCPs{}
 			}
 		}
 	}
