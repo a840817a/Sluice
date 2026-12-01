@@ -503,9 +503,7 @@ func openEndedLiveRun(p *ParsedMPD, period *ParsedPeriod, tmpl *ParsedSegmentTem
 	}
 	// The live edge in media time: its presentation time in the period plus
 	// presentationTimeOffset.
-	edge := uint64(elapsed/time.Second)*timescale +
-		uint64(elapsed%time.Second)*timescale/uint64(time.Second) +
-		tmpl.PresentationTimeOffset
+	edge := ticks(elapsed, timescale) + tmpl.PresentationTimeOffset
 	if edge < t {
 		return 0, 0, 0
 	}
@@ -543,40 +541,39 @@ func liveWindow(p *ParsedMPD, period *ParsedPeriod, d, timescale uint64, now tim
 	if d == 0 {
 		return 0, 0
 	}
-	// Guard: treat missing timescale as 1 (DASH spec default) to avoid +Inf arithmetic.
-	if timescale == 0 {
-		timescale = 1
-	}
-	segDurSec := float64(d) / float64(timescale)
-
-	// tStartSec is the wall-clock time when the period's first segment became
-	// available. For a duration-based SegmentTemplate the presentation time of
-	// that segment within the period is 0, so availability = AST + period.start,
-	// regardless of the actual startNumber value — do NOT add
-	// (startNumber-1)*segDurSec, which wrongly assumes startNumber is
-	// sequential from 1.
-	var tStartSec float64
+	// Guard: treat missing timescale as 1 (DASH spec default).
+	timescale = max(timescale, 1)
+	windowSegs := windowSegments(p, d, timescale)
 	if p.AvailabilityStartTime.IsZero() {
-		tStartSec = 0
-	} else {
-		tStartSec = float64(p.AvailabilityStartTime.Unix()) + period.Start.Seconds()
+		return 0, windowSegs
 	}
 
-	presentationNow := float64(now.Unix())
-	if presentationNow <= tStartSec {
+	// elapsed is how far the live edge is into the period. For a
+	// duration-based SegmentTemplate the presentation time of the period's
+	// first segment is 0, so it became available at AST + period.start,
+	// regardless of the actual startNumber value — do NOT add
+	// (startNumber-1)*d, which wrongly assumes startNumber is sequential
+	// from 1.
+	elapsed := now.Sub(p.AvailabilityStartTime) - period.Start
+	if elapsed <= 0 {
 		return 0, 1
 	}
-	count = uint64((presentationNow-tStartSec)/segDurSec) + 1
+	count = ticks(elapsed, timescale)/d + 1
 
 	// Clamp to shift buffer window, which ends at the live edge.
-	windowSegs := windowSegments(p, d, timescale)
 	if count > windowSegs {
-		if !p.AvailabilityStartTime.IsZero() {
-			left = count - windowSegs
-		}
+		left = count - windowSegs
 		count = windowSegs
 	}
 	return left, count
+}
+
+// ticks is the non-negative duration dur in units of timescale, to the
+// nanosecond, so that both live paths place the live edge at the same
+// instant.
+func ticks(dur time.Duration, timescale uint64) uint64 {
+	return uint64(dur/time.Second)*timescale +
+		uint64(dur%time.Second)*timescale/uint64(time.Second)
 }
 
 // parseByteRange parses a "start-end" byte range string.

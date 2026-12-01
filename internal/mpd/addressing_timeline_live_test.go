@@ -143,3 +143,51 @@ func TestDynamicOpenEndedTimelineFollowsLiveEdge(t *testing.T) {
 		})
 	}
 }
+
+// liveEdgeMPD is a dynamic MPD whose availabilityStartTime is ast and whose
+// window is twenty seconds, with one video Representation addressed by
+// template, a SegmentTemplate at timescale 1000.
+func liveEdgeMPD(ast, template string) string {
+	return fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" minBufferTime="PT2S"
+     availabilityStartTime="%s" timeShiftBufferDepth="PT20S">
+  <Period id="p0" start="PT0S">
+    <AdaptationSet mimeType="video/mp4">
+      <Representation id="v0" bandwidth="1">
+        %s
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>`, ast, template)
+}
+
+// A SegmentTemplate@duration and a SegmentTimeline whose S repeats without
+// end place the live edge at the same instant, to the sub-second: with an
+// availabilityStartTime half a second past a whole second, both list the
+// same newest segment on either side of a segment boundary.
+func TestLiveEdgeIsPlacedToTheSubSecond(t *testing.T) {
+	const ast = "2026-01-01T00:00:00.5Z"
+	dur := firstAddressing(t, liveEdgeMPD(ast,
+		`<SegmentTemplate timescale="1000" duration="2000" startNumber="1" initialization="init.mp4" media="$Number$.m4s"/>`))
+	tl := firstAddressing(t, liveEdgeMPD(ast,
+		`<SegmentTemplate timescale="1000" startNumber="1" initialization="init.mp4" media="$Number$-$Time$.m4s">
+          <SegmentTimeline><S t="0" d="2000" r="-1"/></SegmentTimeline>
+        </SegmentTemplate>`))
+	start := time.Date(2026, 1, 1, 0, 0, 0, 500_000_000, time.UTC)
+	for _, tc := range []struct {
+		elapsed time.Duration
+		top     uint64
+	}{
+		// 9.7 s in, segment 5 (8-10 s) is the newest started.
+		{9700 * time.Millisecond, 5},
+		{10 * time.Second, 6},
+		{10300 * time.Millisecond, 6},
+	} {
+		now := start.Add(tc.elapsed)
+		for name, a := range map[string]*Addressing{"duration": dur, "timeline": tl} {
+			if top, ok := a.HighestListed(now); !ok || top != tc.top {
+				t.Errorf("%s at AST+%v HighestListed = %d, %v; want %d", name, tc.elapsed, top, ok, tc.top)
+			}
+		}
+	}
+}
