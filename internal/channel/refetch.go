@@ -215,7 +215,9 @@ func (m *Manager) refetchIntoVOD(ctx context.Context, rt *channelRuntime) {
 // a segment withheld before the first one stored, up to the end, or in a
 // gap. One that ends before that run starts is a block the channel had
 // already let go of, which would come back alone before a gap. A segment
-// whose time was not recorded is kept.
+// whose time was not recorded is kept, and so is one whose duration was
+// not (end == start): its end is unknown, so it cannot be judged to
+// adjoin, and dropping it would lose a segment that does.
 //
 // A period the VOD publishes nothing of cannot be judged, so its segments
 // are neither: they are skipped, not fetched, since they would come back
@@ -240,7 +242,7 @@ func beforeVOD(withheld []*queue.SegmentTask, snap index.Snapshot, span func(*qu
 	byPeriod := make(map[string][]timed)
 	for _, t := range withheld {
 		start, end, ok := span(t)
-		if !ok {
+		if !ok || end <= start {
 			inside = append(inside, t)
 			continue
 		}

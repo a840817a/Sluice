@@ -613,6 +613,8 @@ func (r *Registry) addRep(key ASKey, task *queue.SegmentTask, st asState, orig [
 	// in (SegmentAbandoned).
 	if ts, err := validate.TimescaleFromInitBytes(orig); err == nil {
 		r.trackTS[repKey{key, task.RepID}] = ts
+	} else {
+		delete(r.trackTS, repKey{key, task.RepID})
 	}
 	r.mu.Unlock()
 	wasRefused := slices.Contains(st.Refused, task.RepID)

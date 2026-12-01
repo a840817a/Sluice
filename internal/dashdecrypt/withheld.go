@@ -283,6 +283,11 @@ func (r *Registry) recordOf(as ASKey, id string, make bool) *repRecord {
 func (r *Registry) forget(as ASKey, id string) {
 	if rec := r.records[as][id]; rec != nil && rec.empty() {
 		delete(r.records[as], id)
+		// Nothing withheld needs the timescale now. A refused representation
+		// keeps its entry: addRep read it from an init that is not stored.
+		if !slices.Contains(r.decrypted[as].Refused, id) {
+			delete(r.trackTS, repKey{as, id})
+		}
 		if len(r.records[as]) == 0 {
 			delete(r.records, as)
 		}

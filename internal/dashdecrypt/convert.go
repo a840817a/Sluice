@@ -633,6 +633,8 @@ func (r *Registry) initStored(task *queue.SegmentTask) {
 	r.mu.Lock()
 	wake := r.wakeOnStore[k]
 	delete(r.wakeOnStore, k)
+	// The init may carry another timescale than the one timing cached.
+	delete(r.trackTS, k)
 	r.mu.Unlock()
 	if wake {
 		r.nudge()
