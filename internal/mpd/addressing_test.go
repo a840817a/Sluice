@@ -368,3 +368,39 @@ func TestSegmentLocationMatchesSegments(t *testing.T) {
 		t.Errorf("SegmentBase SegmentLocation with no range = %+v, want none", got)
 	}
 }
+
+// A live SegmentTemplate@duration lists the segments of the window that
+// ends at now: as the wall clock passes timeShiftBufferDepth, the oldest
+// numbers leave it and new ones join at the live edge.
+func TestDynamicDurationWindowFollowsLiveEdge(t *testing.T) {
+	a := firstAddressing(t, addressingMPD("dynamic",
+		`availabilityStartTime="2026-01-01T00:00:00Z" timeShiftBufferDepth="PT6S"`, `
+    <AdaptationSet mimeType="video/mp4">
+      <Representation id="v0" bandwidth="1">
+        <SegmentTemplate timescale="1" duration="2" startNumber="5"
+                         initialization="init.mp4" media="$Number$.m4s"/>
+      </Representation>
+    </AdaptationSet>`))
+	ast := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		elapsed time.Duration
+		want    []uint64
+	}{
+		{3 * time.Second, []uint64{5, 6}},
+		{10 * time.Second, []uint64{8, 9, 10}},
+		{30 * time.Second, []uint64{18, 19, 20}},
+	} {
+		now := ast.Add(tc.elapsed)
+		segs, _ := a.Segments(now)
+		var got []uint64
+		for _, s := range segs {
+			got = append(got, s.Number)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("at AST+%v Segments = %v, want %v", tc.elapsed, got, tc.want)
+		}
+		if top, ok := a.HighestListed(now); !ok || top != tc.want[len(tc.want)-1] {
+			t.Errorf("at AST+%v HighestListed = %d, %v; want %d", tc.elapsed, top, ok, tc.want[len(tc.want)-1])
+		}
+	}
+}

@@ -31,7 +31,7 @@ func TestSegmentNumbersAreBounded(t *testing.T) {
 			t.Errorf("got %d segments, want at most %d", len(refs), maxSegmentsPerPass)
 		}
 		// This case is held down by elapsed wall-clock time, not by the cap:
-		// liveTimelineCount derives the count from now-AvailabilityStartTime
+		// liveWindow derives the count from now-AvailabilityStartTime
 		// (~86,400 one-second segments for a 24h-old AST) and the huge
 		// timeShiftBufferDepth only ever clamps that number downwards. So the cap
 		// is never reached and the total is exact — a live stream gets no total

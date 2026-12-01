@@ -390,11 +390,12 @@ func segmentNumbersFromDuration(p *ParsedMPD, period *ParsedPeriod, tmpl *Parsed
 		// Dynamic: compute live window from wall clock.
 		// Do NOT guard on Duration/Timescale here: Timescale is 0 when the MPD
 		// omits it (default 1), and such a guard would wrongly skip all tasks.
-		// liveTimelineCount handles both d==0 and timescale==0 internally.
-		count := liveTimelineCount(p, period, tmpl.Duration, tmpl.Timescale, now)
+		// liveWindow handles both d==0 and timescale==0 internally.
+		left, count := liveWindow(p, period, tmpl.Duration, tmpl.Timescale, now)
 		if count == 0 {
 			return nil, false
 		}
+		start += left
 		end = start + count - 1
 	}
 
@@ -451,7 +452,7 @@ func segmentNumbersFromTimeline(p *ParsedMPD, period *ParsedPeriod, tmpl *Parsed
 		if repeat < 0 {
 			// Infinite repeat: treat as live dynamic count.
 			segDurSec := float64(s.D) / float64(tmpl.Timescale)
-			count := liveTimelineCount(p, period, s.D, tmpl.Timescale, now)
+			_, count := liveWindow(p, period, s.D, tmpl.Timescale, now)
 			if segDurSec <= 0 || count == 0 {
 				break
 			}
@@ -471,14 +472,17 @@ func segmentNumbersFromTimeline(p *ParsedMPD, period *ParsedPeriod, tmpl *Parsed
 	return refs, false
 }
 
-// liveTimelineCount returns how many segments of duration d are inside the
-// live window at now.
+// liveWindow returns the live window at now for segments of duration d: left
+// is how many of the period's segments have aged out of the
+// timeShiftBufferDepth window before it, and count how many are inside it.
+// Without an availabilityStartTime there is no live edge to place, so left
+// is 0.
 //
 // It deliberately takes no start number: availability is anchored on the period
 // rather than on segment numbering — see the comment on tStartSec below.
-func liveTimelineCount(p *ParsedMPD, period *ParsedPeriod, d, timescale uint64, now time.Time) uint64 {
+func liveWindow(p *ParsedMPD, period *ParsedPeriod, d, timescale uint64, now time.Time) (left, count uint64) {
 	if d == 0 {
-		return 0
+		return 0, 0
 	}
 	// Guard: treat missing timescale as 1 (DASH spec default) to avoid +Inf arithmetic.
 	if timescale == 0 {
@@ -501,20 +505,23 @@ func liveTimelineCount(p *ParsedMPD, period *ParsedPeriod, d, timescale uint64, 
 
 	presentationNow := float64(now.Unix())
 	if presentationNow <= tStartSec {
-		return 1
+		return 0, 1
 	}
-	count := uint64((presentationNow-tStartSec)/segDurSec) + 1
+	count = uint64((presentationNow-tStartSec)/segDurSec) + 1
 
-	// Clamp to shift buffer window.
+	// Clamp to shift buffer window, which ends at the live edge.
 	windowDepth := p.TimeShiftBufferDepth
 	if windowDepth <= 0 {
 		windowDepth = 30 * time.Second
 	}
 	windowSegs := uint64(math.Ceil(windowDepth.Seconds() / segDurSec))
 	if count > windowSegs {
+		if !p.AvailabilityStartTime.IsZero() {
+			left = count - windowSegs
+		}
 		count = windowSegs
 	}
-	return count
+	return left, count
 }
 
 // parseByteRange parses a "start-end" byte range string.
