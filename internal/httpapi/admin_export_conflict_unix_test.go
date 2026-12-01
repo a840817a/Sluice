@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	ch "github.com/a840817a/sluice/internal/channel"
 	"github.com/a840817a/sluice/internal/export"
@@ -68,14 +70,34 @@ func TestExportConflictsOverHTTP(t *testing.T) {
 	if w := f.admin(http.MethodPost, "/admin/api/exports/"+job.ID+"/cancel", nil); w.Code != http.StatusAccepted {
 		t.Fatalf("cancel = %d %s", w.Code, w.Body.String())
 	}
-	// O_RDWR does not wait for a reader, which may never have arrived if the
-	// cancel came first; closing it releases a reader that is waiting.
-	pw, err := os.OpenFile(fifo, os.O_RDWR, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pw.Close()
-	if j := f.waitExport(job.ID); j.State != export.StateCanceled {
+	// Cancel does not reach a read blocked on the pipe: open and close the
+	// writing end until the Export ends. Once is not enough. The reader may
+	// open the pipe after the writer closed it and wait in open, and on
+	// macOS a reader whose open overlaps the close can wait in read. O_RDWR
+	// does not wait for a reader.
+	stop := make(chan struct{})
+	released := make(chan struct{})
+	go func() {
+		defer close(released)
+		for {
+			pw, err := os.OpenFile(fifo, os.O_RDWR, 0)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			pw.Close()
+			select {
+			case <-stop:
+				return
+			case <-time.After(waitPoll):
+			}
+		}
+	}()
+	stopReleasing := sync.OnceFunc(func() { close(stop); <-released })
+	defer stopReleasing()
+	j := f.waitExport(job.ID)
+	stopReleasing()
+	if j.State != export.StateCanceled {
 		t.Fatalf("job = %+v %+v", j, j.Error)
 	}
 	if w := f.admin(http.MethodPost, "/admin/api/exports/"+job.ID+"/cancel", nil); w.Code != http.StatusConflict {
