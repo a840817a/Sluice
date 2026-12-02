@@ -19,6 +19,7 @@ import (
 	ch "github.com/a840817a/sluice/internal/channel"
 	"github.com/a840817a/sluice/internal/config"
 	"github.com/a840817a/sluice/internal/export"
+	"github.com/a840817a/sluice/internal/index"
 )
 
 // fixture is a gateway composed by NewGateway, driven through its router.
@@ -336,6 +337,51 @@ func decode[T any](t *testing.T, w *httptest.ResponseRecorder) T {
 		t.Fatalf("body is not JSON: %v (%s)", err, w.Body.String())
 	}
 	return v
+}
+
+// servingIndex returns the index running channel id serves from, for a test
+// that builds an index state ingest cannot reach on demand, such as a segment
+// committed but held back by the A/V barrier. Like runningConfig, it is one of
+// the fixture's few reaches into a running channel past the HTTP interface,
+// kept here so that test bodies make none.
+func (f *fixture) servingIndex(id string) *index.ChannelIndex {
+	f.t.Helper()
+	h := f.mgr.Get(id)
+	if h == nil {
+		f.t.Fatalf("channel %s is not running", id)
+	}
+	return h.Serving().Index
+}
+
+// releaseFIFO opens and closes the writing end of the FIFO at path, over and
+// over, until the returned stop is called; stop waits for the last close. A
+// read blocked on a FIFO ends only when a writer opens and then closes it, and
+// once is not enough: the reader may open the pipe after the writer closed it
+// and wait in open, and on macOS a reader whose open overlaps the close can
+// wait in read. O_RDWR does not itself wait for a reader.
+func releaseFIFO(t *testing.T, path string) (stop func()) {
+	t.Helper()
+	done := make(chan struct{})
+	released := make(chan struct{})
+	go func() {
+		defer close(released)
+		for {
+			pw, err := os.OpenFile(path, os.O_RDWR, 0)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			pw.Close()
+			select {
+			case <-done:
+				return
+			case <-time.After(waitPoll):
+			}
+		}
+	}()
+	stop = sync.OnceFunc(func() { close(done); <-released })
+	t.Cleanup(stop)
+	return stop
 }
 
 // runningConfig returns the config channel id's runtime holds in memory. It is

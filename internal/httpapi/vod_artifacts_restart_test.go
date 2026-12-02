@@ -67,12 +67,17 @@ func TestDASHArtifactsSurviveRestartWithOriginOffline(t *testing.T) {
 				}
 				return
 			}
+			// A DASH manifest is generated only from the origin MPD the
+			// channel restored, so one that names the origin's
+			// Representations shows it was.
 			code, body := f.get("/v1/channels/" + id + "/manifest.mpd")
 			if code != http.StatusOK || !strings.Contains(string(body), `type="static"`) {
 				t.Fatalf("manifest after offline restart: %d %s", code, body)
 			}
-			if f.mgr.Get(id).Serving().ParsedMPD == nil {
-				t.Fatal("saved origin MPD was not restored")
+			for _, rep := range []string{`id="v0"`, `id="v1"`} {
+				if !strings.Contains(string(body), rep) {
+					t.Fatalf("saved origin MPD was not restored: manifest lacks %s:\n%s", rep, body)
+				}
 			}
 			code, body = f.get("/v1/channels/" + id + "/init/0/v0.mp4")
 			if code != http.StatusOK || len(body) == 0 {
