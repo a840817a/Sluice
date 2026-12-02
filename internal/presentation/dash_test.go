@@ -141,6 +141,41 @@ func TestDASHSynthesizesAnHLSSourcesMPD(t *testing.T) {
 	}
 }
 
+// An HLS source given as a media playlist has no master playlist, so no
+// variant carries CODECS. A DASH Representation without @codecs is one no
+// player can choose (Shaka fails with 4032), so the codecs come from the init
+// segment the gateway stored instead.
+func TestDASHOfAnHLSSourceWithoutCODECSNamesItsInitsCodecs(t *testing.T) {
+	init, err := os.ReadFile("../../testdata/cenc/clear/video/avc1/init.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	initPath := t.TempDir() + "/init.mp4"
+	if err := os.WriteFile(initPath, init, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ci := index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})
+	ref := index.RepRef{PeriodID: "0", ASID: hlsingest.VideoASID, RepID: "v0", MediaType: index.MediaVideo}
+	for i := 0; i < 3; i++ {
+		indextest.Publish(t, ci, indextest.Segs(ref, index.SegmentState{
+			SegNo: uint64(i), StartPTS: int64(i) * 4000, EndPTS: int64(i+1) * 4000, Timescale: 1000,
+			Path: "/d/v0.m4s", InitPath: initPath,
+		})...)
+	}
+	ch := fmp4HLSChannel(ci)
+	ch.VOD = true
+	ch.Tracks.Variants[0].Codecs = ""
+
+	out, err := testGenerator().DASHNow(ch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// What Bento4's mp4info reports for this init.
+	if got := attr(t, out, "codecs"); got != "avc1.42D00B" {
+		t.Errorf("codecs = %q, want avc1.42D00B:\n%s", got, out)
+	}
+}
+
 // What an fMP4 HLS source's manifest is comes from the channel's facts alone:
 // a VOD is static with no live anchor or update fields, and a source still
 // being downloaded is dynamic with a day of time shift anchored at the moment
