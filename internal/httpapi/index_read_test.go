@@ -27,7 +27,7 @@ func TestMediaHandlersHonorIndexPublicationRules(t *testing.T) {
 		}
 		return p
 	}
-	ci := f.mgr.Get("c").Serving().Index
+	ci := f.servingIndex("c")
 	ci.Period("0").AS("1").SetMediaType(index.MediaAudio) // keeps video committed
 	ci.Commit(index.RepRef{PeriodID: "0", ASID: "0", RepID: "v", MediaType: index.MediaVideo}, index.SegmentState{SegNo: 1, Path: write("1.ts", "pending-media"), InitPath: write("init.mp4", "pending-init")})
 	if code, body := f.get("/v1/channels/c/init/0/v.mp4"); code != http.StatusOK || string(body) != "pending-init" {
