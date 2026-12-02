@@ -378,7 +378,7 @@ func TestDASHDecryptStaticKeyRotationAfterVOD(t *testing.T) {
 		fetched := o.requests("v/seg-3.m4s")
 		addKeys(f, cencRotationKey)
 		stays(t, "the stopped channel stays stopped after the key", 300*time.Millisecond, func() bool {
-			return f.mgr.Get("c") == nil && o.requests("v/seg-3.m4s") == fetched
+			return !f.status("c").Running && o.requests("v/seg-3.m4s") == fetched
 		})
 		postAdmin(f, "restart", http.StatusOK)
 		waitRefetchedIntoVOD(f, o)
@@ -529,16 +529,16 @@ func liveCENCPastFixtures(tsbd string) func(string) string {
 // listed: adding the key, long after the live window that listed them has
 // passed, fetches those two and nothing else. Segment 5 is not asked for
 // though the origin serves it by then, and the VOD grows by the two
-// withheld segments only. A timeShiftBufferDepth of one second and none
-// (which the gateway takes as 30 seconds), in the last MPD the channel read
-// before its VOD, are both long past when the key arrives.
+// withheld segments only. The last MPD the channel read before its VOD has
+// a timeShiftBufferDepth of one second, or none (which the gateway takes as
+// 30 seconds). The test does not wait for that window to pass: a refetch
+// never reads the clock and its tasks carry no deadline
+// (dashingest.Description.Locate), which TestLocateRebuildsRecordedSegments
+// pins against a window long past and a recorded deadline long expired.
 func TestDASHDecryptLiveKeyRotationAfterVOD(t *testing.T) {
-	for _, tc := range []struct {
-		name, tsbd string
-		window     time.Duration
-	}{
-		{"short timeShiftBufferDepth", "PT1S", time.Second},
-		{"no timeShiftBufferDepth", "", 30 * time.Second},
+	for _, tc := range []struct{ name, tsbd string }{
+		{"short timeShiftBufferDepth", "PT1S"},
+		{"no timeShiftBufferDepth", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -567,10 +567,6 @@ func TestDASHDecryptLiveKeyRotationAfterVOD(t *testing.T) {
 			if _, mpd := f.get("/v1/channels/c/manifest.mpd"); videoTimeline(t, mpd) != 2 {
 				t.Fatalf("VOD before the key names %d video segments, want 2", videoTimeline(t, mpd))
 			}
-			// Past the deadline any task planned from the live MPD at the
-			// instant ingest stopped would carry.
-			time.Sleep(tc.window + 500*time.Millisecond)
-
 			const probe = 20
 			requested := func() map[string]int {
 				out := make(map[string]int)
@@ -588,7 +584,15 @@ func TestDASHDecryptLiveKeyRotationAfterVOD(t *testing.T) {
 			waitRefetchedIntoVOD(f, o)
 			waitFor(t, "decrypt.json to drop the rotation KID", func() bool { return !recordsRotationKID(f, cencReps[0], "0") })
 			// Give a refetch that would wrongly ask for more time to show.
-			time.Sleep(300 * time.Millisecond)
+			onlyWithheld := func(p string) bool { return p == "v/seg-3.m4s" || p == "v/seg-4.m4s" }
+			stays(t, "no segment but the withheld ones is requested again", 300*time.Millisecond, func() bool {
+				for p, n := range requested() {
+					if !onlyWithheld(p) && n != was[p] {
+						return false
+					}
+				}
+				return true
+			})
 			for p, n := range requested() {
 				switch p {
 				case "v/seg-3.m4s", "v/seg-4.m4s":

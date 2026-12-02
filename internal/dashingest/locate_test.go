@@ -94,8 +94,10 @@ func TestLocateRebuildsRecordedSegments(t *testing.T) {
 	d := NewDescription(dataDir, "ch", nil)
 	d.Accept(nil, final, nil, time.Now())
 
+	// A deadline a recorded task carries is not taken over either: one that
+	// passed long ago would drop the fetch before it starts.
 	recorded := []*queue.SegmentTask{
-		{ChannelID: "ch", PeriodID: "new", ASID: "0", RepID: "v1", MediaType: "video", SegNo: 1},
+		{ChannelID: "ch", PeriodID: "new", ASID: "0", RepID: "v1", MediaType: "video", SegNo: 1, Deadline: time.Now().Add(-time.Hour)},
 		{ChannelID: "ch", PeriodID: "old", ASID: "0", RepID: "a", MediaType: "audio", SegNo: 4, Duration: 20, DASHFields: queue.DASHFields{Time: 60}},
 		{ChannelID: "ch", PeriodID: "new", ASID: "0", RepID: "gone", MediaType: "video", SegNo: 1},
 		{ChannelID: "ch", PeriodID: "nowhere", ASID: "0", RepID: "v0", MediaType: "video", SegNo: 1},
