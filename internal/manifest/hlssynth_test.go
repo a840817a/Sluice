@@ -253,3 +253,65 @@ func TestDescribeHLSTracksMuxedKeepsFullCodecs(t *testing.T) {
 		t.Errorf("muxed codecs = %q, want the full list", got)
 	}
 }
+
+// Without CODECS (a media playlist given with no master playlist) the codecs
+// come from each representation's own init; stated CODECS still win.
+func TestDescribeHLSTracksNamesCodecsFromTheInitWithoutCODECS(t *testing.T) {
+	inits := map[string]string{
+		"/data/ch1/periods/0/video_0/v0/init.mp4": "avc1.64001E,mp4a.40.2", // muxed
+		"/data/ch1/periods/0/video_0/v1/init.mp4": "avc1.64001F,mp4a.40.2",
+		"ainit.mp4": "mp4a.40.5",
+	}
+	var asked []string
+	opts := func(audio bool) HLSTrackOptions {
+		o := HLSTrackOptions{ASID: "0", MediaType: imdp.MediaVideo, MimeType: "video/mp4",
+			InitCodecs: func(p string) string { asked = append(asked, p); return inits[p] }}
+		if audio {
+			o.Audio, o.AudioASID = []hlsdesc.Rendition{{RepID: "a0"}}, "1"
+		}
+		return o
+	}
+	codecs := func(p *imdp.ParsedMPD) []string {
+		var out []string
+		for _, as := range p.Periods[0].AdaptationSets {
+			for _, r := range as.Representations {
+				out = append(out, r.ID+"="+r.Codecs)
+			}
+		}
+		return out
+	}
+
+	t.Run("muxed", func(t *testing.T) {
+		ci := cmafIndex(t, "0", []string{"v0", "v1"}, 1)
+		vs := []hlsdesc.Variant{{RepID: "v0", Bandwidth: 2}, {RepID: "v1", Bandwidth: 1, Codecs: "avc1.4d401e,mp4a.40.2"}}
+		asked = nil
+		got := codecs(DescribeHLSTracks(vs, ci.Snapshot(), opts(false)))
+		want := []string{"v0=avc1.64001E,mp4a.40.2", "v1=avc1.4d401e,mp4a.40.2"}
+		if strings.Join(got, " ") != strings.Join(want, " ") {
+			t.Errorf("codecs = %q, want %q", got, want)
+		}
+		if len(asked) != 1 {
+			t.Errorf("inits read = %q, want only v0's: a variant with CODECS keeps them", asked)
+		}
+	})
+	t.Run("demuxed", func(t *testing.T) {
+		ci := cmafIndex(t, "0", []string{"v0"}, 1)
+		commitAudioAS(t, ci, "0", "a0", 1)
+		got := codecs(DescribeHLSTracks([]hlsdesc.Variant{{RepID: "v0", Bandwidth: 1}}, ci.Snapshot(), opts(true)))
+		want := []string{"v0=avc1.64001E", "a0=mp4a.40.5"}
+		if strings.Join(got, " ") != strings.Join(want, " ") {
+			t.Errorf("codecs = %q, want %q", got, want)
+		}
+	})
+	t.Run("an init it cannot name keeps the old default", func(t *testing.T) {
+		ci := cmafIndex(t, "0", []string{"v9"}, 1)
+		commitAudioAS(t, ci, "0", "a0", 1)
+		o := opts(true)
+		o.InitCodecs = func(string) string { return "" }
+		got := codecs(DescribeHLSTracks([]hlsdesc.Variant{{RepID: "v9", Bandwidth: 1}}, ci.Snapshot(), o))
+		want := []string{"v9=", "a0=mp4a.40.2"}
+		if strings.Join(got, " ") != strings.Join(want, " ") {
+			t.Errorf("codecs = %q, want %q", got, want)
+		}
+	})
+}

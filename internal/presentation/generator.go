@@ -2,6 +2,8 @@ package presentation
 
 import (
 	"errors"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/a840817a/sluice/internal/config"
@@ -10,6 +12,7 @@ import (
 	"github.com/a840817a/sluice/internal/hlsout"
 	"github.com/a840817a/sluice/internal/index"
 	"github.com/a840817a/sluice/internal/manifest"
+	"github.com/a840817a/sluice/internal/mp4codec"
 	imdp "github.com/a840817a/sluice/internal/mpd"
 )
 
@@ -124,7 +127,24 @@ func (g *Generator) describeHLSTracks(ch Channel, snap index.Snapshot) *imdp.Par
 		AudioASID: hlsingest.AudioASID,
 		// A stable anchor for the live edge; unused for VOD.
 		AvailabilityStartTime: ch.StaticIngestStart,
+		InitCodecs:            initCodecs,
 	})
+}
+
+// initCodecs names the codecs of the init segment stored at path, or "" when
+// it cannot be read or names none. The file is a few hundred bytes, so it is
+// read on each request rather than cached: an init renewed in place is then
+// never described by its predecessor.
+func initCodecs(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	codecs, err := mp4codec.FromInit(data)
+	if err != nil {
+		return ""
+	}
+	return strings.Join(codecs, ",")
 }
 
 // licenseURL returns the URL of a channel's DRM license proxy, or "" when
