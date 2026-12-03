@@ -512,6 +512,6 @@ go test ./internal/queue/...
 | `github.com/abema/go-mp4` | MP4 box parsing (PTS extraction, validation) |
 | `github.com/prometheus/client_golang` | Prometheus metrics |
 | `github.com/google/uuid` | Channel and period identifiers |
-| `gopkg.in/yaml.v3` | Configuration file parsing |
+| `go.yaml.in/yaml/v4` | Configuration file parsing |
 
 HLS playlist parsing and generation are implemented in-tree (`internal/hlssrc`, `internal/hlsout`) with no third-party dependency.

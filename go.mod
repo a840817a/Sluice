@@ -11,7 +11,7 @@ require (
 	github.com/prometheus/client_golang v1.25.0
 	github.com/unki2aut/go-mpd v0.0.0-20250610073145-8336a8d84ee7
 	github.com/unki2aut/go-xsd-types v0.0.0-20200220223938-30e5405398f8
-	gopkg.in/yaml.v3 v3.0.1
+	go.yaml.in/yaml/v4 v4.0.0
 )
 
 require (
