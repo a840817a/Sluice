@@ -22,7 +22,7 @@
 # Pinned to BUILDPLATFORM so it runs natively and cross-compiles, rather than
 # emulating the target under QEMU. That is only possible because the binary is
 # cgo-free; if cgo is ever enabled this stage has to change.
-FROM --platform=$BUILDPLATFORM golang:1.26 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27 AS builder
 WORKDIR /src
 
 # Dependencies before source, so this layer survives source edits.

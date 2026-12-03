@@ -1,6 +1,6 @@
 module github.com/a840817a/sluice
 
-go 1.26.1
+go 1.27.4
 
 require (
 	github.com/abema/go-mp4 v1.7.4
