@@ -82,11 +82,6 @@ type asState struct {
 	// knows what to fetch when the key arrives. In memory it is in
 	// Registry.records, and these fields are empty.
 	Withheld map[string][]withheldSegment `json:"withheld,omitempty"`
-	// WithheldKIDs lists, per representation, KIDs its segments were
-	// withheld for with no segment recorded: what a decrypt.json of an
-	// earlier format said. They keep the missing_key warning and offer the
-	// representation again when their key is added, which ends them.
-	WithheldKIDs map[string][]cenc.KID `json:"withheld_kids,omitempty"`
 }
 
 // FetchInit fetches the init segment ref locates from the origin.
@@ -257,7 +252,6 @@ func (r *Registry) AddKeys(keys []cenc.Key, reoffer func(repKeys []string)) {
 		}
 	}
 	retriable := r.retriable(added)
-	r.dropHeldLegacy()
 	r.mu.Unlock()
 	r.keyEpoch.Add(1)
 	r.nudge()
@@ -429,7 +423,7 @@ func (r *Registry) loadAS(key ASKey, as store.ASDir) {
 		// recorded until a VOD has stored it (Refetchable, Refetched).
 		// Warnings leave its KIDs out.
 		r.loadWithheld(key, st)
-		st.Withheld, st.WithheldKIDs = nil, nil
+		st.Withheld = nil
 		r.decrypted[key] = st
 		r.mediaTypes[key] = as.MediaType
 		for _, tp := range st.Reps {

@@ -35,12 +35,11 @@ func storedVideo(t *testing.T, dir string, keys ...string) *Registry {
 	return r
 }
 
-// A decrypt.json written before withheld segments were recorded one by one
-// lists KIDs under "withheld". It still loads as a decrypted AdaptationSet,
-// whose new segments are decrypted. Its KIDs name no segment to fetch, but
-// still keep the missing_key warning and offer the representation again
-// when their key is added, which ends them, also on disk.
-func TestLegacyWithheldLoads(t *testing.T) {
+// A withheld entry that cannot be read, such as one damaged on disk, is
+// dropped, and the rest of decrypt.json still loads: the AdaptationSet
+// stays decrypted, so its next segments are not stored as ciphertext beside
+// the clear ones. The dropped entry leaves no warning and nothing to fetch.
+func TestUnreadableWithheldEntryIsDropped(t *testing.T) {
 	dir := t.TempDir()
 	storedVideo(t, dir, videoKey)
 	statePath := filepath.Join(v0Loc(dir).ASDir(), StateFileName)
@@ -48,25 +47,23 @@ func TestLegacyWithheldLoads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	missing := mustKey(t, missingKey)
-	legacy := bytes.Replace(raw, []byte(`"reps":`), []byte(`"withheld":{"v0":["`+missing.KID.String()+`"]},"reps":`), 1)
-	if bytes.Equal(legacy, raw) {
+	damaged := bytes.Replace(raw, []byte(`"reps":`), []byte(`"withheld":{"v0":42},"reps":`), 1)
+	if bytes.Equal(damaged, raw) {
 		t.Fatalf("no reps in %s", raw)
 	}
-	if err := store.Write(statePath, legacy); err != nil {
+	if err := store.Write(statePath, damaged); err != nil {
 		t.Fatal(err)
 	}
 
 	loaded := loadedRegistry(t, dir, videoKey)
 	if !loaded.isDecrypted(ASKey{"p0", "0"}) {
-		t.Fatalf("a legacy %s did not load as decrypted", StateFileName)
+		t.Fatalf("%s with an unreadable withheld entry did not load as decrypted", StateFileName)
 	}
-	w, ok := warningOf(loaded.Warnings(nil, true), KindMissingKey)
-	if !ok || !slices.Equal(w.KIDs, []string{missing.KID.String()}) || !strings.Contains(w.Message, "v0") {
-		t.Errorf("warnings = %+v, want missing_key for the legacy KID naming v0", loaded.Warnings(nil, true))
+	if w, ok := warningOf(loaded.Warnings(nil, true), KindMissingKey); ok {
+		t.Errorf("missing_key warning %+v from a dropped entry", w)
 	}
 	if got := loaded.Refetchable(); len(got) != 0 {
-		t.Errorf("Refetchable = %v, want none: a legacy entry names no segment", segNos(got))
+		t.Errorf("Refetchable = %v, want none", segNos(got))
 	}
 	seg := readFixture(t, "cenc", "video", "avc1", "seg-1.m4s")
 	if err := loaded.DecryptSegment(segTask(1), seg); err != nil {
@@ -74,17 +71,6 @@ func TestLegacyWithheldLoads(t *testing.T) {
 	}
 	if !bytes.Equal(mdat(t, seg), mdat(t, readFixture(t, "clear", "video", "avc1", "seg-1.m4s"))) {
 		t.Error("a segment of the loaded AdaptationSet was not decrypted")
-	}
-
-	if got := reoffered(loaded, missing); !slices.Equal(got, []string{queue.RepKey("c", "p0", "0", "v0")}) {
-		t.Errorf("AddKeys(legacy KID) reoffered %v, want v0", got)
-	}
-	if ws := loaded.Warnings(nil, true); len(ws) != 0 {
-		t.Errorf("warnings after the key = %+v, want none", ws)
-	}
-	loaded.Flush()
-	if raw, _ := os.ReadFile(statePath); bytes.Contains(raw, []byte(missing.KID.String())) {
-		t.Errorf("%s still lists the legacy KID once its key is held:\n%s", StateFileName, raw)
 	}
 }
 

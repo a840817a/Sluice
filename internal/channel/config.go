@@ -49,8 +49,10 @@ type Config struct {
 	SourceURL           string `json:"source_url"`
 	PlayReadyLicenseURL string `json:"playready_license_url"`
 	WidevineLicenseURL  string `json:"widevine_license_url"`
-	// EnablePlayReady and EnableWidevine are pointers so older channel configs
-	// without these fields keep the historical default: both DRM systems enabled.
+	// EnablePlayReady and EnableWidevine are pointers so that a create or edit
+	// request can leave them out and get the default, both DRM systems
+	// enabled: intake fills a missing one in (withDefaults), so a config the
+	// store holds names both.
 	EnablePlayReady *bool    `json:"enable_playready,omitempty"`
 	EnableWidevine  *bool    `json:"enable_widevine,omitempty"`
 	FetchHeaders    []Header `json:"fetch_headers,omitempty"`   // injected into origin MPD/segment requests

@@ -81,10 +81,9 @@ func (s withheldSegment) span() (start, end float64, ok bool) {
 }
 
 // UnmarshalJSON reads decrypt.json. A representation's withheld entry that
-// lists KIDs, as an earlier format kept, becomes WithheldKIDs: it names no
-// segment to fetch, but still what the representation lacks. One of any
-// other form is dropped with a warning: the AdaptationSet's decision must
-// still load.
+// cannot be read is dropped with a warning: the AdaptationSet's decision
+// must still load, or its next segments would be stored as ciphertext
+// beside the clear ones.
 func (st *asState) UnmarshalJSON(data []byte) error {
 	type plain asState
 	var aux struct {
@@ -98,22 +97,14 @@ func (st *asState) UnmarshalJSON(data []byte) error {
 	st.Withheld = nil
 	for id, raw := range aux.Withheld {
 		var segs []withheldSegment
-		if err := json.Unmarshal(raw, &segs); err == nil {
-			if st.Withheld == nil {
-				st.Withheld = make(map[string][]withheldSegment)
-			}
-			st.Withheld[id] = segs
+		if err := json.Unmarshal(raw, &segs); err != nil {
+			slog.Warn("unreadable withheld entry dropped", "rep", id, "err", err)
 			continue
 		}
-		var kids []cenc.KID
-		if err := json.Unmarshal(raw, &kids); err != nil {
-			slog.Warn("withheld entry of an unknown form dropped", "rep", id, "err", err)
-			continue
+		if st.Withheld == nil {
+			st.Withheld = make(map[string][]withheldSegment)
 		}
-		if st.WithheldKIDs == nil {
-			st.WithheldKIDs = make(map[string][]cenc.KID)
-		}
-		st.WithheldKIDs[id] = append(st.WithheldKIDs[id], kids...)
+		st.Withheld[id] = segs
 	}
 	return nil
 }
@@ -130,8 +121,6 @@ type repRecord struct {
 	// at maps a segment number to its entry in segs.
 	at   map[uint64]int
 	kids map[cenc.KID]int
-	// legacy holds KIDs withheld with no segment recorded (WithheldKIDs).
-	legacy []cenc.KID
 	// shared is set while a snapshot may hold segs.
 	shared bool
 }
@@ -142,7 +131,7 @@ func newRepRecord() *repRecord {
 
 func (rec *repRecord) live() int { return len(rec.at) }
 
-func (rec *repRecord) empty() bool { return len(rec.at) == 0 && len(rec.legacy) == 0 }
+func (rec *repRecord) empty() bool { return len(rec.at) == 0 }
 
 // own makes segs safe to change in place.
 func (rec *repRecord) own() {
@@ -235,23 +224,17 @@ func entries(segs []withheldSegment) []withheldSegment {
 	return out
 }
 
-// kidList returns every KID an entry, or the legacy list, needs, sorted.
+// kidList returns every KID an entry needs, sorted.
 func (rec *repRecord) kidList() []cenc.KID {
 	out := slices.Collect(maps.Keys(rec.kids))
-	for _, k := range rec.legacy {
-		if !slices.Contains(out, k) {
-			out = append(out, k)
-		}
-	}
 	sortKIDs(out)
 	return out
 }
 
-// needsAny reports whether an entry, or the legacy list, needs a KID of
-// kids.
+// needsAny reports whether an entry needs a KID of kids.
 func (rec *repRecord) needsAny(kids []cenc.KID) bool {
 	for _, k := range kids {
-		if rec.kids[k] > 0 || slices.Contains(rec.legacy, k) {
+		if rec.kids[k] > 0 {
 			return true
 		}
 	}
@@ -301,10 +284,8 @@ func (r *Registry) touch(as ASKey) {
 	r.dirty[as] = true
 }
 
-// loadWithheld puts the withheld segments and legacy KIDs of st, as read
-// from as's decrypt.json, in the records. A legacy KID whose key is held is
-// dropped, as an earlier version dropped it: this run's ingest offers its
-// segments again. Caller holds r.mu for writing.
+// loadWithheld puts the withheld segments of st, as read from as's
+// decrypt.json, in the records. Caller holds r.mu for writing.
 func (r *Registry) loadWithheld(as ASKey, st asState) {
 	for id, segs := range st.Withheld {
 		rec := r.recordOf(as, id, true)
@@ -313,31 +294,6 @@ func (r *Registry) loadWithheld(as ASKey, st asState) {
 			rec.put(s)
 		}
 		r.forget(as, id)
-	}
-	for id, kids := range st.WithheldKIDs {
-		r.markSeen(kids)
-		left := slices.DeleteFunc(slices.Clone(kids), func(k cenc.KID) bool { _, held := r.keys[k]; return held })
-		if len(left) == 0 {
-			continue
-		}
-		rec := r.recordOf(as, id, true)
-		rec.legacy = left
-		sortKIDs(rec.legacy)
-	}
-}
-
-// dropHeldLegacy ends the legacy KIDs whose keys are held. Caller holds
-// r.mu for writing.
-func (r *Registry) dropHeldLegacy() {
-	for as, reps := range r.records {
-		for id, rec := range reps {
-			n := len(rec.legacy)
-			rec.legacy = slices.DeleteFunc(rec.legacy, func(k cenc.KID) bool { _, held := r.keys[k]; return held })
-			if len(rec.legacy) != n {
-				r.touch(as)
-				r.forget(as, id)
-			}
-		}
 	}
 }
 
@@ -496,11 +452,7 @@ func (r *Registry) trimLocked(p string, cutoff float64) {
 			continue
 		}
 		for id, rec := range reps {
-			changed := rec.drop(gone)
-			if math.IsInf(cutoff, 1) && len(rec.legacy) > 0 {
-				rec.legacy, changed = nil, true
-			}
-			if changed {
+			if rec.drop(gone) {
 				r.touch(as)
 				r.forget(as, id)
 			}
@@ -592,9 +544,8 @@ func (r *Registry) Refetched(done []*queue.SegmentTask) {
 
 // snapshot is what writeAS writes of one AdaptationSet.
 type snapshot struct {
-	st     asState
-	segs   map[string][]withheldSegment
-	legacy map[string][]cenc.KID
+	st   asState
+	segs map[string][]withheldSegment
 }
 
 // snapshotLocked takes as's state and records as they are now, sharing
@@ -610,12 +561,6 @@ func (r *Registry) snapshotLocked(as ASKey) snapshot {
 			snap.segs[id] = rec.segs[:len(rec.segs):len(rec.segs)]
 			rec.shared = true
 		}
-		if len(rec.legacy) > 0 {
-			if snap.legacy == nil {
-				snap.legacy = make(map[string][]cenc.KID)
-			}
-			snap.legacy[id] = slices.Clone(rec.legacy)
-		}
 	}
 	return snap
 }
@@ -623,7 +568,7 @@ func (r *Registry) snapshotLocked(as ASKey) snapshot {
 // state is the decrypt.json snap writes.
 func (snap snapshot) state() asState {
 	st := snap.st
-	st.Withheld, st.WithheldKIDs = nil, snap.legacy
+	st.Withheld = nil
 	for id, segs := range snap.segs {
 		if e := entries(segs); len(e) > 0 {
 			if st.Withheld == nil {
