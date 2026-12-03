@@ -22,7 +22,7 @@
 # Pinned to BUILDPLATFORM so it runs natively and cross-compiles, rather than
 # emulating the target under QEMU. That is only possible because the binary is
 # cgo-free; if cgo is ever enabled this stage has to change.
-FROM --platform=$BUILDPLATFORM golang:1.26 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27 AS builder
 WORKDIR /src
 
 # Dependencies before source, so this layer survives source edits.
@@ -50,7 +50,7 @@ RUN mkdir -p /out/data
 #
 # Built only on demand (--target debug). Exists so `exec` is possible when
 # something needs poking; behaviour otherwise matches runtime.
-FROM alpine:3.20 AS debug
+FROM alpine:3.24 AS debug
 RUN apk add --no-cache ca-certificates
 COPY --from=builder /out/sluice /sluice
 COPY --from=builder --chown=65532:0 --chmod=0775 /out/data /data
@@ -69,7 +69,7 @@ CMD ["-config", "/etc/sluice/config.yaml"]
 # distroless/static ships a CA bundle (needed: the gateway fetches the origin over
 # HTTPS) and tzdata, runs as uid 65532, and contains no shell or package
 # manager. Must remain the last stage so a plain `docker build` selects it.
-FROM gcr.io/distroless/static-debian12:nonroot AS runtime
+FROM gcr.io/distroless/static-debian13:nonroot AS runtime
 # The base declares USER "65532" with no group, so the primary gid comes from
 # its /etc/passwd and is 65532 — *not* 0. Without this line the gid-0 ownership
 # on /data below buys nothing: the process matches only the owner bits, so a
