@@ -1,7 +1,6 @@
 package mpd
 
 import (
-	"fmt"
 	"os"
 	"testing"
 )
@@ -16,14 +15,8 @@ func TestParseManifest(t *testing.T) {
 		t.Fatalf("parse: %v", err)
 	}
 
-	fmt.Printf("Type: %s\n", p.Type)
-	fmt.Printf("Duration: %s\n", p.MediaPresentationDuration)
-	fmt.Printf("Periods: %d\n", len(p.Periods))
-
 	for _, period := range p.Periods {
-		fmt.Printf("  Period %q duration=%s\n", period.ID, period.Duration)
 		for _, as := range period.AdaptationSets {
-			fmt.Printf("    AdaptationSet %q type=%s mime=%s reps=%d\n", as.ID, as.MediaType, as.MimeType, len(as.Representations))
 			for _, rep := range as.Representations {
 				tmpl := rep.effectiveTemplate(as)
 				if tmpl == nil {
@@ -31,15 +24,15 @@ func TestParseManifest(t *testing.T) {
 					continue
 				}
 				lastSeg := tmpl.lastSegmentNumber(period.Duration)
-				fmt.Printf("        initURL: %s\n", tmpl.initURL(rep.ID))
-				fmt.Printf("        seg1URL: %s\n", tmpl.segmentURL(1, 0, rep.ID))
-				fmt.Printf("        seg%dURL: %s\n", lastSeg, tmpl.segmentURL(lastSeg, 0, rep.ID))
 
 				if lastSeg == 0 {
 					t.Errorf("rep %q: lastSeg=0", rep.ID)
 				}
 				if tmpl.initURL(rep.ID) == "" {
 					t.Errorf("rep %q: empty initURL", rep.ID)
+				}
+				if tmpl.segmentURL(1, 0, rep.ID) == "" || tmpl.segmentURL(lastSeg, 0, rep.ID) == "" {
+					t.Errorf("rep %q: empty segment URL", rep.ID)
 				}
 			}
 		}
