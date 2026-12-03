@@ -3,9 +3,9 @@
 # Published images come from here, not from a laptop: a locally built image
 # carries whatever happened to be in that working tree, which is the ambiguity
 # tags exist to remove.
-# Action versions are pinned to the lowest major that runs on Node 24. Node 20
-# is deprecated on GitHub runners, and the older majors of every action below
-# declare `using: node20`, which the runner reports as a warning on every run.
+# Each action is pinned to its newest major, all of which run on Node 24. Node
+# 20 is deprecated on GitHub runners, and majors that declare `using: node20`
+# make the runner print a warning on every run.
 name: CI
 
 on:
@@ -23,16 +23,16 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           # From go.mod, so the toolchain cannot drift from what the code
           # declares.
           go-version-file: go.mod
           cache: true
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           package-manager-cache: false
@@ -50,7 +50,7 @@ jobs:
       packages: write
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       # A GHCR reference must be lowercase, and this repository is
       # "a840817a/Sluice" with a capital S. The idiomatic
