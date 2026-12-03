@@ -268,9 +268,7 @@ func TestDASHConvertAfterRestoredVODRetry(t *testing.T) {
 	if err := os.Rename(aside, originMPD); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.mgr.TransitionToVOD("c"); err != nil {
-		t.Fatal(err)
-	}
+	postAdmin(f, "transition-to-vod", http.StatusAccepted)
 	f.waitMode("c", ch.ModeVOD.String())
 	waitConverted(f)
 	assertConvertedOutput(f, o)
