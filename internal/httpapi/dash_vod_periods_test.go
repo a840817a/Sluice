@@ -186,8 +186,8 @@ func TestDASHVODKeepsPeriodsTheLastMPDDoesNotList(t *testing.T) {
 			if err := os.Rename(aside, originMPD); err != nil {
 				t.Fatal(err)
 			}
-			if err := f.mgr.TransitionToVOD(id); err != nil {
-				t.Fatal(err)
+			if w := f.admin(http.MethodPost, "/admin/api/channels/"+id+"/transition-to-vod", nil); w.Code != http.StatusAccepted {
+				t.Fatalf("POST transition-to-vod: %d %s", w.Code, w.Body)
 			}
 			f.waitMode(id, ch.ModeVOD.String())
 			code, retried := f.get("/v1/channels/" + id + "/manifest.mpd")
