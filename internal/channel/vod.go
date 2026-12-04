@@ -284,12 +284,12 @@ func (m *Manager) publishVOD(ctx context.Context, rt *channelRuntime, kind vodPu
 		recordVODWarnings(rt, manifestWarnings, manifests)
 	case publishRefetched:
 		for _, w := range manifests {
-			slog.Warn("VOD manifest rewrite after fetching withheld segments: "+w, "channel", rt.ID)
+			slog.Warn("VOD republished after fetching withheld segments: "+w, "channel", rt.ID)
 		}
 		rt.vod.recordWarnings(manifestWarnings, manifests)
 	case publishConverted:
 		for _, w := range manifests {
-			slog.Warn("VOD manifest rewrite after conversion: "+w, "channel", rt.ID)
+			slog.Warn("VOD republished after conversion: "+w, "channel", rt.ID)
 		}
 		rt.vod.recordWarnings(manifestWarnings, manifests)
 	}

@@ -49,7 +49,9 @@ const (
 	// vodAbandoned: ctx ended before publication; nothing was written and the
 	// mode is left as claimed, because the runtime is being stopped.
 	vodAbandoned vodOutcome = iota
-	// vodFailed: the rebuild or the capture failed; the channel is VOD failed.
+	// vodFailed: the rebuild or the capture failed. After the first
+	// publication the channel is VOD failed; after a refetched or converted
+	// one the VOD served before stays in place.
 	vodFailed
 	// vodCompleted: the channel is VOD.
 	vodCompleted
