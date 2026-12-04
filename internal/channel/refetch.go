@@ -5,11 +5,8 @@ package channel
 // would.
 
 import (
-	"cmp"
 	"context"
 	"log/slog"
-	"slices"
-	"strings"
 	"sync"
 
 	"github.com/a840817a/sluice/internal/index"
@@ -92,7 +89,8 @@ func (m *Manager) launchRefetch(rt *channelRuntime) {
 }
 
 // refetchIntoVOD fetches the segments the channel recorded as withheld whose
-// keys are now all held (dashdecrypt.Registry.Refetchable), through a
+// keys are now all held and that its VOD can hold
+// (dashdecrypt.Registry.PlanRefetch), through a
 // pipeline built as the channel's ingest is but with no source, and then
 // publishes the VOD again (publishVOD, publishRefetched): a VOD index rebuilt
 // from disk, and the manifests saved from it. Only one runs at a time per
@@ -125,29 +123,15 @@ func (m *Manager) refetchIntoVOD(ctx context.Context, rt *channelRuntime) {
 	if rt.Mode() != ModeVOD || desc == nil || rt.decrypt == nil {
 		return
 	}
-	withheld := rt.decrypt.Refetchable()
+	vodCI := rt.VODIndex()
+	if vodCI == nil {
+		return
+	}
+	withheld := rt.decrypt.PlanRefetch(vodStarts(vodCI.Snapshot()))
 	if len(withheld) == 0 {
 		return
 	}
 	cfg := rt.Config()
-	// A channel whose index deleted what it aged out holds nothing of its
-	// past before the oldest segment its VOD publishes; a segment withheld
-	// back then would come back alone before a gap. Ingest drops such
-	// records (Registry.SegmentStored, BoundWithheld); this drops what that
-	// let through, such as a record a crash kept.
-	if ret := pipeline.Retention(channelGatewayConfig(m.gwCfg, cfg)); ret.Bounded && ret.DeleteExpired {
-		if vodCI := rt.VODIndex(); vodCI != nil {
-			var outside, skipped []*queue.SegmentTask
-			withheld, outside, skipped = beforeVOD(withheld, vodCI.Snapshot(), rt.decrypt.MediaSpan)
-			if len(skipped) > 0 {
-				slog.Info("withheld segments of periods the VOD holds nothing of left recorded, not fetched", "channel", rt.ID, "segments", len(skipped))
-			}
-			if len(outside) > 0 {
-				slog.Info("withheld segments older than the VOD dropped", "channel", rt.ID, "segments", len(outside))
-				rt.decrypt.Refetched(outside)
-			}
-		}
-	}
 	onDisk := func(t *queue.SegmentTask) bool {
 		loc := store.RepLocation{DataDir: m.gwCfg.Store.DataDir, ChannelID: rt.ID,
 			PeriodID: t.PeriodID, MediaType: t.MediaType, ASID: t.ASID, RepID: t.RepID}
@@ -208,25 +192,11 @@ func (m *Manager) refetchIntoVOD(ctx context.Context, rt *channelRuntime) {
 	}
 }
 
-// beforeVOD splits withheld into the segments a VOD can hold and those it
-// cannot, by media time, as span reports it (Registry.MediaSpan). Of a
-// period, the VOD holds what it publishes, of any AdaptationSet, and what
-// adjoins that, directly or through other withheld segments of the period:
-// a segment withheld before the first one stored, up to the end, or in a
-// gap. One that ends before that run starts is a block the channel had
-// already let go of, which would come back alone before a gap. A segment
-// whose time was not recorded is kept, and so is one whose duration was
-// not (end == start): its end is unknown, so it cannot be judged to
-// adjoin, and dropping it would lose a segment that does.
-//
-// A period the VOD publishes nothing of cannot be judged, so its segments
-// are neither: they are skipped, not fetched, since they would come back
-// as a period of withheld segments alone, but stay recorded. Only the
-// index letting the period go ends them (Registry.SegmentStored).
-func beforeVOD(withheld []*queue.SegmentTask, snap index.Snapshot, span func(*queue.SegmentTask) (start, end float64, ok bool)) (inside, outside, skipped []*queue.SegmentTask) {
-	// A segment adjoins the next if it ends this close before it starts:
-	// track clocks and segment durations do not line up to the sample.
-	const slack = 0.5
+// vodStarts returns, for each period snap publishes a segment of, the
+// earliest start of any of them, of any AdaptationSet, in seconds of the
+// track clock the index times segments by: what
+// dashdecrypt.Registry.PlanRefetch judges the withheld segments against.
+func vodStarts(snap index.Snapshot) map[string]float64 {
 	first := make(map[string]float64)
 	snap.ForEachRep(func(ref index.RepRef, published []index.SegmentState) {
 		for _, s := range published {
@@ -235,46 +205,5 @@ func beforeVOD(withheld []*queue.SegmentTask, snap index.Snapshot, span func(*qu
 			}
 		}
 	})
-	type timed struct {
-		t          *queue.SegmentTask
-		start, end float64
-	}
-	byPeriod := make(map[string][]timed)
-	for _, t := range withheld {
-		start, end, ok := span(t)
-		if !ok || end <= start {
-			inside = append(inside, t)
-			continue
-		}
-		byPeriod[t.PeriodID] = append(byPeriod[t.PeriodID], timed{t, start, end})
-	}
-	for p, ts := range byPeriod {
-		frontier, held := first[p]
-		if !held {
-			for _, x := range ts {
-				skipped = append(skipped, x.t)
-			}
-			continue
-		}
-		// Latest first, so each kept segment can carry the run back.
-		slices.SortFunc(ts, func(a, b timed) int { return cmp.Compare(b.start, a.start) })
-		for _, x := range ts {
-			if x.end+slack >= frontier {
-				inside = append(inside, x.t)
-				frontier = min(frontier, x.start)
-			} else {
-				outside = append(outside, x.t)
-			}
-		}
-	}
-	byTask := func(a, b *queue.SegmentTask) int {
-		if c := strings.Compare(a.RepKey(), b.RepKey()); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.SegNo, b.SegNo)
-	}
-	slices.SortFunc(inside, byTask)
-	slices.SortFunc(outside, byTask)
-	slices.SortFunc(skipped, byTask)
-	return inside, outside, skipped
+	return first
 }
