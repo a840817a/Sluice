@@ -38,8 +38,10 @@ func newError(code, format string, a ...any) *Error {
 	return &Error{Code: code, Detail: fmt.Sprintf(format, a...)}
 }
 
-// ErrMalformed is a box structure that cannot be parsed or a sample that
-// does not lie where its fragment says.
+// ErrMalformed is media the muxer cannot use: a box structure that cannot
+// be parsed, a sample that does not lie where its fragment says, or timing
+// and sizes the output cannot represent. Export reports it as malformed
+// media, not as an I/O failure.
 var ErrMalformed = mp4box.ErrMalformed
 
 func malformed(format string, a ...any) error { return mp4box.Malformed(format, a...) }
