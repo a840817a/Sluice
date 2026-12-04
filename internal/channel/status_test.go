@@ -129,7 +129,7 @@ func TestBuildStatusUsesVODIndexOnlyInVODMode(t *testing.T) {
 	}
 
 	rt := newRuntime("ch1", Config{}, &ingestPipeline{index: live})
-	rt.vodIndex.Store(vod)
+	rt.vod.setIndex(vod)
 
 	// Still live: the VOD index exists but must be ignored.
 	if p := byPeriod(buildStatus(rt))["p0"]; p.Published != 1 {

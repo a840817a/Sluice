@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/a840817a/sluice/internal/index"
 	imdp "github.com/a840817a/sluice/internal/mpd"
 	"github.com/a840817a/sluice/internal/progress"
 )
@@ -84,7 +83,7 @@ func (t *vodTransition) quiesce(ctx context.Context) (*imdp.ParsedMPD, bool) {
 func (t *vodTransition) publish(finalMPD *imdp.ParsedMPD) vodOutcome {
 	m, rt := t.m, t.rt
 	if finalMPD != nil && finalMPD.MediaPresentationDuration > 0 {
-		rt.finalDuration.Store(int64(finalMPD.MediaPresentationDuration))
+		rt.vod.setDuration(finalMPD.MediaPresentationDuration)
 	}
 
 	// A conversion of stored media waits until the artifacts are written, so
@@ -153,7 +152,7 @@ func (t *vodTransition) publish(finalMPD *imdp.ParsedMPD) vodOutcome {
 	}
 	recordVODWarnings(rt, warnings)
 	if a.originMPD != nil {
-		rt.vodMPD.Store(a.originMPD)
+		rt.vod.setMPD(a.originMPD)
 	}
 	rt.enterVOD(vodCI, true)
 	rt.configMu.Unlock()
@@ -173,44 +172,6 @@ func (t *vodTransition) publish(finalMPD *imdp.ParsedMPD) vodOutcome {
 		go func() { defer rt.wg.Done(); cb(rt.ID) }()
 	}
 	return vodCompleted
-}
-
-// enterVOD makes vodCI the index the channel serves and marks its ingest
-// complete. It runs at most once per runtime, whether the channel got there
-// through a transition or restarted in VOD; transitioned says which, because
-// only a transition changes the mode. The index is stored before the mode
-// changes, so a reader never sees VOD without the index that goes with it.
-func (rt *channelRuntime) enterVOD(vodCI *index.ChannelIndex, transitioned bool) {
-	rt.vodOnce.Do(func() {
-		rt.vodIndex.Store(vodCI)
-		if transitioned {
-			// Only the transition that claimed the channel moves it out of
-			// transitioning, so a refusal here means that invariant broke.
-			// The index is already stored and there is no earlier state to
-			// return to, so it is reported rather than recovered from.
-			if from, ok := rt.modes.Complete(); !ok {
-				slog.Error("VOD transition completed but the channel was not transitioning",
-					"channel", rt.ID, "mode", from)
-			}
-		}
-		// The discovery total may never have been known — a restarted channel
-		// does not keep it on disk — so the stored count stands in for it.
-		snap := rt.Progress.Snapshot()
-		if !snap.TotalKnown {
-			rt.Progress.SetExpectedTotal(snap.SegmentsStored)
-		}
-		rt.Progress.MarkIngestComplete()
-		close(rt.vodDone)
-	})
-}
-
-// recordVODWarnings logs a VOD transition attempt's warnings and publishes them
-// in the channel status.
-func recordVODWarnings(rt *channelRuntime, warnings []string) {
-	for _, w := range warnings {
-		slog.Warn("VOD transition step failed", "channel", rt.ID, "warning", w)
-	}
-	rt.vodWarnings.Store(&warnings)
 }
 
 // staticIngestShortfall reports whether a finished static ingest holds fewer

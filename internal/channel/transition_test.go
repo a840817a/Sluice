@@ -141,7 +141,7 @@ func TestTransitionToVODAcceptsLiveAndStaticIngesting(t *testing.T) {
 				t.Error("channel reached VOD mode without a full-history index")
 			}
 			select {
-			case <-rt.vodDone:
+			case <-rt.vod.done():
 			default:
 				t.Error("vodDone was not closed, so anything waiting on the transition still is")
 			}

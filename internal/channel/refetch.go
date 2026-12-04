@@ -71,7 +71,7 @@ func (m *Manager) launchRefetch(rt *channelRuntime) {
 		defer rt.wg.Done()
 		ctx := lifecycleContext(rt)
 		select {
-		case <-rt.vodDone:
+		case <-rt.vod.done():
 		case <-ctx.Done():
 			return
 		}
@@ -309,9 +309,9 @@ func (m *Manager) republishVOD(ctx context.Context, rt *channelRuntime) bool {
 		slog.Warn("VOD manifest rewrite after fetching withheld segments: "+w, "channel", rt.ID)
 	}
 	if a.originMPD != nil {
-		rt.vodMPD.Store(a.originMPD)
+		rt.vod.setMPD(a.originMPD)
 	}
-	rt.vodIndex.Store(vodCI)
+	rt.vod.setIndex(vodCI)
 	stored := storedSegments(vodCI)
 	rt.Progress.SeedStored(stored)
 	// enterVOD may have taken the stored count as the total, so the segments

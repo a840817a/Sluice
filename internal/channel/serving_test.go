@@ -49,7 +49,7 @@ func TestServingResolvesIndex(t *testing.T) {
 			rt := newRuntime("c", Config{}, &ingestPipeline{index: live})
 			driveMode(t, rt, tc.mode)
 			if tc.vodIndex != nil {
-				rt.vodIndex.Store(tc.vodIndex)
+				rt.vod.setIndex(tc.vodIndex)
 			}
 
 			got := rt.Serving().Index

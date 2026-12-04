@@ -207,7 +207,7 @@ func (v vodAsset) restoreOriginMPD(rt *channelRuntime) error {
 	if err != nil {
 		return err
 	}
-	rt.restoredDesc.Store(d)
+	rt.vod.setRestoredDescription(d)
 	return nil
 }
 
@@ -223,6 +223,6 @@ func (v vodAsset) restorePeriods(rt *channelRuntime) {
 		for _, w := range warnings {
 			slog.Warn("VOD restore: "+w, "channel", rt.ID)
 		}
-		rt.vodMPD.Store(merged)
+		rt.vod.setMPD(merged)
 	}
 }

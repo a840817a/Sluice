@@ -77,31 +77,21 @@ type channelRuntime struct {
 	cfg      atomic.Pointer[Config]
 	// modes owns the Channel mode and the auto-VOD suppression; every change
 	// to either goes through it.
-	modes   channelModeMachine
-	vodOnce sync.Once
-	vodDone chan struct{} // closed when VOD index is ready
+	modes channelModeMachine
+	// vod is the channel's VOD: the index and MPD it serves once ingest is
+	// complete, and its VOD warnings.
+	vod *channelVOD
 	// restored is set for a runtime started from a completed transition,
 	// which runs no ingest. Its origin MPD comes from the file the transition
 	// saved, read at start and again by a retried transition.
 	restored bool
-	// restoredDesc is the DASH description such a runtime read back from
-	// disk; its watcher never runs (description).
-	restoredDesc atomic.Pointer[dashingest.Description]
 	// refetch coalesces the requests to fetch a DASH decrypt channel's
 	// withheld segments into its VOD (launchRefetch).
 	refetch refetchQueue
-	// vodWarnings lists the restart-safety steps that failed during the last
-	// VOD transition. They do not block completion, which is served from the
-	// in-memory index regardless; they tell an operator what a restart may lose.
-	vodWarnings atomic.Pointer[[]string]
 
-	// These three are written by the watcher and VOD-transition goroutines while
-	// HTTP handlers read them concurrently, so they are atomics rather than
-	// plain fields.
-	vodIndex          atomic.Pointer[index.ChannelIndex] // non-nil after a successful VOD transition
-	vodMPD            atomic.Pointer[imdp.ParsedMPD]     // DASH: what ParsedMPD returns once VOD (Description.VOD)
-	finalDuration     atomic.Int64                       // time.Duration: mediaPresentationDuration from finalMPD
-	staticIngestStart atomic.Pointer[time.Time]          // set when a static origin is first detected
+	// Written by the watcher goroutine while HTTP handlers read it
+	// concurrently, so it is an atomic rather than a plain field.
+	staticIngestStart atomic.Pointer[time.Time] // set when a static origin is first detected
 }
 
 // newRuntime builds the runtime for a channel from its ingest pipeline. It
@@ -119,7 +109,7 @@ func newRuntime(id string, cfg Config, pl *ingestPipeline) *channelRuntime {
 		Progress:  pl.progress,
 		Broker:    pl.broker,
 		headers:   pl.headers,
-		vodDone:   make(chan struct{}),
+		vod:       newChannelVOD(),
 	}
 	if !cfg.IsVOD {
 		rt.processor = pl.processor
@@ -153,7 +143,7 @@ func (rt *channelRuntime) Mode() ChannelMode { return rt.modes.Mode() }
 
 // VODIndex returns the full-history index built during the VOD transition, or
 // nil if the channel has not completed one.
-func (rt *channelRuntime) VODIndex() *index.ChannelIndex { return rt.vodIndex.Load() }
+func (rt *channelRuntime) VODIndex() *index.ChannelIndex { return rt.vod.servedIndex() }
 
 // ActiveIndex returns the index that currently describes what the channel can
 // serve: the full-history VOD index once a transition has completed, and the
@@ -176,7 +166,7 @@ func (rt *channelRuntime) ActiveIndex() *index.ChannelIndex {
 // FinalDuration returns the mediaPresentationDuration announced by the origin
 // final MPD, or 0 when the origin did not announce one.
 func (rt *channelRuntime) FinalDuration() time.Duration {
-	return time.Duration(rt.finalDuration.Load())
+	return rt.vod.duration()
 }
 
 // StaticIngestStartTime returns when a static origin was first detected, or
@@ -214,7 +204,7 @@ func (rt *channelRuntime) IsHLSSource() bool { return rt.hls != nil }
 // this returns, so none of them signals protection for content stored clear
 // or lists a representation that has nothing stored.
 func (rt *channelRuntime) ParsedMPD() *imdp.ParsedMPD {
-	if p := rt.vodMPD.Load(); p != nil {
+	if p := rt.vod.mpd(); p != nil {
 		return rt.served(p)
 	}
 	if d := rt.description(); d != nil {
@@ -227,7 +217,7 @@ func (rt *channelRuntime) ParsedMPD() *imdp.ParsedMPD {
 // restored in VOD read back from disk, otherwise the one its watcher keeps.
 // It is nil for an HLS channel.
 func (rt *channelRuntime) description() *dashingest.Description {
-	if d := rt.restoredDesc.Load(); d != nil {
+	if d := rt.vod.restoredDescription(); d != nil {
 		return d
 	}
 	if rt.watcher == nil {
