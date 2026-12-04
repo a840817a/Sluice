@@ -460,21 +460,14 @@ func (r *Registry) trimLocked(p string, cutoff float64) {
 	}
 }
 
-// Refetchable returns, as tasks, the withheld segments whose every KID now
-// has a key: what a VOD is to fetch again (Withheld). Each task names its
-// period, AdaptationSet, representation, media type and segment, and
+// refetchable returns, as tasks, the withheld segments whose every KID now
+// has a key: what a VOD is to fetch again (PlanRefetch). Each task names
+// its period, AdaptationSet, representation, media type and segment, and
 // carries what the record kept of its MPD addressing (its MPD time,
 // duration, timescale and byte ranges); where to fetch it from is for the
-// origin MPD to say, and when it plays for MediaSpan. A segment that still
-// lacks a key is not listed. They come in representation and segment order.
-func (r *Registry) Refetchable() []*queue.SegmentTask {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.refetchableLocked()
-}
-
-// refetchableLocked is Refetchable. Caller holds r.mu.
-func (r *Registry) refetchableLocked() []*queue.SegmentTask {
+// origin MPD to say. A segment that still lacks a key is not listed. They
+// come in representation and segment order. Caller holds r.mu.
+func (r *Registry) refetchable() []*queue.SegmentTask {
 	var out []*queue.SegmentTask
 	for as, reps := range r.records {
 		for id, rec := range reps {
@@ -505,14 +498,15 @@ func byRepThenSegment(a, b *queue.SegmentTask) int {
 	return cmp.Compare(a.SegNo, b.SegNo)
 }
 
-// PlanRefetch returns the withheld segments a VOD is to fetch now: those
-// Refetchable lists, in the same order, less what the registry's own
+// PlanRefetch returns the withheld segments a VOD is to fetch now: the
+// withheld segments whose every KID now has a key, in representation and
+// segment order, less what the registry's own
 // retention says the VOD cannot hold. vodStarts maps a period to the
 // earliest start, in seconds of the track clock the index times stored
 // segments by, of any segment the VOD publishes in it, of any
 // AdaptationSet; a period the VOD publishes nothing of is absent.
 //
-// An unbounded registry (BoundWithheld) returns all of Refetchable, and
+// An unbounded registry (BoundWithheld) returns all of them, and
 // ignores vodStarts: its VOD holds everything the channel stored. A
 // bounded one, whose index deleted what it aged out, holds nothing of a
 // period before the oldest segment the VOD publishes, so of a period, the
@@ -531,7 +525,7 @@ func byRepThenSegment(a, b *queue.SegmentTask) int {
 // (SegmentStored).
 func (r *Registry) PlanRefetch(vodStarts map[string]float64) []*queue.SegmentTask {
 	r.mu.Lock()
-	withheld := r.refetchableLocked()
+	withheld := r.refetchable()
 	if r.bound == 0 {
 		r.mu.Unlock()
 		return withheld
@@ -607,28 +601,10 @@ func beforeVOD(withheld []*queue.SegmentTask, first map[string]float64, span fun
 	return inside, outside, skipped
 }
 
-// MediaSpan returns when the withheld segment t names plays, in seconds of
-// its track's clock, which the index times stored segments by, and false
-// when that is not recorded.
-func (r *Registry) MediaSpan(t *queue.SegmentTask) (start, end float64, ok bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	rec := r.recordOf(asKeyOf(t), t.RepID, false)
-	if rec == nil {
-		return 0, 0, false
-	}
-	i, found := rec.at[t.SegNo]
-	if !found {
-		return 0, 0, false
-	}
-	return rec.segs[i].span()
-}
-
-// Refetched reports that the segments of done, as Refetchable named them,
-// need fetching no more: stored and named by the VOD's manifests, or
-// outside what the VOD holds. They leave decrypt.json, which is written at
-// once, and so do their KIDs once no withheld segment of the
-// representation needs them. A failure to write is logged and retried by
+// Refetched reports that the segments of done, as PlanRefetch named them,
+// are stored and named by the VOD's manifests, so need fetching no more.
+// They leave decrypt.json, which is written at once, and so do their KIDs
+// once no withheld segment of the representation needs them. A failure to write is logged and retried by
 // the next Flush.
 func (r *Registry) Refetched(done []*queue.SegmentTask) {
 	r.mu.Lock()

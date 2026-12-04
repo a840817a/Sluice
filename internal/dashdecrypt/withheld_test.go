@@ -63,8 +63,8 @@ func TestUnreadableWithheldEntryIsDropped(t *testing.T) {
 	if w, ok := warningOf(loaded.Warnings(nil, true), KindMissingKey); ok {
 		t.Errorf("missing_key warning %+v from a dropped entry", w)
 	}
-	if got := loaded.Refetchable(); len(got) != 0 {
-		t.Errorf("Refetchable = %v, want none", segNos(got))
+	if got := loaded.PlanRefetch(nil); len(got) != 0 {
+		t.Errorf("PlanRefetch = %v, want none", segNos(got))
 	}
 	seg := readFixture(t, "cenc", "video", "avc1", "seg-1.m4s")
 	if err := loaded.DecryptSegment(segTask(1), seg); err != nil {
@@ -85,12 +85,12 @@ func TestWithheldSegmentIsTimed(t *testing.T) {
 		t.Fatal("decrypted without the key")
 	}
 	// seg-2 starts half a second in: tfdt 6144 at 12288 a second.
-	if start, end, ok := r.MediaSpan(segTask(2)); !ok || start != 0.5 || end != 1 {
-		t.Errorf("MediaSpan = %v, %v, %v; want 0.5, 1, true", start, end, ok)
-	}
 	r.mu.RLock()
 	s := r.records[ASKey{"p0", "0"}]["v0"].segs[0]
 	r.mu.RUnlock()
+	if start, end, ok := s.span(); !ok || start != 0.5 || end != 1 {
+		t.Errorf("span = %v, %v, %v; want 0.5, 1, true", start, end, ok)
+	}
 	if s.StartTimescale != 12288 {
 		t.Errorf("recorded start timescale %d, want the video track's 12288", s.StartTimescale)
 	}

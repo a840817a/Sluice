@@ -420,7 +420,7 @@ func (r *Registry) loadAS(key ASKey, as store.ASDir) {
 		}
 		r.mu.Lock()
 		// A segment whose keys arrived while the channel was stopped stays
-		// recorded until a VOD has stored it (Refetchable, Refetched).
+		// recorded until a VOD has stored it (PlanRefetch, Refetched).
 		// Warnings leave its KIDs out.
 		r.loadWithheld(key, st)
 		st.Withheld = nil
