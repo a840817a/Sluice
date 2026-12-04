@@ -604,8 +604,8 @@ func beforeVOD(withheld []*queue.SegmentTask, first map[string]float64, span fun
 // Refetched reports that the segments of done, as PlanRefetch named them,
 // are stored and named by the VOD's manifests, so need fetching no more.
 // They leave decrypt.json, which is written at once, and so do their KIDs
-// once no withheld segment of the representation needs them. A failure to write is logged and retried by
-// the next Flush.
+// once no withheld segment of the representation needs them. A failure
+// to write is logged and retried by the next Flush.
 func (r *Registry) Refetched(done []*queue.SegmentTask) {
 	r.mu.Lock()
 	r.dropLocked(done)
