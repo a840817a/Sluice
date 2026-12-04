@@ -78,6 +78,17 @@ func publishPolicy(cfg Config) index.PublishPolicy {
 	return index.PublishAVBarrier
 }
 
+// rebuildVODIndex rebuilds channel id's VOD index from disk. Its rings are
+// unbounded, so a VOD covers the whole recorded history rather than just
+// what the live ring still held. fMP4 timing comes from each segment's tfdt
+// box, and MPEG-TS and WebVTT timing from the per-representation sidecar, so
+// every format reconstructs fully. On error the index holds what the rebuild
+// read before it failed.
+func rebuildVODIndex(dataDir, id string, cfg Config) (*index.ChannelIndex, error) {
+	ci := index.NewChannelIndex(publishPolicy(cfg), index.Retention{})
+	return ci, index.RebuildFromDisk(ci, dataDir, id)
+}
+
 // restoreIndex rebuilds the channel's segment index from what is already on
 // disk, so a restart resumes instead of re-fetching.
 //
@@ -86,10 +97,8 @@ func publishPolicy(cfg Config) index.PublishPolicy {
 // down until someone intervenes.
 func restoreIndex(chGwCfg gocfg.Config, id string, cfg Config) *index.ChannelIndex {
 	if cfg.IsVOD {
-		// A channel already transitioned to VOD keeps its full history, so the
-		// rebuild uses unbounded rings.
-		ci := index.NewChannelIndex(publishPolicy(cfg), index.Retention{})
-		if err := index.RebuildFromDisk(ci, chGwCfg.Store.DataDir, id); err != nil {
+		ci, err := rebuildVODIndex(chGwCfg.Store.DataDir, id, cfg)
+		if err != nil {
 			slog.Warn("VOD disk rebuild failed", "channel", id, "err", err)
 		}
 		return ci

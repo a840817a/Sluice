@@ -291,8 +291,8 @@ func (m *Manager) republishVOD(ctx context.Context, rt *channelRuntime) bool {
 		return false
 	}
 	defer release()
-	vodCI := index.NewChannelIndex(publishPolicy(rt.Config()), index.Retention{})
-	if err := index.RebuildFromDisk(vodCI, m.gwCfg.Store.DataDir, rt.ID); err != nil {
+	vodCI, err := rebuildVODIndex(m.gwCfg.Store.DataDir, rt.ID, rt.Config())
+	if err != nil {
 		// The VOD index already served stays: it is what was stored before.
 		slog.Warn("VOD not rebuilt after fetching withheld segments", "channel", rt.ID, "err", err)
 		return false
