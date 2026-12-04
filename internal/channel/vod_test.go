@@ -54,8 +54,8 @@ func TestRepublishReplacesManifestWarnings(t *testing.T) {
 	}
 
 	unblock()
-	if !m.republishVOD(context.Background(), rt) {
-		t.Error("republish with the origin MPD saved = false")
+	if _, whole := m.publishVOD(context.Background(), rt, publishRefetched); !whole {
+		t.Error("republish with the origin MPD saved: not whole")
 	}
 	got := buildStatus(rt).VODWarnings
 	if hasWarning(got, "write origin MPD") {
@@ -66,8 +66,8 @@ func TestRepublishReplacesManifestWarnings(t *testing.T) {
 	}
 
 	blockOriginMPD(t, dataDir, rt.ID)
-	if m.republishVOD(context.Background(), rt) {
-		t.Error("republish with the origin MPD not saved = true")
+	if _, whole := m.publishVOD(context.Background(), rt, publishRefetched); whole {
+		t.Error("republish with the origin MPD not saved: whole")
 	}
 	if got := buildStatus(rt).VODWarnings; !hasWarning(got, "write origin MPD") {
 		t.Errorf("vod_warnings after a republish failed to save the origin MPD = %q, want it named", got)

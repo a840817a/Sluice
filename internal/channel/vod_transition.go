@@ -2,7 +2,6 @@ package channel
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 
 	imdp "github.com/a840817a/sluice/internal/mpd"
@@ -17,9 +16,10 @@ import (
 //  1. Bring ingest to rest through ingestControl: stop admission, drain what
 //     was already admitted, join the pool and processor. The disk rebuild must
 //     see every task accepted before the transition was requested.
-//  2. Publish: checkpoint media, rebuild the full-history index from disk,
-//     checkpoint the source (for HLS, its state and keys), capture and
-//     persist artifacts, commit the VOD config, and enter VOD.
+//  2. Publish, as publishVOD's first publication: checkpoint media, rebuild
+//     the full-history index from disk, checkpoint the source (for HLS, its
+//     state and keys), capture and persist artifacts, commit the VOD config,
+//     and enter VOD.
 //  3. Write optional artifacts and call the completion observer.
 //
 // Cancellation is observed only in step 1. If ctx ends there the attempt is
@@ -30,9 +30,9 @@ import (
 //
 // Per ADR-0004 a failed required artifact is a warning, not a failure: the
 // warnings of one attempt accumulate and are recorded by group
-// (vodWarningGroup), replacing those of any earlier attempt. Only a failed rebuild or capture fails the attempt,
-// which leaves the channel in VOD failed for an operator to retry. A retry is
-// a new attempt.
+// (vodWarningGroup), replacing those of any earlier attempt. Only a failed
+// rebuild or capture fails the attempt, which leaves the channel in VOD
+// failed for an operator to retry. A retry is a new attempt.
 type vodTransition struct {
 	m  *Manager
 	rt *channelRuntime
@@ -78,100 +78,14 @@ func (t *vodTransition) quiesce(ctx context.Context) (*imdp.ParsedMPD, bool) {
 	return finalMPD, true
 }
 
-// publish rebuilds a full-history index from disk and publishes it. It does
-// not observe cancellation; see vodTransition.
+// publish publishes the VOD from disk (publishVOD), once ingest is at rest.
+// It does not observe cancellation; see vodTransition.
 func (t *vodTransition) publish(finalMPD *imdp.ParsedMPD) vodOutcome {
-	m, rt := t.m, t.rt
 	if finalMPD != nil && finalMPD.MediaPresentationDuration > 0 {
-		rt.vod.setDuration(finalMPD.MediaPresentationDuration)
+		t.rt.vod.setDuration(finalMPD.MediaPresentationDuration)
 	}
-
-	// A conversion of stored media waits until the artifacts are written, so
-	// the rebuild and every artifact see each AdaptationSet whole.
-	release, _ := rt.media.hold(context.Background())
-	defer release()
-
-	// Every exit below records this attempt's warnings.
-	warnings := m.vod.checkpointMedia(rt)
-
-	// A runtime restored VOD failed has no origin MPD: its retry reads the
-	// one the first transition saved again, and fails as the restore did
-	// while it is still missing (ADR-0012).
-	if rt.restored {
-		if err := m.vod.restoreOriginMPD(rt); err != nil {
-			slog.Error("VOD retry failed", "channel", rt.ID, "err", err)
-			recordVODWarnings(rt, transitionWarnings, append(warnings, "restore VOD: "+err.Error()))
-			rt.modes.Fail()
-			return vodFailed
-		}
-	}
-
-	vodCI, err := rebuildVODIndex(m.gwCfg.Store.DataDir, rt.ID, rt.Config())
-	if err != nil {
-		slog.Error("VOD rebuild failed", "channel", rt.ID, "err", err)
-		// Ingest is already stopped. Expose a retryable failure rather than
-		// claiming live ingest or leaving a completed attempt "transitioning".
-		// The checkpoint's warnings may explain the failure, so keep them.
-		recordVODWarnings(rt, transitionWarnings, warnings)
-		rt.modes.Fail()
-		return vodFailed
-	}
-
-	// Before configMu: it may wait on a key server (vodAsset.checkpointSource).
-	warnings = append(warnings, m.vod.checkpointSource(rt, vodCI.Snapshot())...)
-
-	// A hot edit cannot change the configuration between manifest generation,
-	// the store commit, and runtime publication. Stop never acquires configMu.
-	rt.configMu.Lock()
-	a, err := m.vod.capture(rt, vodCI)
-	if err != nil {
-		rt.configMu.Unlock()
-		slog.Error("VOD artifact capture failed", "channel", rt.ID, "err", err)
-		recordVODWarnings(rt, transitionWarnings, warnings)
-		rt.modes.Fail()
-		return vodFailed
-	}
-	manifests := append(a.periodWarnings, a.persistDASHManifests()...)
-	m.mu.RLock()
-	cb := m.onVODReady
-	m.mu.RUnlock()
-	// Merge under the store's lock rather than Get+Put: an operator can be
-	// saving an edit to this same channel right now, and a plain
-	// read-modify-write would silently drop whichever side lost.
-	merged, syncErr, saveErr := m.store.update(rt.ID, func(c *Config) { c.IsVOD = true })
-	if saveErr != nil {
-		warnings = append(warnings, fmt.Sprintf("persist VOD state: %v", saveErr))
-	} else {
-		// The rename happened, so the new config is committed even when its
-		// directory sync failed.
-		rt.setConfig(merged)
-		if syncErr != nil {
-			warnings = append(warnings, fmt.Sprintf("sync VOD state: %v", syncErr))
-		}
-	}
-	recordVODWarnings(rt, transitionWarnings, warnings)
-	recordVODWarnings(rt, manifestWarnings, manifests)
-	if a.originMPD != nil {
-		rt.vod.setMPD(a.originMPD)
-	}
-	rt.enterVOD(vodCI, true)
-	rt.configMu.Unlock()
-	slog.Info("channel VOD ready", "id", rt.ID)
-	// A runtime restored VOD failed had no MPD to list its representations
-	// by, so its converter converted nothing; it lists them now.
-	if rt.restored && rt.decrypt != nil {
-		rt.decrypt.Reconsider()
-	}
-
-	// Optional artifacts use the same capture, but cannot revoke durable VOD.
-	// They remain inside this counted VOD transition so Stop also joins their
-	// writes.
-	a.writeOptional()
-	if cb != nil {
-		rt.wg.Add(1)
-		go func() { defer rt.wg.Done(); cb(rt.ID) }()
-	}
-	return vodCompleted
+	outcome, _ := t.m.publishVOD(context.Background(), t.rt, publishFirst)
+	return outcome
 }
 
 // staticIngestShortfall reports whether a finished static ingest holds fewer

@@ -1,9 +1,12 @@
 package channel
 
 // A channel's VOD: the index and MPD it serves once its ingest is complete,
-// and what an operator is told about how it got there.
+// and what an operator is told about how it got there; and the one sequence
+// that publishes it from disk.
 
 import (
+	"context"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
@@ -139,4 +142,192 @@ func recordVODWarnings(rt *channelRuntime, g vodWarningGroup, warnings []string)
 		slog.Warn("VOD transition step failed", "channel", rt.ID, "warning", w)
 	}
 	rt.vod.recordWarnings(g, warnings)
+}
+
+// vodPublication is one of the ways a channel's VOD is published from disk.
+// publishVOD runs the same sequence for each; the comments there mark the
+// steps only some of them take.
+type vodPublication int
+
+const (
+	// publishFirst is the VOD transition's: it checkpoints the media and the
+	// source, commits the VOD configuration and moves the mode to VOD.
+	publishFirst vodPublication = iota
+	// publishRefetched publishes a VOD again once withheld segments were
+	// fetched into it (refetchIntoVOD): it swaps in the index rebuilt with
+	// them.
+	publishRefetched
+	// publishConverted saves a VOD's manifests again once a conversion made
+	// an AdaptationSet clear (afterConversion). The segments it serves are
+	// the same, so it keeps the index it serves rather than rebuild it.
+	publishConverted
+)
+
+// publishVOD publishes rt's VOD from what is on disk, as kind says. It owns
+// the order of the steps and the locks around them: the media gate, then
+// configMu, then Manager.mu (read), then store.mu.
+//
+// It does not observe cancellation, so Stop joins a VOD being committed
+// rather than leaving half of one behind. The one exception is the
+// refetched kind's wait for the media gate, which ctx ends: then nothing
+// happens and it reports vodAbandoned. The first publication's key
+// checkpoint is bounded on its own (vodAsset.checkpointSource).
+//
+// The first publication reports its outcome as vodTransition does; a
+// failed rebuild or capture leaves the channel VOD failed. A refetched or
+// converted publication that fails leaves the VOD served before in place.
+// whole reports that the VOD now serves what was published and its saved
+// DASH manifests were all written, which is what lets the refetch drop the
+// records of the segments it fetched.
+func (m *Manager) publishVOD(ctx context.Context, rt *channelRuntime, kind vodPublication) (outcome vodOutcome, whole bool) {
+	first := kind == publishFirst
+	gate := context.Background()
+	if kind == publishRefetched {
+		gate = ctx
+	}
+	// A conversion of stored media waits until the artifacts are written, so
+	// the rebuild and every artifact see each AdaptationSet whole.
+	release, err := rt.media.hold(gate)
+	if err != nil {
+		return vodAbandoned, false
+	}
+	defer release()
+
+	// The transition group, [first] only. Every exit below records it.
+	var warnings []string
+	if first {
+		warnings = m.vod.checkpointMedia(rt)
+		// A runtime restored VOD failed has no origin MPD: its retry reads
+		// the one the first transition saved again, and fails as the
+		// restore did while it is still missing (ADR-0012).
+		if rt.restored {
+			if err := m.vod.restoreOriginMPD(rt); err != nil {
+				slog.Error("VOD retry failed", "channel", rt.ID, "err", err)
+				recordVODWarnings(rt, transitionWarnings, append(warnings, "restore VOD: "+err.Error()))
+				rt.modes.Fail()
+				return vodFailed, false
+			}
+		}
+	}
+
+	vodCI := rt.VODIndex()
+	if kind != publishConverted {
+		vodCI, err = rebuildVODIndex(m.gwCfg.Store.DataDir, rt.ID, rt.Config())
+		if err != nil {
+			if !first {
+				// The VOD index already served stays: it is what was stored
+				// before.
+				slog.Warn("VOD not rebuilt after fetching withheld segments", "channel", rt.ID, "err", err)
+				return vodFailed, false
+			}
+			slog.Error("VOD rebuild failed", "channel", rt.ID, "err", err)
+			// Ingest is already stopped. Expose a retryable failure rather
+			// than claiming live ingest or leaving a completed attempt
+			// "transitioning". The checkpoint's warnings may explain the
+			// failure, so keep them.
+			recordVODWarnings(rt, transitionWarnings, warnings)
+			rt.modes.Fail()
+			return vodFailed, false
+		}
+	}
+
+	if first {
+		// Before configMu: it may wait on a key server
+		// (vodAsset.checkpointSource).
+		warnings = append(warnings, m.vod.checkpointSource(rt, vodCI.Snapshot())...)
+	}
+
+	// A hot edit cannot change the configuration between manifest
+	// generation, the store commit, and runtime publication. Stop never
+	// acquires configMu.
+	rt.configMu.Lock()
+	a, err := m.vod.capture(rt, vodCI)
+	if err != nil {
+		rt.configMu.Unlock()
+		switch kind {
+		case publishFirst:
+			slog.Error("VOD artifact capture failed", "channel", rt.ID, "err", err)
+			recordVODWarnings(rt, transitionWarnings, warnings)
+			rt.modes.Fail()
+		case publishRefetched:
+			slog.Warn("VOD not republished after fetching withheld segments", "channel", rt.ID, "err", err)
+		case publishConverted:
+			slog.Warn("VOD manifest not rewritten after conversion", "channel", rt.ID, "err", err)
+		}
+		return vodFailed, false
+	}
+	saveWarnings := a.persistDASHManifests()
+	manifests := append(a.periodWarnings, saveWarnings...)
+	var cb func(channelID string)
+	if first {
+		m.mu.RLock()
+		cb = m.onVODReady
+		m.mu.RUnlock()
+		// Merge under the store's lock rather than Get+Put: an operator can
+		// be saving an edit to this same channel right now, and a plain
+		// read-modify-write would silently drop whichever side lost.
+		merged, syncErr, saveErr := m.store.update(rt.ID, func(c *Config) { c.IsVOD = true })
+		if saveErr != nil {
+			warnings = append(warnings, fmt.Sprintf("persist VOD state: %v", saveErr))
+		} else {
+			// The rename happened, so the new config is committed even when
+			// its directory sync failed.
+			rt.setConfig(merged)
+			if syncErr != nil {
+				warnings = append(warnings, fmt.Sprintf("sync VOD state: %v", syncErr))
+			}
+		}
+	}
+	switch kind {
+	case publishFirst:
+		recordVODWarnings(rt, transitionWarnings, warnings)
+		recordVODWarnings(rt, manifestWarnings, manifests)
+	case publishRefetched:
+		for _, w := range manifests {
+			slog.Warn("VOD manifest rewrite after fetching withheld segments: "+w, "channel", rt.ID)
+		}
+		rt.vod.recordWarnings(manifestWarnings, manifests)
+	case publishConverted:
+		for _, w := range manifests {
+			slog.Warn("VOD manifest rewrite after conversion: "+w, "channel", rt.ID)
+		}
+		rt.vod.recordWarnings(manifestWarnings, manifests)
+	}
+	if a.originMPD != nil {
+		rt.vod.setMPD(a.originMPD)
+	}
+	switch kind {
+	case publishFirst:
+		rt.enterVOD(vodCI, true)
+	case publishRefetched:
+		rt.vod.setIndex(vodCI)
+		stored := storedSegments(vodCI)
+		rt.Progress.SeedStored(stored)
+		// enterVOD may have taken the stored count as the total, so the
+		// segments fetched since must raise it. The largest value wins, so a
+		// total the source declared is untouched unless it was below what is
+		// stored.
+		rt.Progress.SetExpectedTotal(stored)
+	}
+	rt.configMu.Unlock()
+
+	if first {
+		slog.Info("channel VOD ready", "id", rt.ID)
+		// A runtime restored VOD failed had no MPD to list its
+		// representations by, so its converter converted nothing; it lists
+		// them now.
+		if rt.restored && rt.decrypt != nil {
+			rt.decrypt.Reconsider()
+		}
+	}
+
+	// Optional artifacts use the same capture, but cannot revoke durable
+	// VOD. They remain inside the counted goroutine that publishes, so Stop
+	// also joins their writes.
+	a.writeOptional()
+	if cb != nil {
+		rt.wg.Add(1)
+		go func() { defer rt.wg.Done(); cb(rt.ID) }()
+	}
+	return vodCompleted, len(saveWarnings) == 0
 }

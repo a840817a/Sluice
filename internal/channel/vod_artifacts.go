@@ -31,7 +31,7 @@ const vodManifestFile = "manifest.mpd"
 // live ingest (segments, inits, sidecars, period origin MPDs) belongs to the
 // pipeline and the source; vodAsset only makes it durable and complete.
 //
-// The transition calls it in this order, and owns the order itself:
+// publishVOD calls it in this order, and owns the order itself:
 // checkpointMedia, then (after the rebuild) checkpointSource and capture,
 // whose persistDASHManifests runs before the VOD is published and whose
 // writeOptional after. A restart in VOD calls restore.
@@ -79,11 +79,11 @@ type vodArtifacts struct {
 	periodWarnings []string
 }
 
-// capture freezes the candidate index the VOD transition just
-// rebuilt.
-// The runtime has not been published as VOD yet, so it deliberately does not
-// consult rt.VODIndex: doing so would make durable artifacts depend on an
-// already-visible VOD state.
+// capture freezes the candidate index publishVOD is about to serve: the one
+// it just rebuilt, or after a conversion the one already served. It does not
+// consult rt.VODIndex itself: a first publication has not been published as
+// VOD yet, and durable artifacts must not depend on an already-visible VOD
+// state.
 func (v vodAsset) capture(rt *channelRuntime, candidate *index.ChannelIndex) (vodArtifacts, error) {
 	if candidate == nil {
 		return vodArtifacts{}, errors.New("missing VOD index")
