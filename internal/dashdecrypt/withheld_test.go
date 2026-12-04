@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"os"
@@ -62,8 +63,8 @@ func TestUnreadableWithheldEntryIsDropped(t *testing.T) {
 	if w, ok := warningOf(loaded.Warnings(nil, true), KindMissingKey); ok {
 		t.Errorf("missing_key warning %+v from a dropped entry", w)
 	}
-	if got := loaded.Refetchable(); len(got) != 0 {
-		t.Errorf("Refetchable = %v, want none", segNos(got))
+	if got := loaded.PlanRefetch(nil); len(got) != 0 {
+		t.Errorf("PlanRefetch = %v, want none", segNos(got))
 	}
 	seg := readFixture(t, "cenc", "video", "avc1", "seg-1.m4s")
 	if err := loaded.DecryptSegment(segTask(1), seg); err != nil {
@@ -84,12 +85,12 @@ func TestWithheldSegmentIsTimed(t *testing.T) {
 		t.Fatal("decrypted without the key")
 	}
 	// seg-2 starts half a second in: tfdt 6144 at 12288 a second.
-	if start, end, ok := r.MediaSpan(segTask(2)); !ok || start != 0.5 || end != 1 {
-		t.Errorf("MediaSpan = %v, %v, %v; want 0.5, 1, true", start, end, ok)
-	}
 	r.mu.RLock()
 	s := r.records[ASKey{"p0", "0"}]["v0"].segs[0]
 	r.mu.RUnlock()
+	if start, end, ok := s.span(); !ok || start != 0.5 || end != 1 {
+		t.Errorf("span = %v, %v, %v; want 0.5, 1, true", start, end, ok)
+	}
 	if s.StartTimescale != 12288 {
 		t.Errorf("recorded start timescale %d, want the video track's 12288", s.StartTimescale)
 	}
@@ -403,5 +404,108 @@ func TestUnreadableInitDropsTheEarlierTimescale(t *testing.T) {
 	abandonR1(r, 6, seg, refusal)
 	if got := startTimescaleOf(t, r, 6); got != 0 {
 		t.Errorf("segment 6 timed in %d after an unreadable init, want 0 (untimed)", got)
+	}
+}
+
+// putSpan records segment n of representation rep of AdaptationSet as of r
+// as withheld for a key r holds, playing from start to end seconds, as
+// ingest would record it from the segment's tfdt and duration. It sets the
+// record directly, since the public path (DecryptSegment) times a segment
+// by a fixture's tfdt, which these cases cannot choose. A zero end records
+// no timing at all, as for a segment whose tfdt could not be read.
+func putSpan(t *testing.T, r *Registry, as ASKey, rep string, n uint64, start, end float64) {
+	t.Helper()
+	s := withheldSegment{Number: n, KIDs: []cenc.KID{mustKey(t, videoKey).KID}}
+	if end > 0 {
+		s.Start, s.StartTimescale = uint64(math.Round(start*1000)), 1000
+		s.Duration, s.Timescale = uint64(math.Round((end-start)*1000)), 1000
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.decrypted[as]; !ok {
+		r.decrypted[as] = asState{Reps: map[string]cenc.TrackProtection{}}
+	}
+	r.mediaTypes[as] = "video"
+	r.recordOf(as, rep, true).put(s)
+	r.touch(as)
+}
+
+// planned lists tasks as period/AdaptationSet/segment.
+func planned(tasks []*queue.SegmentTask) []string {
+	var out []string
+	for _, t := range tasks {
+		out = append(out, fmt.Sprintf("%s/%s/%d", t.PeriodID, t.ASID, t.SegNo))
+	}
+	return out
+}
+
+// A bounded registry plans for a VOD of a channel that deleted what it aged
+// out: of a period, the VOD holds what it publishes and the withheld
+// segments that adjoin it by media time, directly or through each other:
+// those withheld before the first segment stored, past the last, or in a
+// gap. An older block is not planned: it would come back alone before a
+// gap, and is dropped from the record, which is written at once. A period
+// the VOD holds nothing of cannot be judged, and is neither planned nor
+// forgotten. Time decides, not segment numbers, which AdaptationSets count
+// differently, so an AdaptationSet the VOD publishes nothing of is judged
+// by the period's other ones.
+func TestPlanRefetchBoundedByVODStart(t *testing.T) {
+	r := decryptedVideo(t, t.TempDir(), videoKey)
+	r.BoundWithheld(1000)
+	video, audio, gone := ASKey{"p", "0"}, ASKey{"p", "1"}, ASKey{"gone", "0"}
+	// Video: 30 is an old block; 48 and 49 lead up to 50, 47 of unknown
+	// duration (start == end) before them; 60 trails; 61 has no timing.
+	putSpan(t, r, video, "r0", 30, 60, 62)
+	putSpan(t, r, video, "r0", 47, 94, 94)
+	putSpan(t, r, video, "r0", 48, 96, 98)
+	putSpan(t, r, video, "r0", 49, 98, 100)
+	putSpan(t, r, video, "r0", 60, 120, 122)
+	putSpan(t, r, video, "r0", 61, 0, 0)
+	// Audio, all withheld, numbered lower than video for the same time.
+	for _, n := range []uint64{10, 11, 49, 50, 54} {
+		putSpan(t, r, audio, "r1", n, 2.048*float64(n-1), 2.048*float64(n))
+	}
+	putSpan(t, r, gone, "r0", 5, 10, 12)
+
+	// The VOD publishes video 50 to 55 of p, from 100 s, and nothing of
+	// "gone".
+	got := r.PlanRefetch(map[string]float64{"p": 100})
+	if want := []string{"p/0/47", "p/0/48", "p/0/49", "p/0/60", "p/0/61", "p/1/49", "p/1/50", "p/1/54"}; !slices.Equal(planned(got), want) {
+		t.Errorf("planned %v, want %v", planned(got), want)
+	}
+	if got, want := recordedOf(r, video, "r0"), []uint64{47, 48, 49, 60, 61}; !slices.Equal(got, want) {
+		t.Errorf("p video recorded %v, want %v: 30 dropped", got, want)
+	}
+	if got, want := recordedOf(r, audio, "r1"), []uint64{49, 50, 54}; !slices.Equal(got, want) {
+		t.Errorf("p audio recorded %v, want %v: 10 and 11 dropped", got, want)
+	}
+	if got := recordedOf(r, gone, "r0"); !slices.Equal(got, []uint64{5}) {
+		t.Errorf("gone recorded %v, want 5: left recorded, not planned", got)
+	}
+	r.mu.RLock()
+	unwritten := len(r.dirty)
+	r.mu.RUnlock()
+	if unwritten != 0 {
+		t.Errorf("%d AdaptationSets left unwritten after segments were dropped", unwritten)
+	}
+}
+
+// An unbounded registry plans every withheld segment whose keys are held,
+// whatever the VOD starts say: its VOD holds all that the channel stored.
+func TestPlanRefetchUnboundedIgnoresVODStarts(t *testing.T) {
+	r := decryptedVideo(t, t.TempDir(), videoKey)
+	putSpan(t, r, ASKey{"p", "0"}, "r0", 30, 60, 62)
+	putSpan(t, r, ASKey{"p", "0"}, "r0", 60, 120, 122)
+	putSpan(t, r, ASKey{"gone", "0"}, "r0", 5, 10, 12)
+	r.mu.Lock()
+	r.recordOf(ASKey{"p", "0"}, "r0", true).put(withheldSegment{Number: 70, KIDs: []cenc.KID{mustKey(t, missingKey).KID}})
+	r.mu.Unlock()
+
+	got := r.PlanRefetch(map[string]float64{"p": 100})
+	if want := []string{"gone/0/5", "p/0/30", "p/0/60"}; !slices.Equal(planned(got), want) {
+		t.Errorf("planned %v, want %v: segment 70 still lacks its key", planned(got), want)
+	}
+	if got := recordedOf(r, ASKey{"p", "0"}, "r0"); !slices.Equal(got, []uint64{30, 60, 70}) {
+		t.Errorf("recorded %v, want all kept", got)
 	}
 }

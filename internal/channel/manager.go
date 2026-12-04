@@ -390,7 +390,7 @@ func (m *Manager) start(parentCtx context.Context, id string, cfg Config) (*chan
 	// Segments withheld for keys that are held now, added while the channel
 	// was stopped or not yet fetched into its VOD, are fetched once it
 	// serves its VOD: at once for a VOD, after its transition otherwise.
-	if decrypt != nil && len(decrypt.Refetchable()) > 0 {
+	if decrypt != nil {
 		m.launchRefetch(rt)
 	}
 

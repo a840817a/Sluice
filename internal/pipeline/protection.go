@@ -168,7 +168,7 @@ func decryptAES128(ctx context.Context, keys KeyFetcher, task *queue.SegmentTask
 // decrypts, and stores the init r decides on. A segment it cannot decrypt is
 // dropped, since its AdaptationSet is stored clear; one whose samples rotate
 // to a KID without a key is recorded as withheld and fetched again once the
-// key is added (dashdecrypt.Registry.AddKeys, Refetchable).
+// key is added (dashdecrypt.Registry.AddKeys, PlanRefetch).
 func DASHDecrypt(r *dashdecrypt.Registry) Protection { return dashDecrypt{r: r} }
 
 type dashDecrypt struct {

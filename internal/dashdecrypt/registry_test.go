@@ -516,10 +516,10 @@ func TestSegmentRotationToMissingKey(t *testing.T) {
 	if !bytes.Equal(mdat(t, seg), mdat(t, readFixture(t, "clear", "video", "avc1", "seg-1.m4s"))) {
 		t.Error("decrypted samples differ from the clear fixture's")
 	}
-	if got := segNos(r.Refetchable()); !slices.Equal(got, []uint64{7}) {
-		t.Errorf("Refetchable %v after the segment decrypted, want 7: only Refetched ends it", got)
+	if got := segNos(r.PlanRefetch(nil)); !slices.Equal(got, []uint64{7}) {
+		t.Errorf("PlanRefetch %v after the segment decrypted, want 7: only Refetched ends it", got)
 	}
-	r.Refetched(r.Refetchable())
+	r.Refetched(r.PlanRefetch(nil))
 	if got := reoffered(r, missing); len(got) != 0 {
 		t.Errorf("reoffered %v, want none once Refetched", got)
 	}
@@ -535,7 +535,7 @@ func segNos(tasks []*queue.SegmentTask) []uint64 {
 }
 
 // Each withheld segment is recorded with what rebuilds its request and the
-// KIDs it lacks, once however often it is withheld. Refetchable lists those
+// KIDs it lacks, once however often it is withheld. PlanRefetch lists those
 // whose KIDs are all held, as tasks of the representation's location, and
 // Refetched removes exactly the ones given, dropping the representation's
 // KIDs with its last segment.
@@ -575,17 +575,17 @@ func TestWithheldRecordsEachSegment(t *testing.T) {
 		t.Errorf("withholding segment 4 again left %v to write", r.dirty)
 	}
 
-	if got := r.Refetchable(); len(got) != 0 {
-		t.Fatalf("Refetchable %v before the key, want none", segNos(got))
+	if got := r.PlanRefetch(nil); len(got) != 0 {
+		t.Fatalf("PlanRefetch %v before the key, want none", segNos(got))
 	}
 	r.AddKeys([]cenc.Key{mustKey(t, rotKey)}, nil)
-	if got := r.Refetchable(); len(got) != 0 {
-		t.Fatalf("Refetchable %v after an unrelated key, want none", segNos(got))
+	if got := r.PlanRefetch(nil); len(got) != 0 {
+		t.Fatalf("PlanRefetch %v after an unrelated key, want none", segNos(got))
 	}
 	r.AddKeys([]cenc.Key{missing}, nil)
-	got := r.Refetchable()
+	got := r.PlanRefetch(nil)
 	if len(got) != 2 {
-		t.Fatalf("Refetchable %v, want 4 and 9", segNos(got))
+		t.Fatalf("PlanRefetch %v, want 4 and 9", segNos(got))
 	}
 	if g := got[0]; g.SegNo != 4 || g.Time != 36864 || g.Duration != 12288 || g.Timescale != 12288 || g.RepID != "v0" || g.PeriodID != "p0" ||
 		g.ASID != "0" || g.MediaType != "video" || g.ChannelID != "c" || !g.Deadline.IsZero() {
@@ -596,11 +596,11 @@ func TestWithheldRecordsEachSegment(t *testing.T) {
 	}
 
 	r.Refetched(got[:1])
-	if left := segNos(r.Refetchable()); !slices.Equal(left, []uint64{9}) {
-		t.Errorf("after Refetched(4): Refetchable %v, want 9", left)
+	if left := segNos(r.PlanRefetch(nil)); !slices.Equal(left, []uint64{9}) {
+		t.Errorf("after Refetched(4): PlanRefetch %v, want 9", left)
 	}
-	if left := segNos(loadedRegistry(t, dir, videoKey, missingKey).Refetchable()); !slices.Equal(left, []uint64{9}) {
-		t.Errorf("load after Refetched(4): Refetchable %v, want 9", left)
+	if left := segNos(loadedRegistry(t, dir, videoKey, missingKey).PlanRefetch(nil)); !slices.Equal(left, []uint64{9}) {
+		t.Errorf("load after Refetched(4): PlanRefetch %v, want 9", left)
 	}
 	r.Refetched(got[1:])
 	if raw, _ := os.ReadFile(statePath); bytes.Contains(raw, []byte("withheld")) || bytes.Contains(raw, []byte(missing.KID.String())) {
@@ -629,9 +629,9 @@ func TestSegmentAbandonedForARefusalIsWithheld(t *testing.T) {
 	}
 
 	r.AddKeys([]cenc.Key{mustKey(t, audioKey)}, nil)
-	got := r.Refetchable()
+	got := r.PlanRefetch(nil)
 	if len(got) != 1 || got[0].RepID != "r1" || got[0].SegNo != 5 {
-		t.Errorf("Refetchable = %+v, want r1 segment 5", got)
+		t.Errorf("PlanRefetch = %+v, want r1 segment 5", got)
 	}
 }
 
@@ -693,16 +693,16 @@ func TestWithheldSurvivesLoad(t *testing.T) {
 	if ws := withKey.Warnings(nil, true); len(ws) != 0 {
 		t.Errorf("load with the key held: warnings %+v, want none", ws)
 	}
-	got := withKey.Refetchable()
+	got := withKey.PlanRefetch(nil)
 	if len(got) != 1 || got[0].SegNo != 3 || got[0].MediaType != "video" || got[0].RepID != "v0" {
-		t.Fatalf("load with the key held: Refetchable %+v, want video v0 segment 3", got)
+		t.Fatalf("load with the key held: PlanRefetch %+v, want video v0 segment 3", got)
 	}
 	withKey.Refetched(got)
-	if got := withKey.Refetchable(); len(got) != 0 {
-		t.Errorf("after Refetched: Refetchable %v, want none", segNos(got))
+	if got := withKey.PlanRefetch(nil); len(got) != 0 {
+		t.Errorf("after Refetched: PlanRefetch %v, want none", segNos(got))
 	}
-	if got := loadedRegistry(t, dir, videoKey, missingKey).Refetchable(); len(got) != 0 {
-		t.Errorf("load after Refetched: Refetchable %v, want none", segNos(got))
+	if got := loadedRegistry(t, dir, videoKey, missingKey).PlanRefetch(nil); len(got) != 0 {
+		t.Errorf("load after Refetched: PlanRefetch %v, want none", segNos(got))
 	}
 }
 
