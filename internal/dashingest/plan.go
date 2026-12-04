@@ -12,11 +12,13 @@ import (
 )
 
 // repHolding is what the gateway holds of one representation: the highest
-// segment number it enqueued, and the segments it has stored.
+// segment number it enqueued, the segments it has stored, and the highest
+// number the index has let go of.
 type repHolding struct {
 	enqueued  uint64
 	storedMax uint64
 	stored    map[uint64]struct{}
+	letGo     uint64
 }
 
 // holdings maps queue.RepKey to what the gateway holds of that
@@ -32,7 +34,7 @@ func (h holdings) top(repKey string) uint64 {
 
 // wants reports whether a dynamic MPD that lists segNo of repKey should have
 // it fetched: it is newer than anything enqueued, or it is a gap the index
-// does not hold below the highest stored segment.
+// does not hold below the highest stored segment and has not let go of.
 func (h holdings) wants(repKey string, segNo uint64) bool {
 	r := h[repKey]
 	if segNo > r.enqueued {
@@ -46,6 +48,11 @@ func (h holdings) wants(repKey string, segNo uint64) bool {
 		return false
 	}
 	if len(r.stored) == 0 {
+		return false
+	}
+	// A bounded index lets segments go; fetching one back would push out
+	// another, which the next poll would fetch back in turn.
+	if segNo <= r.letGo {
 		return false
 	}
 	_, ok := r.stored[segNo]
@@ -68,6 +75,9 @@ func readHoldings(channelID string, ci *index.ChannelIndex, enqueued map[string]
 		h[repKey(channelID, ref.PeriodID, ref.ASID, ref.RepID)] = repHolding{
 			storedMax: held[len(held)-1].SegNo,
 			stored:    stored,
+			// Read after Held, so that a segment let go in between is in
+			// one or the other rather than taken for a gap.
+			letGo: rep.LetGo(),
 		}
 	})
 	for k, n := range enqueued {

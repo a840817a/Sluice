@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/a840817a/sluice/internal/index"
 	imdp "github.com/a840817a/sluice/internal/mpd"
 	"github.com/a840817a/sluice/internal/queue"
 )
@@ -374,6 +375,62 @@ func TestHoldings(t *testing.T) {
 		if got := h.wants("r", tc.seg); got != tc.want {
 			t.Errorf("wants(%d) = %v, want %v", tc.seg, got, tc.want)
 		}
+	}
+
+	// The index let 1..4 go; 6 is a gap it never held.
+	bounded := holdings{
+		"r": {enqueued: 10, storedMax: 10, stored: map[uint64]struct{}{5: {}, 7: {}, 8: {}, 9: {}, 10: {}}, letGo: 4},
+	}
+	for _, tc := range []struct {
+		seg  uint64
+		want bool
+	}{
+		{3, false}, // let go
+		{4, false},
+		{6, true}, // a gap above what was let go
+	} {
+		if got := bounded.wants("r", tc.seg); got != tc.want {
+			t.Errorf("bounded wants(%d) = %v, want %v", tc.seg, got, tc.want)
+		}
+	}
+}
+
+// A bounded index lets go what its full ring pushes out. An origin that
+// lists more than the ring holds must not have those segments fetched back
+// on every poll, each refetch pushing out another; a gap above them that the
+// index never held is still fetched.
+func TestPollSkipsWhatABoundedIndexLetGo(t *testing.T) {
+	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{Bounded: true})
+	w, broker := newRestartWatcher(ci)
+	ref := index.RepRef{PeriodID: "p0", ASID: "0", RepID: "v0", MediaType: "video"}
+	commit := func(n uint64) {
+		ci.Commit(ref, index.SegmentState{SegNo: n, StartPTS: int64(n) * 2, EndPTS: int64(n)*2 + 2, Timescale: 1})
+	}
+	mpd := func() *imdp.ParsedMPD { return liveMPD(t, ast0, 1, 151) }
+
+	w.processMPD(context.Background(), mpd(), nil)
+	if got := drain(broker)["p0"]; !slices.Equal(got, seq(1, 151)) {
+		t.Fatalf("first poll queued %v, want 1..151", got)
+	}
+	// 150 commits into a ring of 120 push out 1..30; 140 is never stored.
+	for n := uint64(1); n <= 151; n++ {
+		if n != 140 {
+			commit(n)
+		}
+	}
+	if got := ci.FindRep("p0", "0", "v0").LetGo(); got != 30 {
+		t.Errorf("LetGo = %d, want the ring to have let 1..30 go", got)
+	}
+
+	w.processMPD(context.Background(), mpd(), nil)
+	if got := drain(broker)["p0"]; !slices.Equal(got, []uint64{140}) {
+		t.Errorf("next poll queued %v, want only the never-held 140", got)
+	}
+	// Storing 140 pushes out 31, which is not fetched back either.
+	commit(140)
+	w.processMPD(context.Background(), mpd(), nil)
+	if got := drain(broker)["p0"]; len(got) != 0 {
+		t.Errorf("poll after the gap was filled queued %v, want nothing", got)
 	}
 }
 
