@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/a840817a/sluice/internal/mp4frag"
 	"github.com/a840817a/sluice/internal/validate"
 )
 
@@ -26,7 +27,9 @@ type StoredSegment struct {
 // discontinuity flag and key material come from its record, if it has one.
 // While the init is not ready (validate.ReadInitTimescale fails) the
 // representation's fMP4 segments are all left out, as they are during
-// ingest, and a segment whose tfdt cannot be read is left out. An MPEG-TS or
+// ingest, and a segment whose tfdt cannot be read is left out. It ends where
+// its adjacent successor starts; failing that, after the duration its own trun
+// states, else the nearest adjacent pair's. An MPEG-TS or
 // WebVTT segment has no timing of its own: it is read back from its record,
 // and left out when it has none, since it cannot be placed on the timeline.
 func (l RepLocation) Segments() ([]StoredSegment, error) {
@@ -85,32 +88,72 @@ func (l RepLocation) Segments() ([]StoredSegment, error) {
 	// An fMP4 segment ends where the next one starts. Directory listings are
 	// lexical ("10.m4s" before "2.m4s"), so sort first.
 	sort.Slice(fmp4, func(i, j int) bool { return fmp4[i].SegNo < fmp4[j].SegNo })
-	// lastGoodDur is the most recent duration measured between two segments
-	// that are actually adjacent. A delta taken across a hole measures the
-	// hole, not the segment: a channel that shed segments, or an ingest that
-	// fetched stragglers far past its contiguous run, otherwise leaves the
-	// segment before the hole claiming every second of it — and that duration
+	// A segment's end is the next segment's start when the two adjoin. A hole
+	// is never measured as a duration: a channel that shed segments, or an
+	// ingest that fetched stragglers far past its contiguous run, otherwise
+	// leaves the segment before the hole claiming every second of it, and that
 	// goes straight into the VOD's SegmentTimeline and presentation duration.
-	var lastGoodDur int64
+	//
+	// A segment with no adjacent successor is still never zero-length: it
+	// states its own duration (its trun), else takes the nearest adjacent
+	// pair's, behind it first and then ahead. Only a segment with none of
+	// these (no per-sample durations, as when the init's trex default carries
+	// them, and no adjacent pair anywhere) stays zero-length.
+	adjacent := func(i int) bool { return i+1 < len(fmp4) && fmp4[i+1].SegNo == fmp4[i].SegNo+1 }
+	nearest := func(i int) int64 {
+		for j := i - 1; j >= 0; j-- {
+			if adjacent(j) {
+				return fmp4[j+1].StartPTS - fmp4[j].StartPTS
+			}
+		}
+		for j := i + 1; j < len(fmp4); j++ {
+			if adjacent(j) {
+				return fmp4[j+1].StartPTS - fmp4[j].StartPTS
+			}
+		}
+		return 0
+	}
 	for i := range fmp4 {
 		s := &fmp4[i]
-		s.EndPTS = s.StartPTS
-		switch {
-		case i+1 < len(fmp4) && fmp4[i+1].SegNo == s.SegNo+1:
-			// End time = start of the next segment, which is only this
-			// segment's end when the two really do adjoin.
+		if adjacent(i) {
 			s.EndPTS = fmp4[i+1].StartPTS
-			lastGoodDur = fmp4[i+1].StartPTS - s.StartPTS
-		case lastGoodDur > 0:
-			// Last segment, or one whose successor is missing: estimate from
-			// the last adjacent pair seen.
-			s.EndPTS = s.StartPTS + lastGoodDur
+		} else {
+			d := ownDuration(s.Path)
+			if d <= 0 {
+				d = nearest(i)
+			}
+			s.EndPTS = s.StartPTS + d
 		}
 	}
 
 	out = append(out, fmp4...)
 	sort.SliceStable(out, func(i, j int) bool { return out[i].SegNo < out[j].SegNo })
 	return out, nil
+}
+
+// ownDuration is the sum of the sample durations a segment's first track
+// fragment of each moof states, in the init's timescale; 0 when it states
+// none (the segment cannot be read, or its durations come from an mvex
+// default this reader is not given).
+func ownDuration(path string) int64 {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	seg, err := mp4frag.Read(data, func(uint32) mp4frag.Trex { return mp4frag.Trex{} })
+	if err != nil {
+		return 0
+	}
+	var sum int64
+	for _, m := range seg.Moofs {
+		if len(m.Trafs) == 0 {
+			continue
+		}
+		for _, sm := range m.Trafs[0].Samples {
+			sum += int64(sm.Dur)
+		}
+	}
+	return sum
 }
 
 // WriteSegment writes media segment segNo, stored with extension ext (ExtFMP4,

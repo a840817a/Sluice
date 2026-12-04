@@ -40,6 +40,27 @@ func minimalFMP4(baseMediaDecodeTime uint64) []byte {
 	return moof
 }
 
+// timedFMP4 is minimalFMP4 with a tfhd and a trun of one sample lasting dur, so
+// the segment states its own length, as every real segment does.
+func timedFMP4(baseMediaDecodeTime uint64, dur uint32) []byte {
+	box := func(name string, body ...[]byte) []byte {
+		var n int
+		for _, b := range body {
+			n += len(b)
+		}
+		out := binary.BigEndian.AppendUint32(nil, uint32(8+n))
+		out = append(out, name...)
+		for _, b := range body {
+			out = append(out, b...)
+		}
+		return out
+	}
+	tfhd := box("tfhd", []byte{0, 0, 0, 0, 0, 0, 0, 1})
+	tfdt := box("tfdt", []byte{1, 0, 0, 0}, binary.BigEndian.AppendUint64(nil, baseMediaDecodeTime))
+	trun := box("trun", []byte{0, 0, 0x01, 0x00, 0, 0, 0, 1}, binary.BigEndian.AppendUint32(nil, dur))
+	return box("moof", box("traf", tfhd, tfdt, trun))
+}
+
 // Invalid init must not become playable merely because the gateway restarted
 // or entered VOD. An excluded audio track must not block usable video either.
 func TestRebuildExcludesUnreadyInit(t *testing.T) {
@@ -134,5 +155,37 @@ func TestRebuildPublishesTextUnderTheAVBarrier(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A text segment with no adjacent successor, as a lone one or the first before
+// a gap, is rebuilt with a length, not zero. A zero-length segment is published
+// by text (the A/V barrier does not hold it back) and then fails the whole
+// local manifest.
+func TestRebuildGivesIsolatedTextSegmentsALength(t *testing.T) {
+	for _, segNos := range [][]uint64{{1}, {1, 3, 4}} {
+		dir := t.TempDir()
+		loc := store.RepLocation{DataDir: dir, ChannelID: "ch", PeriodID: "p", MediaType: MediaText, ASID: "2", RepID: "t"}
+		if err := store.Write(loc.InitPath(), minimalInit(1000)); err != nil {
+			t.Fatal(err)
+		}
+		for _, no := range segNos {
+			if err := store.Write(loc.SegmentPath(no, store.ExtFMP4), timedFMP4(no*2000, 2000)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ci := NewChannelIndex(PublishAVBarrier, Retention{})
+		if err := RebuildFromDisk(ci, dir, "ch"); err != nil {
+			t.Fatal(err)
+		}
+		rep := ci.FindRep("p", "2", "t")
+		if rep == nil || len(rep.Published()) != len(segNos) {
+			t.Fatalf("segments %v: not all published", segNos)
+		}
+		for _, s := range rep.Published() {
+			if s.EndPTS <= s.StartPTS {
+				t.Errorf("segments %v: segment %d published with StartPTS=%d EndPTS=%d", segNos, s.SegNo, s.StartPTS, s.EndPTS)
+			}
+		}
 	}
 }
