@@ -45,7 +45,7 @@ func newLayout(plans []*trackPlan) (*Layout, error) {
 	l.moov = l.buildMoov()
 	l.moovSize = l.moov.size()
 	if l.moovSize > math.MaxUint32 {
-		return nil, fmt.Errorf("mp4mux: moov of %d bytes", l.moovSize)
+		return nil, malformed("moov of %d bytes", l.moovSize)
 	}
 	l.dataFrom = int64(len(l.ftyp)) + l.moovSize + l.mdatHdr
 	return l, nil
@@ -82,7 +82,7 @@ func (l *Layout) interleave() error {
 		next[best]++
 	}
 	if off > math.MaxInt64/2 {
-		return fmt.Errorf("mp4mux: output of %d bytes", off)
+		return malformed("output of %d bytes", off)
 	}
 	l.payload = int64(off)
 	return nil
@@ -492,15 +492,15 @@ func (l *Layout) WriteTo(ctx context.Context, w io.Writer, progress func(done, t
 		}
 		f := ld.frag
 		if int(c.inSeg)+int(c.count) > len(f.Samples) {
-			return fail(fmt.Errorf("mp4mux: track %d segment %d changed between passes", ref.track, c.seg))
+			return fail(malformed("track %d segment %d changed between passes", ref.track, c.seg))
 		}
 		for i := range c.count {
 			s := f.Samples[c.inSeg+i]
 			if s.Size != p.stsz[c.first+i] {
-				return fail(fmt.Errorf("mp4mux: track %d segment %d changed between passes", ref.track, c.seg))
+				return fail(malformed("track %d segment %d changed between passes", ref.track, c.seg))
 			}
 			if s.Off < 0 || s.Off > len(f.Data) || int(s.Size) > len(f.Data)-s.Off {
-				return fail(fmt.Errorf("mp4mux: track %d segment %d: sample outside the segment data", ref.track, c.seg))
+				return fail(malformed("track %d segment %d: sample outside the segment data", ref.track, c.seg))
 			}
 			if _, err := bw.Write(f.Data[s.Off : s.Off+int(s.Size)]); err != nil {
 				return fail(err)
