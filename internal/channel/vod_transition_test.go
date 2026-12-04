@@ -112,7 +112,7 @@ func TestVODTransitionQuiescesInOrderThenCompletes(t *testing.T) {
 		t.Errorf("mode = %s, VOD index = %v; want VOD with an index", rt.Mode(), rt.VODIndex())
 	}
 	select {
-	case <-rt.vodDone:
+	case <-rt.vod.done():
 	default:
 		t.Error("vodDone not closed")
 	}
@@ -149,9 +149,9 @@ func TestVODTransitionAbandonedWhenCancelledBeforePublication(t *testing.T) {
 			if got := in.Calls(); !slices.Equal(got, steps[:i+1]) {
 				t.Errorf("ingest calls = %v, want %v", got, steps[:i+1])
 			}
-			if rt.Mode() != ModeTransitioning || rt.VODIndex() != nil || rt.vodWarnings.Load() != nil {
+			if rt.Mode() != ModeTransitioning || rt.VODIndex() != nil || rt.vod.vodWarnings.Load() != nil {
 				t.Errorf("abandoned attempt published something: mode %s, index %v, warnings %v",
-					rt.Mode(), rt.VODIndex(), rt.vodWarnings.Load())
+					rt.Mode(), rt.VODIndex(), rt.vod.vodWarnings.Load())
 			}
 		})
 	}

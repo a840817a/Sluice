@@ -71,7 +71,7 @@ func (m *Manager) launchRefetch(rt *channelRuntime) {
 		defer rt.wg.Done()
 		ctx := lifecycleContext(rt)
 		select {
-		case <-rt.vodDone:
+		case <-rt.vod.done():
 		case <-ctx.Done():
 			return
 		}
@@ -94,8 +94,8 @@ func (m *Manager) launchRefetch(rt *channelRuntime) {
 // refetchIntoVOD fetches the segments the channel recorded as withheld whose
 // keys are now all held (dashdecrypt.Registry.Refetchable), through a
 // pipeline built as the channel's ingest is but with no source, and then
-// publishes the VOD again as the transition does: a VOD index rebuilt from
-// disk, and the manifests saved from it. Only one runs at a time per
+// publishes the VOD again (publishVOD, publishRefetched): a VOD index rebuilt
+// from disk, and the manifests saved from it. Only one runs at a time per
 // runtime (launchRefetch), and Stop abandons it before the rebuild.
 //
 // Each segment's request is rebuilt from what was recorded of it and the
@@ -203,7 +203,7 @@ func (m *Manager) refetchIntoVOD(ctx context.Context, rt *channelRuntime) {
 	if len(stored) == 0 {
 		return
 	}
-	if m.republishVOD(ctx, rt) {
+	if _, whole := m.publishVOD(ctx, rt, publishRefetched); whole {
 		rt.decrypt.Refetched(stored)
 	}
 }
@@ -277,48 +277,4 @@ func beforeVOD(withheld []*queue.SegmentTask, snap index.Snapshot, span func(*qu
 	slices.SortFunc(outside, byTask)
 	slices.SortFunc(skipped, byTask)
 	return inside, outside, skipped
-}
-
-// republishVOD publishes rt's VOD again from what is on disk, as the VOD
-// transition does: it rebuilds the VOD index and saves the DASH manifests
-// from it, under the media gate, then writes the local playlists. It
-// reports whether the VOD now serves and its saved manifests name every
-// stored segment; on false the VOD served before stays, or is served
-// without the manifests saved, and the reason is logged.
-func (m *Manager) republishVOD(ctx context.Context, rt *channelRuntime) bool {
-	release, err := rt.media.hold(ctx)
-	if err != nil {
-		return false
-	}
-	defer release()
-	vodCI := index.NewChannelIndex(publishPolicy(rt.Config()), index.Retention{})
-	if err := index.RebuildFromDisk(vodCI, m.gwCfg.Store.DataDir, rt.ID); err != nil {
-		// The VOD index already served stays: it is what was stored before.
-		slog.Warn("VOD not rebuilt after fetching withheld segments", "channel", rt.ID, "err", err)
-		return false
-	}
-	rt.configMu.Lock()
-	a, err := m.vod.capture(rt, vodCI)
-	if err != nil {
-		rt.configMu.Unlock()
-		slog.Warn("VOD not republished after fetching withheld segments", "channel", rt.ID, "err", err)
-		return false
-	}
-	warnings := a.persistDASHManifests()
-	for _, w := range warnings {
-		slog.Warn("VOD manifest rewrite after fetching withheld segments: "+w, "channel", rt.ID)
-	}
-	if a.originMPD != nil {
-		rt.vodMPD.Store(a.originMPD)
-	}
-	rt.vodIndex.Store(vodCI)
-	stored := storedSegments(vodCI)
-	rt.Progress.SeedStored(stored)
-	// enterVOD may have taken the stored count as the total, so the segments
-	// fetched since must raise it. The largest value wins, so a total the
-	// source declared is untouched unless it was below what is stored.
-	rt.Progress.SetExpectedTotal(stored)
-	rt.configMu.Unlock()
-	a.writeOptional()
-	return len(warnings) == 0
 }

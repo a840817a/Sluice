@@ -5,7 +5,6 @@ package channel
 
 import (
 	"context"
-	"log/slog"
 
 	"github.com/a840817a/sluice/internal/dashdecrypt"
 )
@@ -65,23 +64,11 @@ func (rt *channelRuntime) listedReps(as dashdecrypt.ASKey) ([]string, bool) {
 // that an AdaptationSet it describes is clear. What is served follows on its
 // own: ParsedMPD strips the ContentProtection by the registry's generation.
 func (m *Manager) afterConversion(rt *channelRuntime) {
-	release, _ := rt.media.hold(context.Background())
-	defer release()
 	if rt.Mode() != ModeVOD || rt.ParsedMPD() == nil {
 		// A VOD transition still to come saves the manifest.
 		return
 	}
-	rt.configMu.Lock()
-	a, err := m.vod.capture(rt, rt.VODIndex())
-	rt.configMu.Unlock()
-	if err != nil {
-		slog.Warn("VOD manifest not rewritten after conversion", "channel", rt.ID, "err", err)
-		return
-	}
-	for _, w := range a.persistDASHManifests() {
-		slog.Warn("VOD manifest rewrite after conversion: "+w, "channel", rt.ID)
-	}
-	a.writeOptional()
+	m.publishVOD(context.Background(), rt, publishConverted)
 }
 
 // urlVersion is what presentation.Channel.URLVersion is for rt: nil unless

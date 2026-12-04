@@ -182,7 +182,7 @@ func failedVODRebuild(t *testing.T) (*Manager, *channelRuntime, *Store, string) 
 		t.Fatal("failed rebuild advertised live ingest or a completed VOD")
 	}
 	select {
-	case <-rt.vodDone:
+	case <-rt.vod.done():
 		t.Fatal("failed rebuild signaled completion")
 	default:
 	}

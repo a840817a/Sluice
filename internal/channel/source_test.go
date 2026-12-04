@@ -130,7 +130,7 @@ func TestVODTransitionCheckpointsTheSource(t *testing.T) {
 	if got := newVODTransition(m, rt).Run(context.Background()); got != vodCompleted {
 		t.Fatalf("outcome = %v, want completed", got)
 	}
-	if w := rt.vodWarnings.Load(); w == nil || !slices.Contains(*w, "checkpoint HLS keys: unreachable") {
+	if w := rt.vod.warnings(); !slices.Contains(w, "checkpoint HLS keys: unreachable") {
 		t.Errorf("VOD warnings = %v, want the source's checkpoint warning", w)
 	}
 	if src.checkpointCtx == nil {

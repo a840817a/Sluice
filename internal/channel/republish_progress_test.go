@@ -52,8 +52,8 @@ func TestRepublishVODKeepsTotalAtOrAboveStored(t *testing.T) {
 			if err := os.Rename(aside, seg); err != nil {
 				t.Fatal(err)
 			}
-			if !m.republishVOD(context.Background(), rt) {
-				t.Fatal("republishVOD = false")
+			if _, whole := m.publishVOD(context.Background(), rt, publishRefetched); !whole {
+				t.Fatal("refetched publication not whole")
 			}
 
 			p := buildStatus(rt).Progress
