@@ -1,7 +1,9 @@
 package export
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/a840817a/sluice/internal/mp4mux"
 	"github.com/a840817a/sluice/internal/mp4mux/mp4muxtest"
 )
 
@@ -522,6 +525,52 @@ func TestMalformedSegmentFailsAsMalformedMedia(t *testing.T) {
 	j, _ := runExport(t, dir, vodView(t, dir, "c"), sel("v", "a"))
 	if j.State != StateFailed || j.Error == nil || j.Error.Code != CodeMalformedMedia {
 		t.Fatalf("job = %+v %+v", j, j.Error)
+	}
+}
+
+// A media failure mp4mux reports as a plain error (here a gap between
+// segments wider than a sample duration can hold) is the media's fault, not
+// the disk's: it must not reach the operator as io_error.
+func TestUntypedMuxMediaFailureIsMalformedMedia(t *testing.T) {
+	dir := t.TempDir()
+	seed(t, dir, "c", "p", "clear", videoRep, audioRep)
+	// Move segment 2's tfdt 2^33 ticks ahead: a gap no sample can span.
+	path := loc(dir, "c", "p", videoRep).SegmentPath(2, ".m4s")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := bytes.Index(b, []byte("tfdt"))
+	if i < 0 || b[i+4] != 1 {
+		t.Fatalf("want a version 1 tfdt, got index %d", i)
+	}
+	binary.BigEndian.PutUint64(b[i+8:], 1<<33)
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	j, _ := runExport(t, dir, vodView(t, dir, "c"), sel("v", "a"))
+	if j.State != StateFailed || j.Error == nil || j.Error.Code != CodeMalformedMedia {
+		t.Fatalf("job = %+v %+v", j, j.Error)
+	}
+}
+
+func TestClassify(t *testing.T) {
+	disk := &os.PathError{Op: "read", Path: "seg-2.m4s", Err: syscall.EIO}
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"wrapped read error", fmt.Errorf("track 0 segment 2: %w", disk), CodeIO},
+		{"plain error", errors.New("boom"), CodeIO},
+		{"disk full", fmt.Errorf("write: %w", syscall.ENOSPC), CodeDiskFull},
+		{"malformed", fmt.Errorf("plan: %w", mp4mux.ErrMalformed), CodeMalformedMedia},
+		{"typed", &mp4mux.Error{Code: mp4mux.CodeTimelineRegression, Detail: "x"}, CodeTimelineRegression},
+	}
+	for _, tc := range tests {
+		if got := classify(tc.err).Code; got != tc.want {
+			t.Errorf("%s: code %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 

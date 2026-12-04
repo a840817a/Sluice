@@ -152,7 +152,7 @@ func Plan(ctx context.Context, tracks []Track) (*Layout, error) {
 	}
 	for i, p := range plans {
 		if p.nSamples == 0 {
-			return nil, fmt.Errorf("mp4mux: track %d has no samples", i)
+			return nil, malformed("track %d has no samples", i)
 		}
 		if err := p.finish(); err != nil {
 			return nil, fmt.Errorf("track %d: %w", i, err)
@@ -170,7 +170,7 @@ func (p *trackPlan) useSpec(ref SegmentRef, begun bool) error {
 		return err
 	}
 	if begun && (ref.Spec.Timescale != p.cur.Timescale || ref.Spec.MediaTime != p.cur.MediaTime) {
-		return fmt.Errorf("mp4mux: timescale or edit changes inside a stretch")
+		return malformed("timescale or edit changes inside a stretch")
 	}
 	p.cur = ref.Spec
 	return nil
@@ -219,7 +219,7 @@ func (p *trackPlan) process(ctx context.Context, j int, pk peeked, anchor, origi
 	} else {
 		d, ok := roundScaled(new(big.Rat).Sub(g, p.k), int64(p.outTs))
 		if !ok {
-			return nil, fmt.Errorf("stretch %d: time out of range", j)
+			return nil, malformed("stretch %d: time out of range", j)
 		}
 		p.dFirst = d
 		if err := p.setLastDelta(d - p.lastStart); err != nil {
@@ -292,7 +292,7 @@ func (p *trackPlan) setLastDelta(v int64) error {
 		return newError(CodeTimelineRegression, "next sample starts %d ticks before the previous sample's start", -v)
 	}
 	if v > math.MaxUint32 {
-		return fmt.Errorf("mp4mux: gap of %d ticks", v)
+		return malformed("gap of %d ticks", v)
 	}
 	r := &p.stts[len(p.stts)-1]
 	if r.n > 1 {
@@ -313,7 +313,7 @@ func (p *trackPlan) addFragment(f Fragment, seg int, first bool) error {
 		}
 		pos := p.outPos(f.BaseDTS)
 		if p.overflow {
-			return fmt.Errorf("mp4mux: time out of range")
+			return malformed("time out of range")
 		}
 		if err := p.setLastDelta(pos - p.lastStart); err != nil {
 			return err
@@ -325,14 +325,14 @@ func (p *trackPlan) addFragment(f Fragment, seg int, first bool) error {
 		end := p.outPos(s + int64(smp.Dur))
 		cts := p.convCTS(smp.CTS)
 		if p.overflow {
-			return fmt.Errorf("mp4mux: time out of range")
+			return malformed("time out of range")
 		}
 		delta := end - start
 		if delta < 0 || delta > math.MaxUint32 {
-			return fmt.Errorf("mp4mux: sample duration %d ticks out of range", delta)
+			return malformed("sample duration %d ticks out of range", delta)
 		}
 		if cts < math.MinInt32 || cts > math.MaxInt32 {
-			return fmt.Errorf("mp4mux: composition offset %d out of range", cts)
+			return malformed("composition offset %d out of range", cts)
 		}
 		desc := smp.Desc
 		if desc == 0 {
@@ -399,7 +399,7 @@ func (p *trackPlan) finish() error {
 		p.shift = -p.minCTS
 	}
 	if p.maxCTS+p.shift > math.MaxUint32 {
-		return fmt.Errorf("mp4mux: composition offsets span %d ticks", p.maxCTS+p.shift)
+		return malformed("composition offsets span %d ticks", p.maxCTS+p.shift)
 	}
 	p.mediaTime = p.c0 + p.shift
 	d, ok1 := roundScaled(p.t0, 1000)
@@ -407,7 +407,7 @@ func (p *trackPlan) finish() error {
 	total := new(big.Rat).Add(p.t0, frac(p.end, p.outTs))
 	pm, ok3 := roundScaled(total, 1000)
 	if !ok1 || !ok2 || !ok3 {
-		return fmt.Errorf("mp4mux: time out of range")
+		return malformed("time out of range")
 	}
 	p.delayMovie, p.delayTicks, p.presMovie = d, dt, pm
 	for i, c := range p.chunks {
