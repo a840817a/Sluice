@@ -223,6 +223,7 @@ func (v vodAsset) restorePeriods(rt *channelRuntime) {
 		for _, w := range warnings {
 			slog.Warn("VOD restore: "+w, "channel", rt.ID)
 		}
+		rt.vod.recordWarnings(manifestWarnings, warnings)
 		rt.vod.setMPD(merged)
 	}
 }

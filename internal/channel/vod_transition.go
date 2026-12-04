@@ -29,8 +29,8 @@ import (
 // bounded by ctx and keyCheckpointTimeout, and a failure is only a warning.
 //
 // Per ADR-0004 a failed required artifact is a warning, not a failure: the
-// warnings of one attempt accumulate and are recorded once, replacing those
-// of any earlier attempt. Only a failed rebuild or capture fails the attempt,
+// warnings of one attempt accumulate and are recorded by group
+// (vodWarningGroup), replacing those of any earlier attempt. Only a failed rebuild or capture fails the attempt,
 // which leaves the channel in VOD failed for an operator to retry. A retry is
 // a new attempt.
 type vodTransition struct {
@@ -100,7 +100,7 @@ func (t *vodTransition) publish(finalMPD *imdp.ParsedMPD) vodOutcome {
 	if rt.restored {
 		if err := m.vod.restoreOriginMPD(rt); err != nil {
 			slog.Error("VOD retry failed", "channel", rt.ID, "err", err)
-			recordVODWarnings(rt, append(warnings, "restore VOD: "+err.Error()))
+			recordVODWarnings(rt, transitionWarnings, append(warnings, "restore VOD: "+err.Error()))
 			rt.modes.Fail()
 			return vodFailed
 		}
@@ -112,7 +112,7 @@ func (t *vodTransition) publish(finalMPD *imdp.ParsedMPD) vodOutcome {
 		// Ingest is already stopped. Expose a retryable failure rather than
 		// claiming live ingest or leaving a completed attempt "transitioning".
 		// The checkpoint's warnings may explain the failure, so keep them.
-		recordVODWarnings(rt, warnings)
+		recordVODWarnings(rt, transitionWarnings, warnings)
 		rt.modes.Fail()
 		return vodFailed
 	}
@@ -127,12 +127,11 @@ func (t *vodTransition) publish(finalMPD *imdp.ParsedMPD) vodOutcome {
 	if err != nil {
 		rt.configMu.Unlock()
 		slog.Error("VOD artifact capture failed", "channel", rt.ID, "err", err)
-		recordVODWarnings(rt, warnings)
+		recordVODWarnings(rt, transitionWarnings, warnings)
 		rt.modes.Fail()
 		return vodFailed
 	}
-	warnings = append(warnings, a.periodWarnings...)
-	warnings = append(warnings, a.persistDASHManifests()...)
+	manifests := append(a.periodWarnings, a.persistDASHManifests()...)
 	m.mu.RLock()
 	cb := m.onVODReady
 	m.mu.RUnlock()
@@ -150,7 +149,8 @@ func (t *vodTransition) publish(finalMPD *imdp.ParsedMPD) vodOutcome {
 			warnings = append(warnings, fmt.Sprintf("sync VOD state: %v", syncErr))
 		}
 	}
-	recordVODWarnings(rt, warnings)
+	recordVODWarnings(rt, transitionWarnings, warnings)
+	recordVODWarnings(rt, manifestWarnings, manifests)
 	if a.originMPD != nil {
 		rt.vod.setMPD(a.originMPD)
 	}

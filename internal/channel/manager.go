@@ -418,7 +418,7 @@ func (m *Manager) start(parentCtx context.Context, id string, cfg Config) (*chan
 // its VOD warning, for an operator to retry (ADR-0012).
 func (m *Manager) restoreVODState(rt *channelRuntime, id string) ChannelMode {
 	if err := m.vod.restoreOriginMPD(rt); err != nil {
-		recordVODWarnings(rt, []string{"restore VOD: " + err.Error()})
+		recordVODWarnings(rt, transitionWarnings, []string{"restore VOD: " + err.Error()})
 		slog.Warn("channel restored VOD failed", "id", id, "err", err)
 		return ModeVODFailed
 	}

@@ -5,6 +5,7 @@ package channel
 
 import (
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -23,11 +24,12 @@ type channelVOD struct {
 	// restoredDesc is the DASH description a runtime restored in VOD read
 	// back from disk; its watcher never runs (channelRuntime.description).
 	restoredDesc atomic.Pointer[dashingest.Description]
-	// vodWarnings lists the restart-safety steps that failed during the last
-	// VOD transition. They do not block completion, which is served from the
-	// in-memory index regardless; they tell an operator what a restart may
-	// lose.
-	vodWarnings   atomic.Pointer[[]string]
+	// vodWarnings lists the restart-safety steps that failed, by group
+	// (vodWarningGroup), and is nil until one is recorded. They do not block
+	// completion, which is served from the in-memory index regardless; they
+	// tell an operator what a restart may lose. warnMu orders its writers.
+	warnMu        sync.Mutex
+	vodWarnings   atomic.Pointer[[vodWarningGroups][]string]
 	vodIndex      atomic.Pointer[index.ChannelIndex] // non-nil after a successful VOD transition
 	vodMPD        atomic.Pointer[imdp.ParsedMPD]     // DASH: what ParsedMPD returns once VOD (Description.VOD)
 	finalDuration atomic.Int64                       // time.Duration: mediaPresentationDuration from finalMPD
@@ -56,12 +58,44 @@ func (v *channelVOD) restoredDescription() *dashingest.Description { return v.re
 
 func (v *channelVOD) setRestoredDescription(d *dashingest.Description) { v.restoredDesc.Store(d) }
 
-// warnings is what status reports as vod_warnings.
-func (v *channelVOD) warnings() []string {
-	if w := v.vodWarnings.Load(); w != nil {
-		return *w
+// vodWarningGroup is one of the groups of VOD warnings (ADR-0004). Each is
+// recorded whole, replacing what the group held before, and status lists
+// them in this order.
+type vodWarningGroup int
+
+const (
+	// transitionWarnings are about the VOD transition's own steps: the media
+	// and source checkpoints, the VOD state persisted, and a restore that
+	// could not read the origin MPD. The first publication and a restore
+	// record them.
+	transitionWarnings vodWarningGroup = iota
+	// manifestWarnings are about the DASH manifests saved: the periods they
+	// leave out and the files not written. Every publication records them,
+	// so a republish that saved the files clears a failure an earlier one
+	// reported.
+	manifestWarnings
+	vodWarningGroups
+)
+
+// recordWarnings replaces group g of the VOD warnings with ws.
+func (v *channelVOD) recordWarnings(g vodWarningGroup, ws []string) {
+	v.warnMu.Lock()
+	defer v.warnMu.Unlock()
+	var next [vodWarningGroups][]string
+	if cur := v.vodWarnings.Load(); cur != nil {
+		next = *cur
 	}
-	return nil
+	next[g] = ws
+	v.vodWarnings.Store(&next)
+}
+
+// warnings is what status reports as vod_warnings: every group, in order.
+func (v *channelVOD) warnings() []string {
+	w := v.vodWarnings.Load()
+	if w == nil {
+		return nil
+	}
+	return slices.Concat(w[:]...)
 }
 
 func (v *channelVOD) duration() time.Duration { return time.Duration(v.finalDuration.Load()) }
@@ -98,11 +132,11 @@ func (rt *channelRuntime) enterVOD(vodCI *index.ChannelIndex, transitioned bool)
 	})
 }
 
-// recordVODWarnings logs a VOD transition attempt's warnings and publishes them
-// in the channel status.
-func recordVODWarnings(rt *channelRuntime, warnings []string) {
+// recordVODWarnings logs a VOD transition attempt's warnings of group g and
+// publishes them in the channel status.
+func recordVODWarnings(rt *channelRuntime, g vodWarningGroup, warnings []string) {
 	for _, w := range warnings {
 		slog.Warn("VOD transition step failed", "channel", rt.ID, "warning", w)
 	}
-	rt.vod.vodWarnings.Store(&warnings)
+	rt.vod.recordWarnings(g, warnings)
 }

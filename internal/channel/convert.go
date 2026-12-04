@@ -78,9 +78,11 @@ func (m *Manager) afterConversion(rt *channelRuntime) {
 		slog.Warn("VOD manifest not rewritten after conversion", "channel", rt.ID, "err", err)
 		return
 	}
-	for _, w := range a.persistDASHManifests() {
+	manifests := append(a.periodWarnings, a.persistDASHManifests()...)
+	for _, w := range manifests {
 		slog.Warn("VOD manifest rewrite after conversion: "+w, "channel", rt.ID)
 	}
+	rt.vod.recordWarnings(manifestWarnings, manifests)
 	a.writeOptional()
 }
 

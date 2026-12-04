@@ -305,9 +305,11 @@ func (m *Manager) republishVOD(ctx context.Context, rt *channelRuntime) bool {
 		return false
 	}
 	warnings := a.persistDASHManifests()
-	for _, w := range warnings {
+	manifests := append(a.periodWarnings, warnings...)
+	for _, w := range manifests {
 		slog.Warn("VOD manifest rewrite after fetching withheld segments: "+w, "channel", rt.ID)
 	}
+	rt.vod.recordWarnings(manifestWarnings, manifests)
 	if a.originMPD != nil {
 		rt.vod.setMPD(a.originMPD)
 	}
