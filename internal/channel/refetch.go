@@ -312,7 +312,12 @@ func (m *Manager) republishVOD(ctx context.Context, rt *channelRuntime) bool {
 		rt.vodMPD.Store(a.originMPD)
 	}
 	rt.vodIndex.Store(vodCI)
-	rt.Progress.SeedStored(storedSegments(vodCI))
+	stored := storedSegments(vodCI)
+	rt.Progress.SeedStored(stored)
+	// enterVOD may have taken the stored count as the total, so the segments
+	// fetched since must raise it. The largest value wins, so a total the
+	// source declared is untouched unless it was below what is stored.
+	rt.Progress.SetExpectedTotal(stored)
 	rt.configMu.Unlock()
 	a.writeOptional()
 	return len(warnings) == 0
