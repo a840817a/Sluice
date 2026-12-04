@@ -438,6 +438,11 @@ type RepresentationState struct {
 	// EXT-X-DISCONTINUITY-SEQUENCE must still count its tag (RFC 8216
 	// §6.2.2), and the segment itself is no longer there to say so.
 	discontinuities map[uint64]struct{}
+	// letGo is the highest segment number the index has let go of here,
+	// pushed out of a full ring or expired. A number at or below it that the
+	// ring does not hold left on purpose; fetching it back would only push
+	// out another.
+	letGo uint64
 }
 
 // recordPublished widens the lifetime range to seg and remembers a
@@ -491,7 +496,11 @@ func (rs *RepresentationState) commit(seg SegmentState) (isNew bool, evicted *Se
 	defer rs.mu.Unlock()
 	seg.Status = StatusCommitted
 	seg.CommitAt = time.Now()
-	return rs.buf.Push(seg)
+	isNew, evicted = rs.buf.Push(seg)
+	if evicted != nil {
+		rs.letGo = max(rs.letGo, evicted.SegNo)
+	}
+	return isNew, evicted
 }
 
 // Published returns all segments currently in StatusPublished order by SegNo.
@@ -537,6 +546,15 @@ func (rs *RepresentationState) Held() []SegmentState {
 	return all
 }
 
+// LetGo returns the highest segment number this representation has let go
+// on purpose, pushed out of a full ring or expired, or 0 if it has let none
+// go.
+func (rs *RepresentationState) LetGo() uint64 {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	return rs.letGo
+}
+
 // markPublished transitions the given segment numbers from StatusCommitted to
 // StatusPublished, and returns how many it transitioned.
 func (rs *RepresentationState) markPublished(segNos map[uint64]struct{}) int {
@@ -576,6 +594,7 @@ func (rs *RepresentationState) expireWhere(due func(*SegmentState) bool, collect
 				paths = append(paths, s.Path)
 			}
 			s.Status = StatusExpired
+			rs.letGo = max(rs.letGo, s.SegNo)
 		}
 	})
 	return paths

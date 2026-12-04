@@ -209,3 +209,71 @@ func TestCommitRetention(t *testing.T) {
 		})
 	}
 }
+
+// LetGo answers which numbers a representation has let go on purpose, pushed
+// out of a full ring or aged out of the window, as opposed to never held: a
+// watcher must not fetch the first kind back.
+func TestLetGo(t *testing.T) {
+	ref := RepRef{PeriodID: "p", ASID: "0", RepID: "v", MediaType: MediaVideo}
+	tests := []struct {
+		name      string
+		retention Retention
+		// last is the last of the segments 1..last committed in order,
+		// segment n spanning [2n, 2n+2) s.
+		last uint64
+		want uint64
+	}{
+		{
+			// 125 commits into a ring of liveRingCapacity push out 1..5.
+			name:      "a full ring lets go what it pushes out",
+			retention: Retention{Bounded: true},
+			last:      125,
+			want:      5,
+		},
+		{
+			// Live edge 14 s, 4 s window: 1..3 end before 10 s.
+			name:      "the window lets go what ages out",
+			retention: Retention{Bounded: true, Window: Window{Depth: 4 * time.Second}},
+			last:      6,
+			want:      3,
+		},
+		{
+			name:      "a ring that is not full lets nothing go",
+			retention: Retention{Bounded: true},
+			last:      liveRingCapacity,
+			want:      0,
+		},
+		{
+			name: "an unbounded index lets nothing go",
+			last: 125,
+			want: 0,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ci := NewChannelIndex(PublishImmediately, tc.retention)
+			for n := uint64(1); n <= tc.last; n++ {
+				ci.Commit(ref, SegmentState{SegNo: n, StartPTS: int64(2 * n), EndPTS: int64(2*n + 2), Timescale: 1})
+			}
+			rep := ci.FindRep("p", "0", "v")
+			if got := rep.LetGo(); got != tc.want {
+				t.Errorf("LetGo = %d, want %d", got, tc.want)
+			}
+			// Everything above the mark is still held, and nothing at or
+			// below it is held unexpired.
+			held := map[uint64]SegmentStatus{}
+			for _, s := range rep.Held() {
+				held[s.SegNo] = s.Status
+			}
+			for n := uint64(1); n <= tc.last; n++ {
+				status, ok := held[n]
+				switch {
+				case n > tc.want && !ok:
+					t.Errorf("segment %d above LetGo %d is not held", n, tc.want)
+				case n <= tc.want && ok && status != StatusExpired:
+					t.Errorf("segment %d at or below LetGo %d is held unexpired", n, tc.want)
+				}
+			}
+		})
+	}
+}
