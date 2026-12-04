@@ -34,7 +34,7 @@ const vodManifestFile = "manifest.mpd"
 // publishVOD calls it in this order, and owns the order itself:
 // checkpointMedia, then (after the rebuild) checkpointSource and capture,
 // whose persistDASHManifests runs before the VOD is published and whose
-// writeOptional after. A restart in VOD calls restore.
+// writeOptional after. A restart in VOD calls restoreOriginMPD (restoreVOD).
 type vodAsset struct {
 	dataDir string
 	render  *presentation.Generator
@@ -209,21 +209,4 @@ func (v vodAsset) restoreOriginMPD(rt *channelRuntime) error {
 	}
 	rt.vod.setRestoredDescription(d)
 	return nil
-}
-
-// restorePeriods puts every stored period back into the origin MPD
-// restoreOriginMPD read (dashingest.Description.VOD), once the runtime serves
-// its VOD index.
-func (v vodAsset) restorePeriods(rt *channelRuntime) {
-	if rt.watcher == nil {
-		return
-	}
-	if vod := rt.VODIndex(); vod != nil {
-		merged, warnings := rt.description().VOD(vod.Snapshot())
-		for _, w := range warnings {
-			slog.Warn("VOD restore: "+w, "channel", rt.ID)
-		}
-		rt.vod.recordWarnings(manifestWarnings, warnings)
-		rt.vod.setMPD(merged)
-	}
 }

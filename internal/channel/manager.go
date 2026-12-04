@@ -376,7 +376,7 @@ func (m *Manager) start(parentCtx context.Context, id string, cfg Config) (*chan
 	if cfg.IsVOD {
 		rt.restored = true
 		ingest.rest()
-		initial = m.restoreVODState(rt, id)
+		initial = m.restoreVOD(rt)
 	}
 	// The baseline is the same number newIngestPipeline seeded into progress,
 	// so "stored has grown past it" means a segment arrived during this run and
@@ -409,28 +409,6 @@ func (m *Manager) start(parentCtx context.Context, id string, cfg Config) (*chan
 
 	slog.Info("channel started", "id", id)
 	return rt, nil
-}
-
-// restoreVODState brings a channel back up in VOD mode from persisted state,
-// without triggering a new transition, and returns the mode the runtime
-// starts in. A DASH channel whose saved origin MPD cannot be read has nothing
-// to describe its stored media from: it starts VOD failed, with the reason as
-// its VOD warning, for an operator to retry (ADR-0012).
-func (m *Manager) restoreVODState(rt *channelRuntime, id string) ChannelMode {
-	if err := m.vod.restoreOriginMPD(rt); err != nil {
-		recordVODWarnings(rt, transitionWarnings, []string{"restore VOD: " + err.Error()})
-		slog.Warn("channel restored VOD failed", "id", id, "err", err)
-		return ModeVODFailed
-	}
-	// A restored VOD channel is complete by definition: nothing further will be
-	// ingested, and what is on disk is the whole asset. Saying so lets the card
-	// render "finished" rather than an empty progress bar.
-	rt.enterVOD(rt.liveIndex, false)
-
-	m.vod.restorePeriods(rt)
-
-	slog.Info("channel restored in VOD mode", "id", id)
-	return ModeVOD
 }
 
 // TransitionToVOD triggers a manual live→VOD transition for a channel.
