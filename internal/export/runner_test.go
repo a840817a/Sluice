@@ -300,11 +300,11 @@ func TestRecoverSweepsWhatACrashLeft(t *testing.T) {
 	write := func(channel string, j Job, withFile bool) {
 		t.Helper()
 		j.ChannelID = channel
-		if err := r.persist(j); err != nil {
+		if err := r.cat.persist(j); err != nil {
 			t.Fatal(err)
 		}
 		if withFile {
-			os.WriteFile(r.filePath(j), []byte("mp4"), 0o600)
+			os.WriteFile(r.cat.filePath(j), []byte("mp4"), 0o600)
 		}
 	}
 	// "gone" is a deleted channel: nothing in the channel store knows it.
@@ -471,7 +471,7 @@ func TestDetachDuringFinishKeepsTheOrphanMark(t *testing.T) {
 		if g.State != StateCanceled || !g.Orphaned {
 			t.Fatalf("round %d: in memory state=%s orphaned=%v, want canceled and orphaned", i, g.State, g.Orphaned)
 		}
-		raw, err := os.ReadFile(r.metaPath(g))
+		raw, err := os.ReadFile(r.cat.metaPath(g))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -493,25 +493,23 @@ func TestDeleteBetweenDetachMarkAndWriteStaysDeleted(t *testing.T) {
 	r := NewRunner(dir, nil)
 	t.Cleanup(r.Close)
 	j := Job{ID: "00000000-0000-4000-8000-000000000001", ChannelID: "c", State: StateCompleted, Selection: sel("v"), CreatedAt: time.Now()}
-	if err := r.persist(j); err != nil {
+	if err := r.cat.persist(j); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(r.filePath(j), []byte("mp4"), 0o600); err != nil {
+	if err := os.WriteFile(r.cat.filePath(j), []byte("mp4"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.Recover(nil); err != nil {
 		t.Fatal(err)
 	}
-	r.mu.Lock()
-	changed := r.detachLocked("c")
-	r.mu.Unlock()
+	changed := r.cat.orphanChannel("c")
 	if err := r.Delete(j.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.persistAll(changed); err != nil {
+	if err := r.cat.persistAll(changed); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(r.metaPath(j)); !os.IsNotExist(err) {
+	if _, err := os.Stat(r.cat.metaPath(j)); !os.IsNotExist(err) {
 		t.Fatalf("the deleted Export's metadata is back: %v", err)
 	}
 }
@@ -632,7 +630,7 @@ func TestRecoverOrphansExportsOfMissingChannels(t *testing.T) {
 		{ID: kept, ChannelID: "c", State: StateFailed, Selection: sel("v"), CreatedAt: time.Now()},
 		{ID: gone, ChannelID: "gone", State: StateFailed, Selection: sel("v"), CreatedAt: time.Now()},
 	} {
-		if err := r.persist(j); err != nil {
+		if err := r.cat.persist(j); err != nil {
 			t.Fatal(err)
 		}
 	}
