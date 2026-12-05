@@ -911,6 +911,20 @@ test('Exports are grouped by their channel, and a row shows only what its state 
   assert.equal(exportRowView(job('e4', 'queued'), false).size, '預估最多 4.9 KiB');
 });
 
+test('the size line is marked over exactly when the server refuses for disk space', () => {
+  const { sizeView } = exportDrawer;
+  assert.equal(sizeView(null), null);
+  const MiB = 1 << 20;
+  // Under the free space, but short of the server's margin: refused, so marked.
+  const short = sizeView({ estimated_bytes: 100 * MiB, free_bytes: 120 * MiB,
+    reasons: [{ code: 'disk_insufficient', detail: 'x' }] });
+  assert.equal(short.over, true);
+  assert.equal(short.text, '預估最多 100 MiB · 可用空間 120 MiB');
+  // Over the free space but not refused for it (no such reason): not marked.
+  assert.equal(sizeView({ estimated_bytes: 200 * MiB, free_bytes: 120 * MiB, reasons: [] }).over, false);
+  assert.equal(sizeView({ estimated_bytes: MiB, free_bytes: 0 }).text, '預估最多 1.0 MiB · 可用空間未知');
+});
+
 test('the card shows Export only for a running VOD channel, and its progress as text', () => {
   const exports = refs => !refs.primaryBtn.hidden && refs.primaryBtn.attrs['data-action'] === 'export';
   assert.equal(exports(view({ running: true, mode: 'vod', actions: ['export'] })), true);
