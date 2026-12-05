@@ -9,7 +9,7 @@
 import * as api from './api.js';
 import { configFor, fillError, patchHidden, patchText } from './cards.js';
 import { confirmAction } from './dialog.js';
-import { createExportDrawer, exportActions, exportRowView, groupExports } from './export-drawer.mjs';
+import { createExportDrawer, exportActions, exportRowView, groupExports, sizeView } from './export-drawer.mjs';
 import * as fmt from './format.mjs';
 
 let showMsg = () => {};
@@ -165,14 +165,9 @@ function renderVerdict(p) {
   $('exportAllowHolesRow').hidden = !(p && (p.overridable || (allowed && holes.length > 0)));
 
   const size = $('exportSize');
-  if (!p) {
-    size.textContent = '';
-    size.classList.remove('over');
-    return;
-  }
-  const free = p.free_bytes > 0 ? `可用空間 ${fmt.bytes(p.free_bytes)}` : '可用空間未知';
-  size.textContent = `預估最多 ${fmt.bytes(p.estimated_bytes)} · ${free}`;
-  size.classList.toggle('over', p.free_bytes > 0 && p.estimated_bytes > p.free_bytes);
+  const sv = sizeView(p);
+  size.textContent = sv ? sv.text : '';
+  size.classList.toggle('over', !!(sv && sv.over));
 }
 
 function fillList(ul, lines) {

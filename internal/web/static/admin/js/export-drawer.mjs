@@ -252,6 +252,21 @@ export function groupExports(list, channels) {
   return { byChannel, orphans };
 }
 
+/**
+ * The drawer's size line for preflight answer p, as { text, over }, or null
+ * without an answer. It is marked over when the server refused for disk
+ * space: the server keeps a margin beyond the estimate, so comparing the
+ * estimate with the free space here would leave some refusals unmarked.
+ */
+export function sizeView(p) {
+  if (!p) return null;
+  const free = p.free_bytes > 0 ? `可用空間 ${fmt.bytes(p.free_bytes)}` : '可用空間未知';
+  return {
+    text: `預估最多 ${fmt.bytes(p.estimated_bytes)} · ${free}`,
+    over: (p.reasons || []).some(r => r.code === 'disk_insufficient'),
+  };
+}
+
 export const STATE_TAG = { queued: 'stopped', running: 'ingesting', completed: 'ok', failed: 'failed', canceled: 'stopped' };
 
 /**
