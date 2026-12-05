@@ -38,7 +38,7 @@ type Protection interface {
 	// only when needed.
 	Stored(task *queue.SegmentTask, retainedSince func(periodID string) (float64, bool))
 	// wait returns once nothing Segment started in the background is still
-	// running.
+	// running, and what the protection recorded is durable.
 	wait()
 }
 
@@ -212,6 +212,12 @@ func (p dashDecrypt) Stored(task *queue.SegmentTask, retainedSince func(string) 
 		p.r.SegmentStored(task, retainedSince)
 	}
 }
+
+// wait writes the withheld records the processor changed
+// (dashdecrypt.Registry.Flush), since the registry's flusher may have
+// stopped before the processor's last segment: a stopped live ingest, a
+// VOD transition's Join and a refetch each end with them on disk.
+func (p dashDecrypt) wait() { p.r.Flush() }
 
 // DASHDecryptRefetch is DASHDecrypt for the pipeline that fetches withheld
 // segments into a VOD: storing one does not end its record, which the VOD

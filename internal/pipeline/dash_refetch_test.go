@@ -2,16 +2,24 @@ package pipeline
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/a840817a/sluice/internal/cenc"
 	"github.com/a840817a/sluice/internal/cenc/cenctest"
 	"github.com/a840817a/sluice/internal/config"
 	"github.com/a840817a/sluice/internal/dashdecrypt"
+	"github.com/a840817a/sluice/internal/fetch"
 	"github.com/a840817a/sluice/internal/index"
+	"github.com/a840817a/sluice/internal/progress"
 	"github.com/a840817a/sluice/internal/queue"
 )
 
@@ -109,5 +117,72 @@ func TestDASHDecryptRefetchLeavesTheRecord(t *testing.T) {
 				t.Errorf("segment still recorded after it was stored: %v, want %v", got, tc.recorded)
 			}
 		})
+	}
+}
+
+// A processor stopped after it withheld a segment leaves the record on
+// disk: its protection's wait writes it, with no flusher running and no
+// Flush called by anyone else, so a restart still knows what to fetch.
+func TestDASHDecryptStopLeavesWithheldOnDisk(t *testing.T) {
+	video, rotation := parseKey(t, cencVideoKey), parseKey(t, rotationKey)
+	init, err := os.ReadFile("../../testdata/cenc/cenc/video/avc1/init.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seg := rotatedVideoSegment(t, video, rotation)
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/init" {
+			_, _ = w.Write(init)
+			return
+		}
+		_, _ = w.Write(seg)
+	}))
+	t.Cleanup(origin.Close)
+
+	dir := t.TempDir()
+	reg, err := dashdecrypt.Open(dir, "ch", cenc.KeySet{video.KID: video.Value}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{Store: config.StoreConfig{DataDir: dir, KeepAllSegments: true}, Worker: config.WorkerConfig{FetchWorkers: 1, MaxRetriesStatic: 1}}
+	broker := queue.NewBroker(100)
+	pool := fetch.NewPool(fetch.NewFetcher(nil, nil, 1<<20, time.Second), broker, cfg.Worker.FetchWorkers)
+	p := NewProcessor(cfg, "ch", index.NewChannelIndex(index.PublishImmediately, index.Retention{}), broker)
+	p.SetProtection(DASHDecrypt(reg))
+	prog := progress.New()
+	p.SetProgress(prog)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); pool.Run(ctx) }()
+	go func() { defer wg.Done(); p.Run(ctx, pool) }()
+
+	task := &queue.SegmentTask{ChannelID: "ch", PeriodID: "p0", ASID: "0", RepID: "v0",
+		MediaType: index.MediaVideo, SegNo: 1, Format: queue.FormatFMP4,
+		URL: origin.URL + "/media/1", InitURL: origin.URL + "/init"}
+	if !broker.PushPreserving(t.Context(), task) {
+		t.Fatal("admission failed")
+	}
+	// Withheld: its samples rotate to a KID with no key.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if e := prog.Snapshot().LastSegmentError; e != nil && e.Stage == StageDecrypt {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the segment was not refused at decrypt: %+v", prog.Snapshot().LastSegmentError)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	cancel()
+	wg.Wait()
+	raw, err := os.ReadFile(filepath.Join(location(dir, task).ASDir(), dashdecrypt.StateFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(raw, []byte(`"withheld"`)) || !bytes.Contains(raw, []byte(`"number":1`)) {
+		t.Errorf("%s after the processor stopped holds no withheld segment 1:\n%s", dashdecrypt.StateFileName, raw)
 	}
 }
