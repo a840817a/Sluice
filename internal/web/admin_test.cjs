@@ -487,16 +487,32 @@ function fakeEl(tag = 'div') {
   return e;
 }
 
+// The inside of one <template id="..."> of index.html.
+function templateHTML(html, id) {
+  const m = html.match(new RegExp(`<template id="${id}">([\\s\\S]*?)</template>`));
+  assert.ok(m, `index.html has no ${id}`);
+  return m[1];
+}
+
 // exports.js on a fake document that holds the elements it looks up by id, with
 // the real export-drawer.mjs, cards.js and format.mjs. The api and the confirm
 // dialog are fakes the test answers.
 function exportsDom() {
   const nodes = new Map(), calls = [], messages = [];
-  const node = id => { if (!nodes.has(id)) nodes.set(id, fakeEl()); return nodes.get(id); };
+  // The page's markup: an id index.html does not declare is an error, and the
+  // row template's refs are the data-f names it declares.
+  const html = fs.readFileSync(`${__dirname}/static/admin/index.html`, 'utf8');
+  const declared = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]));
+  const rowFields = [...templateHTML(html, 'exportRowTpl').matchAll(/data-f="([^"]+)"/g)].map(m => m[1]);
+  const node = id => {
+    if (!declared.has(id)) throw new Error(`index.html declares no element with id ${id}`);
+    if (!nodes.has(id)) nodes.set(id, fakeEl());
+    return nodes.get(id);
+  };
   const request = name => (...args) => { const d = deferred(); calls.push({ name, args, ...d }); return d.promise; };
   // The row template: cloning it yields a fragment whose <li> holds the refs.
   const rowTpl = { content: { cloneNode() {
-    const li = fakeEl('li'), refs = ['state', 'name', 'channel', 'size', 'time', 'error', 'download', 'cancel', 'del']
+    const li = fakeEl('li'), refs = rowFields
       .map(f => Object.assign(fakeEl(), { dataset: { f } }));
     li.querySelectorAll = () => refs;
     return { querySelector: () => li };
@@ -518,7 +534,7 @@ function exportsDom() {
     document,
     imports: {
       './api.js': api,
-      './cards.js': { configFor: id => ({ title: `<b>${id}</b>` }), fillError: cards.fillError, patchHidden: cards.patchHidden, patchText: cards.patchText },
+      './cards.js': { configFor: id => ({ title: `<b>${id}</b>` }), applyRefs: cards.applyRefs, fillError: cards.fillError, patchText: cards.patchText },
       './dialog.js': dialog,
       './export-drawer.mjs': exportDrawer,
       './format.mjs': fmt,
@@ -896,19 +912,21 @@ test('Exports are grouped by their channel, and a row shows only what its state 
   assert.deepEqual(byChannel.get('ch').map(j => j.id), ['e3', 'e1']);
   assert.deepEqual(orphans.map(j => j.id), ['o1']);
 
-  const running = exportRowView(job('e3', 'running', { progress: { done_bytes: 1024, total_bytes: 4096 } }), false);
-  assert.deepEqual(plain(running.actions), { cancel: true, delete: false, download: false });
-  assert.equal(running.size, '1.0 KiB / 4.0 KiB');
-  assert.equal(running.channel, null, 'inside its own card the row names no channel');
-  assert.equal(running.tag.cls, 'tag ingesting');
-  const done = exportRowView(job('e1', 'completed'), true);
-  assert.deepEqual(plain(done.actions), { cancel: false, delete: true, download: true });
-  assert.equal(done.channel, 'ch');
-  assert.equal(done.size, '4.0 KiB');
-  const failed = exportRowView(job('e2', 'failed', { error: { code: 'disk_full', detail: '<script>' } }), false);
-  assert.equal(failed.error, '磁碟已滿：<script>');
-  assert.equal(failed.tag.cls, 'tag failed');
-  assert.equal(exportRowView(job('e4', 'queued'), false).size, '預估最多 4.9 KiB');
+  const running = exportRowView(job('e3', 'running', { progress: { done_bytes: 1024, total_bytes: 4096 } }), false).refs;
+  assert.deepEqual([running.cancel.hidden, running.del.hidden, running.download.hidden], [false, true, true]);
+  assert.equal(running.size.text, '1.0 KiB / 4.0 KiB');
+  assert.equal(running.channel.hidden, true, 'inside its own card the row names no channel');
+  assert.equal(running.state.cls, 'tag ingesting');
+  const done = exportRowView(job('e1', 'completed'), true).refs;
+  assert.deepEqual([done.cancel.hidden, done.del.hidden, done.download.hidden], [true, false, false]);
+  assert.deepEqual([done.channel.hidden, done.channel.text], [false, 'ch']);
+  assert.equal(done.size.text, '4.0 KiB');
+  assert.equal(done.name.attrs.title, '<img src=x e1>.mp4');
+  const failed = exportRowView(job('e2', 'failed', { error: { code: 'disk_full', detail: '<script>' } }), false).refs;
+  assert.deepEqual([failed.error.hidden, failed.error.text], [false, '磁碟已滿：<script>']);
+  assert.equal(failed.state.cls, 'tag failed');
+  assert.equal(exportRowView(job('e4', 'queued'), false).refs.size.text, '預估最多 4.9 KiB');
+  assert.equal(exportRowView(job('e4', 'queued'), false).refs.error.hidden, true);
 });
 
 test('the size line is marked over exactly when the server refuses for disk space', () => {

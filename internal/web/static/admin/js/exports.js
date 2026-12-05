@@ -7,7 +7,7 @@
 // markup. The lists are reconciled per Export id, like the channel cards.
 
 import * as api from './api.js';
-import { configFor, fillError, patchHidden, patchText } from './cards.js';
+import { applyRefs, configFor, fillError, patchText } from './cards.js';
 import { confirmAction } from './dialog.js';
 import { createExportDrawer, exportActions, exportRowView, groupExports, sizeView } from './export-drawer.mjs';
 import * as fmt from './format.mjs';
@@ -216,23 +216,7 @@ function newRow(job) {
 }
 
 function patchRow(row, job, showChannel) {
-  const r = row.refs;
-  const v = exportRowView(job, showChannel);
-  if (r.state.className !== v.tag.cls) r.state.className = v.tag.cls;
-  patchText(r.state, v.tag.text);
-  patchText(r.name, v.name);
-  r.name.setAttribute('title', v.name || '');
-
-  patchHidden(r.channel, v.channel === null);
-  patchText(r.channel, v.channel === null ? '' : v.channel);
-  patchText(r.size, v.size);
-  patchText(r.time, v.time);
-  patchHidden(r.error, !v.error);
-  patchText(r.error, v.error);
-
-  patchHidden(r.download, !v.actions.download);
-  patchHidden(r.cancel, !v.actions.cancel);
-  patchHidden(r.del, !v.actions.delete);
+  applyRefs(row.refs, exportRowView(job, showChannel).refs, 'export row');
 }
 
 function reconcile(ul, list, showChannel) {

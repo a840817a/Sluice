@@ -136,13 +136,14 @@ function renderTracks(card, tracks) {
 // ── card rendering ──────────────────────────────────────────────────────────
 
 /**
- * Writes a cardView into a card. Every ref the view names must be in the card
- * template: a missing one is a bug, not a value to skip.
+ * Writes a view's refs into the elements of one template instance. Every ref
+ * the view names must be in the template: a missing one is a bug, not a value
+ * to skip. `what` names the template in that error.
  */
-function applyView(card, view) {
-  Object.entries(view.refs).forEach(([name, v]) => {
-    const el = card.refs[name];
-    if (!el) throw new Error('card ref missing: ' + name);
+export function applyRefs(refs, viewRefs, what) {
+  Object.entries(viewRefs).forEach(([name, v]) => {
+    const el = refs[name];
+    if (!el) throw new Error(`${what} ref missing: ${name}`);
     if ('text' in v) patchText(el, v.text);
     if ('hidden' in v) patchHidden(el, v.hidden);
     Object.entries(v.attrs || {}).forEach(([k, value]) => {
@@ -152,6 +153,11 @@ function applyView(card, view) {
     if (v.variant) patchVariantClass(el, v.variant.fixed, v.variant.cls);
     if ('cls' in v && el.className !== v.cls) el.className = v.cls;
   });
+}
+
+/** Writes a cardView into a card: its refs, then the card element's own keys. */
+function applyView(card, view) {
+  applyRefs(card.refs, view.refs, 'card');
 
   const root = card.root;
   if (root.dataset.mode !== view.root.mode) root.dataset.mode = view.root.mode;
