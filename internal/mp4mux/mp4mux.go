@@ -23,7 +23,8 @@ const (
 	// than one sample inside a stretch.
 	CodeTimelineRegression = "timeline_regression"
 	// CodeCodecParamsDiffer is a sample entry that changes between stretches
-	// in a way one stsd cannot describe.
+	// in a way one stsd cannot describe, a role missing from a later init,
+	// or a timescale or edit-list change inside a stretch.
 	CodeCodecParamsDiffer = "codec_params_differ"
 )
 

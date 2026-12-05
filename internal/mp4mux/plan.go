@@ -161,19 +161,34 @@ func Plan(ctx context.Context, tracks []Track) (*Layout, error) {
 	return newLayout(plans)
 }
 
-// useSpec switches to the spec of a segment that starts a new init.
-func (p *trackPlan) useSpec(ref SegmentRef, begun bool) error {
-	if ref.Spec == nil || ref.Spec == p.cur {
-		return nil
-	}
-	if err := compatible(&p.spec, ref.Spec); err != nil {
+// useSpec switches to the spec of segment pos when it starts a new init.
+func (p *trackPlan) useSpec(pos int) error {
+	cur, err := nextSpec(&p.spec, p.cur, p.refs, pos)
+	if err != nil {
 		return err
 	}
-	if begun && (ref.Spec.Timescale != p.cur.Timescale || ref.Spec.MediaTime != p.cur.MediaTime) {
-		return malformed("timescale or edit changes inside a stretch")
-	}
-	p.cur = ref.Spec
+	p.cur = cur
 	return nil
+}
+
+// nextSpec returns the spec in force from segment pos of refs on, given
+// first, the track's spec, and cur, the one in force before pos. A new init
+// must be compatible with first, and inside a stretch, which is when an
+// earlier segment of the same stretch exists, it may not change the
+// timescale or the edit list either: the stretch's samples share one clock.
+func nextSpec(first, cur *TrackSpec, refs []SegmentRef, pos int) (*TrackSpec, error) {
+	ref := refs[pos]
+	if ref.Spec == nil || ref.Spec == cur {
+		return cur, nil
+	}
+	if err := compatible(first, ref.Spec); err != nil {
+		return nil, err
+	}
+	inside := pos > 0 && refs[pos-1].Stretch == ref.Stretch
+	if inside && (ref.Spec.Timescale != cur.Timescale || ref.Spec.MediaTime != cur.MediaTime) {
+		return nil, newError(CodeCodecParamsDiffer, "timescale or edit list changes inside a stretch")
+	}
+	return ref.Spec, nil
 }
 
 // peek reads segments of stretch j up to the first one that has samples and
@@ -186,7 +201,7 @@ func (p *trackPlan) peek(ctx context.Context, j int) (peeked, error) {
 		if err := ctx.Err(); err != nil {
 			return peeked{}, err
 		}
-		if err := p.useSpec(p.refs[p.pos], false); err != nil {
+		if err := p.useSpec(p.pos); err != nil {
 			return peeked{}, fmt.Errorf("segment %d: %w", p.pos, err)
 		}
 		f, err := p.tr.Read(ctx, p.pos, false)
@@ -235,7 +250,7 @@ func (p *trackPlan) process(ctx context.Context, j int, pk peeked, anchor, origi
 		}
 		fr := f
 		if pos != pk.pos {
-			if err := p.useSpec(p.refs[pos], true); err != nil {
+			if err := p.useSpec(pos); err != nil {
 				return nil, fmt.Errorf("segment %d: %w", pos, err)
 			}
 			var err error

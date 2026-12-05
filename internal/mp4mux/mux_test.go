@@ -456,6 +456,42 @@ func TestTimescaleChange(t *testing.T) {
 	}
 }
 
+// A new init inside a stretch may not change the timescale or the edit
+// list: the stretch's samples share one clock. It is a codec parameter
+// change the export can name, not malformed media. A segment counts as
+// inside a stretch when an earlier segment of the stretch exists, with or
+// without samples.
+func TestTimescaleChangeInsideAStretchIsCodecParamsDiffer(t *testing.T) {
+	base := vspec(90000, 160, 90, "cfg")
+	edited := base
+	edited.MediaTime = 3000
+	tests := []struct {
+		name  string
+		later TrackSpec
+		empty bool
+	}{
+		{"timescale", vspec(12288, 160, 90, "cfg"), false},
+		{"media time", edited, false},
+		{"timescale after a segment without samples", vspec(12288, 160, 90, "cfg"), true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &memTrack{spec: base}
+			if tc.empty {
+				m.add(0, frag(0))
+			} else {
+				m.add(0, frag(0, samples(4, 3000, 4, 0)...))
+			}
+			m.addSpec(0, tc.later, frag(12000, samples(4, 3000, 4, 0)...))
+			_, err := Plan(context.Background(), []Track{m})
+			var me *Error
+			if !errors.As(err, &me) || me.Code != CodeCodecParamsDiffer {
+				t.Fatalf("Plan error %v, want code %s", err, CodeCodecParamsDiffer)
+			}
+		})
+	}
+}
+
 func TestCodecParamsDiffer(t *testing.T) {
 	base := vspec(90000, 160, 90, "cfg")
 	withBtrt := func(sp TrackSpec, rate byte) TrackSpec {
