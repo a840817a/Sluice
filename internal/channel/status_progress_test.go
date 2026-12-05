@@ -54,7 +54,7 @@ func TestBuildStatusOmitsProgressWhenChannelHasNone(t *testing.T) {
 func TestBuildProgressLiveChannelHasNoDenominator(t *testing.T) {
 	prog := progress.New()
 	prog.AddStored(500, 5_000_000) // well past the 120-segment live ring capacity
-	rt := newRuntime("ch1", Config{}, &ingestPipeline{index: statusIndex(t), progress: prog, broker: queue.NewBroker(16)})
+	rt := newRuntime("ch1", Config{}, &ingestPipeline{index: statusIndex(t), progress: prog, fetchStore: fetchStore{broker: queue.NewBroker(16)}})
 	rt.setConfig(Config{})
 
 	p := buildStatus(rt).Progress
@@ -84,7 +84,7 @@ func TestBuildProgressStaticChannelHasTotalAndETA(t *testing.T) {
 	prog := progress.New()
 	prog.SetExpectedTotal(1000)
 	prog.AddStored(400, 4_000_000)
-	rt := newRuntime("ch1", Config{}, &ingestPipeline{index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), progress: prog, broker: queue.NewBroker(16)})
+	rt := newRuntime("ch1", Config{}, &ingestPipeline{index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), progress: prog, fetchStore: fetchStore{broker: queue.NewBroker(16)}})
 	rt.setConfig(Config{})
 
 	p := buildStatus(rt).Progress
@@ -104,7 +104,7 @@ func TestBuildProgressCappedTotalSuppressesETA(t *testing.T) {
 	prog.SetExpectedTotal(100_000)
 	prog.MarkCapped()
 	prog.AddStored(10, 1000)
-	rt := newRuntime("ch1", Config{}, &ingestPipeline{index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), progress: prog, broker: queue.NewBroker(16)})
+	rt := newRuntime("ch1", Config{}, &ingestPipeline{index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), progress: prog, fetchStore: fetchStore{broker: queue.NewBroker(16)}})
 	rt.setConfig(Config{})
 
 	p := buildStatus(rt).Progress
@@ -123,7 +123,7 @@ func TestBuildProgressReportsQueueAndDrops(t *testing.T) {
 	b.Push(&queue.SegmentTask{ChannelID: "ch", RepID: "r0", SegNo: 1, Priority: 0})
 	b.Push(&queue.SegmentTask{ChannelID: "ch", RepID: "r0", SegNo: 2, Priority: 9}) // rejected
 
-	rt := newRuntime("ch1", Config{}, &ingestPipeline{index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), progress: progress.New(), broker: b})
+	rt := newRuntime("ch1", Config{}, &ingestPipeline{index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), progress: progress.New(), fetchStore: fetchStore{broker: b}})
 	rt.setConfig(Config{})
 
 	p := buildStatus(rt).Progress
@@ -139,7 +139,7 @@ func TestBuildProgressSurfacesErrors(t *testing.T) {
 	prog := progress.New()
 	prog.RecordSegmentError("fetch", "connection reset by peer", "v0", 42)
 	prog.SetSourceError("manifest", "502 Bad Gateway")
-	rt := newRuntime("ch1", Config{}, &ingestPipeline{index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), progress: prog, broker: queue.NewBroker(16)})
+	rt := newRuntime("ch1", Config{}, &ingestPipeline{index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), progress: prog, fetchStore: fetchStore{broker: queue.NewBroker(16)}})
 	rt.setConfig(Config{})
 
 	p := buildStatus(rt).Progress
