@@ -14,12 +14,24 @@ const liveRingCapacity = 120
 // of a representation by what its index can hold.
 const LiveRingCapacity = liveRingCapacity
 
-// Window is a live channel's sliding window, measured back from a period's
-// live edge in media time.
+// Window is a live channel's sliding window, measured back from a live edge
+// in media time.
 //
-// It is the one definition of the window's arithmetic: the DASH manifest, the
-// HLS playlists and expiry all read it, so they cannot disagree about where
-// the window starts.
+// It holds the two numbers and their arithmetic, not one rule. Each reader
+// applies them its own way, on purpose:
+//   - Expiry measures the edge per period, from the newest published segment
+//     of any Representation, and drops what ends before StartSec.
+//   - The DASH manifest (manifest.projectPublishedSegments) measures the edge
+//     per Representation and filters by SafeEdgeSec and StartSec. When that
+//     leaves nothing, it lists every published segment. A channel that keeps
+//     all segments advertises a 24-hour Depth.
+//   - The HLS playlists ignore SafeEdge, which exists for DASH players that
+//     find the edge by clock: a playlist lists only stored segments. They turn
+//     Depth into a segment count by target duration, at least three (RFC 8216
+//     §6.2.2), and list everything for a channel that keeps all segments.
+//
+// None of them can list a segment expiry removed: they read only what the
+// index still publishes.
 type Window struct {
 	// Depth is how far behind the safe edge the window reaches. Zero means no
 	// window: nothing ages out.
