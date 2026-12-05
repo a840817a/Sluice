@@ -57,11 +57,7 @@ func liveDeadline(p *imdp.ParsedMPD, now time.Time) time.Time {
 	if p.Type != imdp.PresentationDynamic {
 		return time.Time{}
 	}
-	if p.TimeShiftBufferDepth > 0 {
-		return now.Add(p.TimeShiftBufferDepth)
-	}
-	// Fallback: 30 seconds
-	return now.Add(30 * time.Second)
+	return now.Add(p.WindowDepth())
 }
 
 // repKey delegates to queue.RepKey so this package's lastKnown/presentMax maps
