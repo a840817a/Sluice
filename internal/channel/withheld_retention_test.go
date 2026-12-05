@@ -160,11 +160,52 @@ func (c *withheldChannel) vodVideo(t *testing.T) []uint64 {
 	for _, s := range snap.Published("p0", "0", "v0") {
 		vod = append(vod, s.SegNo)
 	}
-	for _, tk := range c.r.PlanRefetch(vodStarts(snap)) {
+	for _, tk := range plannedRefetch(t, c.r, vodStarts(snap)) {
 		vod = append(vod, tk.SegNo)
 	}
 	slices.Sort(vod)
 	return slices.Compact(vod)
+}
+
+// plannedRefetch returns what r's refetch plans against starts, as Run
+// hands it to a FetchBack that stores nothing, so every record stays. With
+// the VOD served, Run plans once at start and once more for the wake-up
+// AddKeys sends, and the second plan ends it before any hand-over. That
+// AddKeys adds no key.
+func plannedRefetch(t *testing.T, r *dashdecrypt.Registry, starts map[string]float64) []*queue.SegmentTask {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	served := make(chan struct{})
+	close(served)
+	plans := 0
+	var got []*queue.SegmentTask
+	r.AddKeys(nil, nil)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.Run(ctx, dashdecrypt.Hooks{
+			Exclusive: func(_ context.Context, fn func() error) error { return fn() },
+			Settled:   func(dashdecrypt.ASKey, error) {},
+			VODServed: served,
+			VODStarts: func() map[string]float64 {
+				if plans++; plans == 2 {
+					cancel()
+				}
+				return starts
+			},
+			FetchBack: func(_ context.Context, tasks []*queue.SegmentTask) []*queue.SegmentTask {
+				got = tasks
+				return nil
+			},
+		})
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the refetch did not plan twice")
+	}
+	return got
 }
 
 // A run of withheld segments longer than the live ring comes back whole

@@ -7,7 +7,6 @@ package channel
 import (
 	"context"
 	"log/slog"
-	"sync"
 
 	"github.com/a840817a/sluice/internal/index"
 	"github.com/a840817a/sluice/internal/pipeline"
@@ -15,86 +14,15 @@ import (
 	"github.com/a840817a/sluice/internal/store"
 )
 
-// refetchQueue coalesces the requests to fetch withheld segments into a
-// runtime's VOD, so that keys added several times before or during one
-// refetch cost one more refetch, not one each.
-type refetchQueue struct {
-	mu sync.Mutex
-	// pending is set when a refetch is asked for that has not begun.
-	pending bool
-	// running is set while a goroutine drains pending.
-	running bool
-}
-
-// reofferer is what dashdecrypt.Registry.AddKeys calls rt back with: the
-// representations worth fetching again now that their keys are held. A
-// channel that still ingests offers them to its watcher (Rediscover). Once
-// it is VOD, the withheld segments whose keys are all held are fetched into
-// the VOD (launchRefetch), which also covers keys added while the VOD
-// transition was stopping ingest. The caller holds rt.configMu, which the
-// refetch takes after the media gate, so it only launches the refetch here.
-func (m *Manager) reofferer(rt *channelRuntime) func(repKeys []string) {
-	return func(repKeys []string) {
-		if rt.watcher != nil {
-			rt.watcher.Rediscover(repKeys)
-		}
-		m.mu.RLock()
-		defer m.mu.RUnlock()
-		// A runtime Stop already removed is not joined again: counting a
-		// goroutine on it now could race its Wait.
-		if m.runtimes[rt.ID] != rt {
-			return
-		}
-		m.launchRefetch(rt)
-	}
-}
-
-// launchRefetch asks rt to fetch its withheld segments into its VOD once it
-// is VOD (refetchIntoVOD), and starts the goroutine that does so unless one
-// is already waiting or running, which then runs once more. Like every
-// goroutine of the runtime it is counted in rt.wg, so m.mu must be held
-// with rt published.
-func (m *Manager) launchRefetch(rt *channelRuntime) {
-	q := &rt.refetch
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	q.pending = true
-	if q.running {
-		return
-	}
-	q.running = true
-	rt.wg.Add(1)
-	go func() {
-		defer rt.wg.Done()
-		ctx := lifecycleContext(rt)
-		select {
-		case <-rt.vod.done():
-		case <-ctx.Done():
-			return
-		}
-		for ctx.Err() == nil {
-			q.mu.Lock()
-			again := q.pending
-			q.pending = false
-			if !again {
-				q.running = false
-			}
-			q.mu.Unlock()
-			if !again {
-				return
-			}
-			m.refetchIntoVOD(ctx, rt)
-		}
-	}()
-}
-
-// refetchIntoVOD fetches the segments the channel recorded as withheld whose
-// keys are now all held and that its VOD can hold
-// (dashdecrypt.Registry.PlanRefetch), through a fetchStore, the fetch pool
-// and processor of the channel's ingest without its source, and then
-// publishes the VOD again (publishVOD, publishRefetched): a VOD index rebuilt
-// from disk, and the manifests saved from it. Only one runs at a time per
-// runtime (launchRefetch), and Stop abandons it before the rebuild.
+// fetchBack fetches withheld segments into rt's VOD: the dashdecrypt.Hooks
+// FetchBack of rt's registry, whose refetch hands it the segments the
+// channel recorded as withheld whose keys are now all held and that its VOD
+// can hold, once rt serves its VOD and again each time keys are added
+// (dashdecrypt.Registry.Run). It fetches them through a fetchStore, the
+// fetch pool and processor of the channel's ingest without its source, and
+// then publishes the VOD again (publishVOD, publishRefetched): a VOD index
+// rebuilt from disk, and the manifests saved from it. The registry runs one
+// at a time per runtime, and Stop abandons it before the rebuild.
 //
 // Each segment's request is rebuilt from what was recorded of it and the
 // origin MPD that described its period (dashingest.Description.Locate),
@@ -104,11 +32,12 @@ func (m *Manager) launchRefetch(rt *channelRuntime) {
 // the origin failed to serve while the channel ingested, is never fetched
 // here, so the VOD gains only what it withheld.
 //
-// A segment leaves the record (Registry.Refetched) only once it is on disk
-// and the VOD's manifests were saved naming it. One the origin fails to
-// serve stays recorded, and the next start, or the next key added that a
-// withheld segment needs, tries it once more. A segment already on disk is
-// not fetched but is republished, which covers segments an earlier refetch
+// It returns the segments of withheld that are on disk once the VOD's
+// manifests were saved naming them, and nil when the republish was not
+// whole or did not run; only those the registry drops from its record.
+// One the origin fails to serve stays recorded, and the next start, or the
+// next key added, tries it once more. A segment already on disk is not
+// fetched but is republished, which covers segments an earlier refetch
 // stored before a Stop cut it short.
 //
 // The fetch runs without the media gate, which it takes only to rebuild
@@ -118,18 +47,10 @@ func (m *Manager) launchRefetch(rt *channelRuntime) {
 // conversion rewrites, and an Export reads only the segments its VOD index
 // named when it began, never a new file beside them; the VOD index it
 // reads is replaced only under the gate.
-func (m *Manager) refetchIntoVOD(ctx context.Context, rt *channelRuntime) {
+func (m *Manager) fetchBack(ctx context.Context, rt *channelRuntime, withheld []*queue.SegmentTask) []*queue.SegmentTask {
 	desc := rt.description()
 	if rt.Mode() != ModeVOD || desc == nil || rt.decrypt == nil {
-		return
-	}
-	vodCI := rt.VODIndex()
-	if vodCI == nil {
-		return
-	}
-	withheld := rt.decrypt.PlanRefetch(vodStarts(vodCI.Snapshot()))
-	if len(withheld) == 0 {
-		return
+		return nil
 	}
 	cfg := rt.Config()
 	onDisk := func(t *queue.SegmentTask) bool {
@@ -158,7 +79,7 @@ func (m *Manager) refetchIntoVOD(ctx context.Context, rt *channelRuntime) {
 		// What it stores stays recorded until the VOD is republished.
 		fs.processor.SetProtection(pipeline.DASHDecryptRefetch(rt.decrypt))
 		if !fs.fetchAll(ctx, &rt.wg, tasks) {
-			return
+			return nil
 		}
 	}
 
@@ -173,17 +94,19 @@ func (m *Manager) refetchIntoVOD(ctx context.Context, rt *channelRuntime) {
 			"channel", rt.ID, "missing", len(withheld)-len(stored))
 	}
 	if len(stored) == 0 {
-		return
+		return nil
 	}
-	if _, whole := m.publishVOD(ctx, rt, publishRefetched); whole {
-		rt.decrypt.Refetched(stored)
+	if _, whole := m.publishVOD(ctx, rt, publishRefetched); !whole {
+		return nil
 	}
+	return stored
 }
 
 // vodStarts returns, for each period snap publishes a segment of, the
 // earliest start of any of them, of any AdaptationSet, in seconds of the
-// track clock the index times segments by: what
-// dashdecrypt.Registry.PlanRefetch judges the withheld segments against.
+// track clock the index times segments by: what the refetch of
+// dashdecrypt.Registry.Run judges the withheld segments against
+// (Hooks.VODStarts).
 func vodStarts(snap index.Snapshot) map[string]float64 {
 	first := make(map[string]float64)
 	snap.ForEachRep(func(ref index.RepRef, published []index.SegmentState) {

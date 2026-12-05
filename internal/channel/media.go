@@ -10,7 +10,7 @@ import (
 // mediaGate is the one way to get exclusive use of a channel's stored media.
 // Whoever holds it is the only writer: the VOD transition from its rebuild to
 // its local artifacts, the final phase of a conversion, a VOD fetching the
-// segments it withheld (refetchIntoVOD), and an export reading a directory a
+// segments it withheld (fetchBack), and an export reading a directory a
 // conversion could swap.
 //
 // Lock order: media, then configMu, then Manager.mu (read), then store.mu.

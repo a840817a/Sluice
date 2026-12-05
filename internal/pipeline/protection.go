@@ -168,7 +168,7 @@ func decryptAES128(ctx context.Context, keys KeyFetcher, task *queue.SegmentTask
 // decrypts, and stores the init r decides on. A segment it cannot decrypt is
 // dropped, since its AdaptationSet is stored clear; one whose samples rotate
 // to a KID without a key is recorded as withheld and fetched again once the
-// key is added (dashdecrypt.Registry.AddKeys, PlanRefetch).
+// key is added (dashdecrypt.Registry.AddKeys, Run).
 func DASHDecrypt(r *dashdecrypt.Registry) Protection { return dashDecrypt{r: r} }
 
 type dashDecrypt struct {
@@ -221,7 +221,7 @@ func (p dashDecrypt) wait() { p.r.Flush() }
 
 // DASHDecryptRefetch is DASHDecrypt for the pipeline that fetches withheld
 // segments into a VOD: storing one does not end its record, which the VOD
-// ends once it has republished its manifests (Registry.Refetched).
+// ends once it has republished its manifests (dashdecrypt.Hooks.FetchBack).
 func DASHDecryptRefetch(r *dashdecrypt.Registry) Protection {
 	return dashDecrypt{r: r, refetch: true}
 }

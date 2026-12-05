@@ -477,7 +477,7 @@ func warningOf(ws []Warning, kind string) (Warning, bool) {
 // KID joins the AdaptationSet's missing_key warning and the representation
 // is retriable for that KID's key, and for no other. Once the key is added
 // the KID leaves the warning at once, though the segment stays recorded,
-// even after it decrypts with the key, until Refetched says a VOD holds it.
+// even after it decrypts with the key, until refetched says a VOD holds it.
 func TestSegmentRotationToMissingKey(t *testing.T) {
 	r := decryptedVideo(t, t.TempDir(), videoKey, rotKey)
 	as := ASKey{"p0", "0"}
@@ -516,12 +516,12 @@ func TestSegmentRotationToMissingKey(t *testing.T) {
 	if !bytes.Equal(mdat(t, seg), mdat(t, readFixture(t, "clear", "video", "avc1", "seg-1.m4s"))) {
 		t.Error("decrypted samples differ from the clear fixture's")
 	}
-	if got := segNos(r.PlanRefetch(nil)); !slices.Equal(got, []uint64{7}) {
-		t.Errorf("PlanRefetch %v after the segment decrypted, want 7: only Refetched ends it", got)
+	if got := segNos(r.planRefetch(nil)); !slices.Equal(got, []uint64{7}) {
+		t.Errorf("planRefetch %v after the segment decrypted, want 7: only refetched ends it", got)
 	}
-	r.Refetched(r.PlanRefetch(nil))
+	r.refetched(r.planRefetch(nil))
 	if got := reoffered(r, missing); len(got) != 0 {
-		t.Errorf("reoffered %v, want none once Refetched", got)
+		t.Errorf("reoffered %v, want none once refetched", got)
 	}
 }
 
@@ -535,9 +535,9 @@ func segNos(tasks []*queue.SegmentTask) []uint64 {
 }
 
 // Each withheld segment is recorded with what rebuilds its request and the
-// KIDs it lacks, once however often it is withheld. PlanRefetch lists those
+// KIDs it lacks, once however often it is withheld. planRefetch lists those
 // whose KIDs are all held, as tasks of the representation's location, and
-// Refetched removes exactly the ones given, dropping the representation's
+// refetched removes exactly the ones given, dropping the representation's
 // KIDs with its last segment.
 func TestWithheldRecordsEachSegment(t *testing.T) {
 	dir := t.TempDir()
@@ -575,17 +575,17 @@ func TestWithheldRecordsEachSegment(t *testing.T) {
 		t.Errorf("withholding segment 4 again left %v to write", r.dirty)
 	}
 
-	if got := r.PlanRefetch(nil); len(got) != 0 {
-		t.Fatalf("PlanRefetch %v before the key, want none", segNos(got))
+	if got := r.planRefetch(nil); len(got) != 0 {
+		t.Fatalf("planRefetch %v before the key, want none", segNos(got))
 	}
 	r.AddKeys([]cenc.Key{mustKey(t, rotKey)}, nil)
-	if got := r.PlanRefetch(nil); len(got) != 0 {
-		t.Fatalf("PlanRefetch %v after an unrelated key, want none", segNos(got))
+	if got := r.planRefetch(nil); len(got) != 0 {
+		t.Fatalf("planRefetch %v after an unrelated key, want none", segNos(got))
 	}
 	r.AddKeys([]cenc.Key{missing}, nil)
-	got := r.PlanRefetch(nil)
+	got := r.planRefetch(nil)
 	if len(got) != 2 {
-		t.Fatalf("PlanRefetch %v, want 4 and 9", segNos(got))
+		t.Fatalf("planRefetch %v, want 4 and 9", segNos(got))
 	}
 	if g := got[0]; g.SegNo != 4 || g.Time != 36864 || g.Duration != 12288 || g.Timescale != 12288 || g.RepID != "v0" || g.PeriodID != "p0" ||
 		g.ASID != "0" || g.MediaType != "video" || g.ChannelID != "c" || !g.Deadline.IsZero() {
@@ -595,14 +595,14 @@ func TestWithheldRecordsEachSegment(t *testing.T) {
 		t.Errorf("segment 9 = %+v", g)
 	}
 
-	r.Refetched(got[:1])
-	if left := segNos(r.PlanRefetch(nil)); !slices.Equal(left, []uint64{9}) {
-		t.Errorf("after Refetched(4): PlanRefetch %v, want 9", left)
+	r.refetched(got[:1])
+	if left := segNos(r.planRefetch(nil)); !slices.Equal(left, []uint64{9}) {
+		t.Errorf("after refetched(4): planRefetch %v, want 9", left)
 	}
-	if left := segNos(loadedRegistry(t, dir, videoKey, missingKey).PlanRefetch(nil)); !slices.Equal(left, []uint64{9}) {
-		t.Errorf("load after Refetched(4): PlanRefetch %v, want 9", left)
+	if left := segNos(loadedRegistry(t, dir, videoKey, missingKey).planRefetch(nil)); !slices.Equal(left, []uint64{9}) {
+		t.Errorf("load after refetched(4): planRefetch %v, want 9", left)
 	}
-	r.Refetched(got[1:])
+	r.refetched(got[1:])
 	if raw, _ := os.ReadFile(statePath); bytes.Contains(raw, []byte("withheld")) || bytes.Contains(raw, []byte(missing.KID.String())) {
 		t.Errorf("%s still records a withheld segment:\n%s", StateFileName, raw)
 	}
@@ -629,9 +629,9 @@ func TestSegmentAbandonedForARefusalIsWithheld(t *testing.T) {
 	}
 
 	r.AddKeys([]cenc.Key{mustKey(t, audioKey)}, nil)
-	got := r.PlanRefetch(nil)
+	got := r.planRefetch(nil)
 	if len(got) != 1 || got[0].RepID != "r1" || got[0].SegNo != 5 {
-		t.Errorf("PlanRefetch = %+v, want r1 segment 5", got)
+		t.Errorf("planRefetch = %+v, want r1 segment 5", got)
 	}
 }
 
@@ -658,7 +658,7 @@ func TestKeyUnmatchedClearsWhenASegmentUsesTheKey(t *testing.T) {
 // The withheld KIDs are kept in decrypt.json, without a key: a restart
 // reports the missing_key warning again and still knows what to retry, and
 // one restarted with the key held reports nothing but still lists the
-// segment as refetchable, until Refetched clears it on disk too.
+// segment as refetchable, until refetched clears it on disk too.
 func TestWithheldSurvivesLoad(t *testing.T) {
 	dir := t.TempDir()
 	r := decryptedVideo(t, dir, videoKey)
@@ -693,16 +693,16 @@ func TestWithheldSurvivesLoad(t *testing.T) {
 	if ws := withKey.Warnings(nil, true); len(ws) != 0 {
 		t.Errorf("load with the key held: warnings %+v, want none", ws)
 	}
-	got := withKey.PlanRefetch(nil)
+	got := withKey.planRefetch(nil)
 	if len(got) != 1 || got[0].SegNo != 3 || got[0].MediaType != "video" || got[0].RepID != "v0" {
-		t.Fatalf("load with the key held: PlanRefetch %+v, want video v0 segment 3", got)
+		t.Fatalf("load with the key held: planRefetch %+v, want video v0 segment 3", got)
 	}
-	withKey.Refetched(got)
-	if got := withKey.PlanRefetch(nil); len(got) != 0 {
-		t.Errorf("after Refetched: PlanRefetch %v, want none", segNos(got))
+	withKey.refetched(got)
+	if got := withKey.planRefetch(nil); len(got) != 0 {
+		t.Errorf("after refetched: planRefetch %v, want none", segNos(got))
 	}
-	if got := loadedRegistry(t, dir, videoKey, missingKey).PlanRefetch(nil); len(got) != 0 {
-		t.Errorf("load after Refetched: PlanRefetch %v, want none", segNos(got))
+	if got := loadedRegistry(t, dir, videoKey, missingKey).planRefetch(nil); len(got) != 0 {
+		t.Errorf("load after refetched: planRefetch %v, want none", segNos(got))
 	}
 }
 

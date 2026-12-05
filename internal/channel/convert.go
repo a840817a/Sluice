@@ -7,14 +7,18 @@ import (
 	"context"
 
 	"github.com/a840817a/sluice/internal/dashdecrypt"
+	"github.com/a840817a/sluice/internal/queue"
 )
 
 // launchDecrypt starts the background work of rt's decrypt registry, its
-// converter and the writer of its withheld segments
+// converter, the writer of its withheld segments and its refetch
 // (dashdecrypt.Registry.Run), if rt decrypts. Like every goroutine of the
 // runtime it is counted in rt.wg, so m.mu must be held with rt published.
 // A VOD channel's saved manifest is rewritten after each AdaptationSet it
-// converts.
+// converts. Segments withheld for keys that are held, whether added while
+// the channel was stopped, while it ingested or once it is VOD, are fetched
+// into the VOD once it serves one (fetchBack): at once for a VOD, after
+// its transition otherwise.
 func (m *Manager) launchDecrypt(ctx context.Context, rt *channelRuntime) {
 	if rt.decrypt == nil {
 		return
@@ -29,6 +33,17 @@ func (m *Manager) launchDecrypt(ctx context.Context, rt *channelRuntime) {
 				if err == nil {
 					m.afterConversion(rt)
 				}
+			},
+			VODServed: rt.vod.done(),
+			VODStarts: func() map[string]float64 {
+				vodCI := rt.VODIndex()
+				if vodCI == nil {
+					return nil
+				}
+				return vodStarts(vodCI.Snapshot())
+			},
+			FetchBack: func(ctx context.Context, tasks []*queue.SegmentTask) []*queue.SegmentTask {
+				return m.fetchBack(ctx, rt, tasks)
 			},
 		})
 	}()

@@ -67,6 +67,47 @@ func rotatedVideoSegment(t *testing.T, def, rotation cenc.Key) []byte {
 	return seg
 }
 
+// plannedRefetch returns what r's refetch plans against starts, as Run
+// hands it to a FetchBack that stores nothing, so every record stays. With
+// the VOD served, Run plans once at start and once more for the wake-up
+// AddKeys sends, and the second plan ends it before any hand-over. That
+// AddKeys adds no key.
+func plannedRefetch(t *testing.T, r *dashdecrypt.Registry, starts map[string]float64) []*queue.SegmentTask {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	served := make(chan struct{})
+	close(served)
+	plans := 0
+	var got []*queue.SegmentTask
+	r.AddKeys(nil, nil)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.Run(ctx, dashdecrypt.Hooks{
+			Exclusive: func(_ context.Context, fn func() error) error { return fn() },
+			Settled:   func(dashdecrypt.ASKey, error) {},
+			VODServed: served,
+			VODStarts: func() map[string]float64 {
+				if plans++; plans == 2 {
+					cancel()
+				}
+				return starts
+			},
+			FetchBack: func(_ context.Context, tasks []*queue.SegmentTask) []*queue.SegmentTask {
+				got = tasks
+				return nil
+			},
+		})
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the refetch did not plan twice")
+	}
+	return got
+}
+
 // A refetch into a VOD stores a withheld segment without ending its record,
 // which the VOD ends once it has republished naming it; a live ingest that
 // stores a withheld segment after all ends the record there and then.
@@ -106,14 +147,14 @@ func TestDASHDecryptRefetchLeavesTheRecord(t *testing.T) {
 				t.Fatalf("Outcome = %+v, want refused at decrypt", out)
 			}
 			reg.AddKeys([]cenc.Key{rotation}, nil)
-			if got := reg.PlanRefetch(nil); len(got) != 1 || got[0].RepKey() != task.RepKey() || got[0].SegNo != task.SegNo {
-				t.Fatalf("PlanRefetch = %+v, want the withheld segment", got)
+			if got := plannedRefetch(t, reg, nil); len(got) != 1 || got[0].RepKey() != task.RepKey() || got[0].SegNo != task.SegNo {
+				t.Fatalf("planned refetch = %+v, want the withheld segment", got)
 			}
 
 			if out := in.Store(t.Context(), task, slices.Clone(seg)); !out.Stored {
 				t.Fatalf("Outcome = %+v with the key held, want stored", out)
 			}
-			if got := len(reg.PlanRefetch(nil)) == 1; got != tc.recorded {
+			if got := len(plannedRefetch(t, reg, nil)) == 1; got != tc.recorded {
 				t.Errorf("segment still recorded after it was stored: %v, want %v", got, tc.recorded)
 			}
 		})
