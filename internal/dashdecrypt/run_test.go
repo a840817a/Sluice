@@ -59,33 +59,46 @@ func awaitSettlement(t *testing.T, settled <-chan settlement) settlement {
 	}
 }
 
-// heldRegistryLock names a lock of r that is held, or is "" if none is: the
-// converter calls settled outside all of them.
+// heldRegistryLock names a lock of r that its caller holds, or is "" if it
+// holds none: a hook (settled, FetchBack) is called outside all of them.
+// Each lock is taken from another goroutine. One that another of Run's
+// goroutines holds for a moment (the converter listing, the flusher) is
+// taken once released; one the caller holds is never taken while the caller
+// waits here. A TryLock cannot tell the two apart and failed at random.
 func heldRegistryLock(r *Registry, as ASKey) string {
-	if !r.mu.TryLock() {
+	if !takes(r.mu.Lock, r.mu.Unlock) {
 		return "mu"
 	}
-	r.mu.Unlock()
-	if !r.locksMu.TryLock() {
+	if !takes(r.locksMu.Lock, r.locksMu.Unlock) {
 		return "locksMu"
 	}
-	r.locksMu.Unlock()
 	r.locksMu.Lock()
 	l, il := r.locks[as], r.initLocks[as]
 	r.locksMu.Unlock()
-	if l != nil {
-		if !l.TryLock() {
-			return "the AdaptationSet lock"
-		}
-		l.Unlock()
+	if l != nil && !takes(l.Lock, l.Unlock) {
+		return "the AdaptationSet lock"
 	}
-	if il != nil {
-		if !il.TryLock() {
-			return "the init lock"
-		}
-		il.Unlock()
+	if il != nil && !takes(il.Lock, il.Unlock) {
+		return "the init lock"
 	}
 	return ""
+}
+
+// takes reports whether another goroutine takes a lock within two seconds.
+// One that does not keeps waiting and releases it once it gets it.
+func takes(lock, unlock func()) bool {
+	got := make(chan struct{})
+	go func() {
+		lock()
+		close(got)
+		unlock()
+	}()
+	select {
+	case <-got:
+		return true
+	case <-time.After(2 * time.Second):
+		return false
+	}
 }
 
 // A converted AdaptationSet is settled once it is swapped in and nothing of
