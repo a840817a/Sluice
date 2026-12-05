@@ -385,7 +385,7 @@ func (m *Manager) start(parentCtx context.Context, id string, cfg Config) (*chan
 
 	m.mu.Lock()
 	m.runtimes[id] = rt
-	m.launchConversions(lifecycleCtx, rt)
+	m.launchDecrypt(lifecycleCtx, rt)
 
 	// Segments withheld for keys that are held now, added while the channel
 	// was stopped or not yet fetched into its VOD, are fetched once it
@@ -516,19 +516,13 @@ func (m *Manager) stop(id string) error {
 	return nil
 }
 
-// closeStores stops the runtime's key cache writing to disk and writes the
-// withheld segments its decryption recorded. It runs after
+// closeStores stops the runtime's key cache writing to disk. It runs after
 // the runtime's goroutines are joined, since a VOD transition they ran may
 // still have needed a durable key checkpoint; a player's key request is not
 // one of them and can still be running.
 func (rt *channelRuntime) closeStores() {
 	if rt.keys != nil {
 		rt.keys.Close()
-	}
-	// The withheld segments ingest recorded up to its last segment, which
-	// the flusher may have stopped before.
-	if rt.decrypt != nil {
-		rt.decrypt.Flush()
 	}
 }
 

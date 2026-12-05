@@ -7,9 +7,9 @@ package dashdecrypt
 // The record changes on ingest's path, once per withheld segment, so it is
 // kept in memory (Registry.records), where recording a segment costs the
 // same however many are recorded, and written by Flush outside every lock
-// ingest takes: from RunFlusher, at most once an interval that grows with
-// the file (flushDelay), when the channel stops, and at once when a VOD
-// settles it. A crash loses at most the last interval's changes: a segment
+// ingest takes: from runFlusher, at most once an interval that grows with
+// the file (flushDelay), when Run or the ingest that records it stops, and
+// at once when a VOD settles it. A crash loses at most the last interval's changes: a segment
 // withheld then is not fetched into a later VOD, one a live poll stored
 // then is found on disk.
 
@@ -297,25 +297,6 @@ func (r *Registry) loadWithheld(as ASKey, st asState) {
 	}
 }
 
-// BoundWithheld bounds the withheld records by the channel's retention: a
-// segment leaves the record once the index has let go of the media time
-// it plays at, or of its whole period (SegmentStored). A channel whose
-// index deletes the segments it ages out sets it, since a VOD of it never
-// holds what it aged out; one that keeps every segment, whose VOD holds all
-// of it, does not. Call it before ingest runs.
-//
-// n is only a safety cap per representation, past which the oldest
-// withheld are dropped with a warning: it must exceed what the index can
-// hold. Withheld segments commit nothing, so they push no stored segment
-// out of the ring, and while nothing in the period stores, nothing expires
-// by time either: the VOD holds the stored segments before such a run, and
-// dropping the oldest of the run leaves a hole after them.
-func (r *Registry) BoundWithheld(n int) {
-	r.mu.Lock()
-	r.bound = n
-	r.mu.Unlock()
-}
-
 // timing returns when task's segment, fetched as data, starts in its
 // track's clock: its tfdt and the timescale of its track's init, from the
 // stored init, or the refused one addRep read. The timescale is 0 when
@@ -389,7 +370,7 @@ func (r *Registry) withhold(task *queue.SegmentTask, data []byte, kids []cenc.KI
 }
 
 // SegmentStored reports that a live ingest stored task's segment. A
-// withheld record of it ends: it is stored after all. Under BoundWithheld,
+// withheld record of it ends: it is stored after all. Under a bound (Open),
 // the records of task's period and of every other period with records are
 // also trimmed by retainedSince, which says, for a period, the media time
 // in seconds before which the index has let its segments go, +Inf once it
@@ -515,7 +496,7 @@ func byRepThenSegment(a, b *queue.SegmentTask) int {
 // segments by, of any segment the VOD publishes in it, of any
 // AdaptationSet; a period the VOD publishes nothing of is absent.
 //
-// An unbounded registry (BoundWithheld) returns all of them, and
+// An unbounded registry (Open) returns all of them, and
 // ignores vodStarts: its VOD holds everything the channel stored. A
 // bounded one, whose index deleted what it aged out, holds nothing of a
 // period before the oldest segment the VOD publishes, so of a period, the
@@ -729,7 +710,7 @@ func (r *Registry) writeAS(as ASKey) (int, error) {
 	return n, nil
 }
 
-// flushDelay is how long RunFlusher waits after a Flush that wrote at most
+// flushDelay is how long runFlusher waits after a Flush that wrote at most
 // size bytes to one file: flushInterval, plus as much again for each
 // flushBytesPerInterval it wrote, up to maxFlushDelay. A record grown large
 // is rewritten less often, at the cost of more of it lost to a crash.
@@ -740,7 +721,7 @@ func flushDelay(size int64) time.Duration {
 
 var (
 	// flushInterval is the shortest time between two Flushes of
-	// RunFlusher.
+	// runFlusher.
 	flushInterval = time.Second
 	// maxFlushDelay is the longest.
 	maxFlushDelay = 30 * time.Second
@@ -748,9 +729,9 @@ var (
 
 const flushBytesPerInterval = 512 << 10
 
-// RunFlusher writes what changed (Flush) until ctx ends, and once more
+// runFlusher writes what changed (Flush) until ctx ends, and once more
 // then, waiting flushDelay between two Flushes.
-func (r *Registry) RunFlusher(ctx context.Context) {
+func (r *Registry) runFlusher(ctx context.Context) {
 	t := time.NewTimer(flushInterval)
 	defer t.Stop()
 	for {

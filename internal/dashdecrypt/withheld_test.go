@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/a840817a/sluice/internal/cenc"
 	"github.com/a840817a/sluice/internal/queue"
@@ -162,6 +163,14 @@ func recordedOf(r *Registry, as ASKey, rep string) []uint64 {
 
 func recorded(r *Registry) []uint64 { return recordedOf(r, ASKey{"p0", "0"}, "v0") }
 
+// bounded bounds r's withheld records as Open does when given bound.
+func bounded(r *Registry, bound int) *Registry {
+	r.mu.Lock()
+	r.bound = bound
+	r.mu.Unlock()
+	return r
+}
+
 // Under a channel's retention, withheld records follow what the index
 // keeps, by media time: a store anywhere trims every period's records to
 // the window the index reports for it, also those of an AdaptationSet
@@ -170,8 +179,7 @@ func recorded(r *Registry) []uint64 { return recordedOf(r, ASKey{"p0", "0"}, "v0
 // AdaptationSets. Without records nothing asks the index, and without the
 // bound a store ends only its own segment's record.
 func TestWithheldFollowsRetentionByTime(t *testing.T) {
-	r := decryptedVideo(t, t.TempDir(), videoKey)
-	r.BoundWithheld(1000)
+	r := bounded(decryptedVideo(t, t.TempDir(), videoKey), 1000)
 	asked := 0
 	since := map[string]float64{}
 	retainedSince := func(p string) (float64, bool) {
@@ -224,8 +232,7 @@ func TestWithheldFollowsRetentionByTime(t *testing.T) {
 
 // The bound per representation keeps the most recently withheld.
 func TestWithheldKeepsAtMostTheBound(t *testing.T) {
-	r := decryptedVideo(t, t.TempDir(), videoKey)
-	r.BoundWithheld(5)
+	r := bounded(decryptedVideo(t, t.TempDir(), videoKey), 5)
 	withholdN(t, r, 1, 1000)
 	if got := recorded(r); !slices.Equal(got, []uint64{996, 997, 998, 999, 1000}) {
 		t.Errorf("after 1000 withheld segments: recorded %v, want the last 5", got)
@@ -304,9 +311,9 @@ func TestFlushRetriesAFailedWrite(t *testing.T) {
 	}
 }
 
-// RunFlusher writes changes while it runs and once more when it stops, and
-// a large record is written less often.
-func TestRunFlusher(t *testing.T) {
+// Run writes changes to the withheld records while it runs and once more
+// when it stops, and a large record is written less often.
+func TestRunWritesWithheldRecords(t *testing.T) {
 	if d := flushDelay(0); d != flushInterval {
 		t.Errorf("flushDelay(0) = %v, want %v", d, flushInterval)
 	}
@@ -318,14 +325,23 @@ func TestRunFlusher(t *testing.T) {
 	}
 	dir := t.TempDir()
 	r := decryptedVideo(t, dir, videoKey)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { r.RunFlusher(ctx); close(done) }()
+	statePath := filepath.Join(v0Loc(dir).ASDir(), StateFileName)
+	_, stop := runConverter(t, r, nil, run, nil)
 	withholdN(t, r, 3, 3)
-	cancel()
-	<-done
-	if raw, _ := os.ReadFile(filepath.Join(v0Loc(dir).ASDir(), StateFileName)); !bytes.Contains(raw, []byte(`"number":3`)) {
-		t.Errorf("RunFlusher stopped without writing:\n%s", raw)
+	deadline := time.Now().Add(5 * flushInterval)
+	for {
+		if raw, _ := os.ReadFile(statePath); bytes.Contains(raw, []byte(`"number":3`)) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Run did not write a withheld segment while it ran")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	withholdN(t, r, 4, 4)
+	stop()
+	if raw, _ := os.ReadFile(statePath); !bytes.Contains(raw, []byte(`"number":4`)) {
+		t.Errorf("Run stopped without writing:\n%s", raw)
 	}
 }
 
@@ -450,8 +466,7 @@ func planned(tasks []*queue.SegmentTask) []string {
 // differently, so an AdaptationSet the VOD publishes nothing of is judged
 // by the period's other ones.
 func TestPlanRefetchBoundedByVODStart(t *testing.T) {
-	r := decryptedVideo(t, t.TempDir(), videoKey)
-	r.BoundWithheld(1000)
+	r := bounded(decryptedVideo(t, t.TempDir(), videoKey), 1000)
 	video, audio, gone := ASKey{"p", "0"}, ASKey{"p", "1"}, ASKey{"gone", "0"}
 	// Video: 30 is an old block; 48 and 49 lead up to 50, 47 of unknown
 	// duration (start == end) before them; 60 trails; 61 has no timing.
