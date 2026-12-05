@@ -3,7 +3,6 @@ package httpapi
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"path/filepath"
 
@@ -71,14 +70,7 @@ func NewGateway(ctx context.Context, cfg config.Config, opts GatewayOptions) (*G
 		manager.SetOnVODReady(opts.OnVODReady)
 	}
 	srv := NewServer(cfg, manager)
-	// Before any channel starts: clear the temp files and settle the state of
-	// the Exports a crash or a stop interrupted. A failure here is not worth
-	// refusing to start for; it is logged and the Exports it concerns stay
-	// as they were.
-	if err := manager.RecoverExports(); err != nil {
-		slog.Warn("recovering interrupted exports", "err", err)
-	}
-	manager.StartEnabled(ctx)
+	manager.Boot(ctx)
 
 	// --- HTTP routing ---
 	adminSrv := NewAdminServer(ctx, manager)

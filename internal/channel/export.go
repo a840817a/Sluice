@@ -78,16 +78,29 @@ func (m *Manager) StartExport(id string, sel export.Selection) (export.Job, erro
 	return m.exports.Start(id, m.exportView(m.running(id)), sel)
 }
 
-// Exports is the runner of every channel's Exports. Exports outlive their
+// ExportCatalogue is what the admin API may do with Exports once they
+// exist: list, read, cancel, delete and download them. Starting one goes
+// through StartExport; recovering and shutting down are the Manager's.
+type ExportCatalogue interface {
+	List(channelID string) []export.Job
+	Get(id string) (export.Job, bool)
+	Cancel(id string) error
+	Delete(id string) error
+	File(id string) (string, export.Job, error)
+}
+
+var _ ExportCatalogue = (*export.Runner)(nil)
+
+// Exports is the catalogue of every channel's Exports. Exports outlive their
 // channel, so a deleted channel's are listed and downloadable through it.
 // Starting one goes through StartExport, which holds the channel's lock.
-func (m *Manager) Exports() *export.Runner { return m.exports }
+func (m *Manager) Exports() ExportCatalogue { return m.exports }
 
-// RecoverExports cleans up the Exports a crash or a stop left behind. It runs
+// recoverExports cleans up the Exports a crash or a stop left behind. It runs
 // before any channel starts. Recover files every Export under its channel
 // ID; those of a channel deleted before this start must not become the
 // latest of a new one.
-func (m *Manager) RecoverExports() error { return m.exports.Recover(m.hasChannel) }
+func (m *Manager) recoverExports() error { return m.exports.Recover(m.hasChannel) }
 
 // latestExport is the channel's newest Export in any state, read from memory.
 func (m *Manager) latestExport(id string) *export.Job {

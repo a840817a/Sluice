@@ -2,13 +2,16 @@ package channel
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	gocfg "github.com/a840817a/sluice/internal/config"
+	"github.com/a840817a/sluice/internal/export"
 )
 
 // configForTest returns a gateway config rooted at a temp data dir, so a
@@ -277,7 +280,7 @@ func TestStartEnabledStartsWhatTheStoreEnables(t *testing.T) {
 		}
 	}
 
-	m.StartEnabled(context.Background())
+	m.startEnabled(context.Background())
 
 	if m.running("on") == nil {
 		t.Error("an enabled channel was not started")
@@ -304,5 +307,42 @@ func TestCreateRejectsAnInvalidID(t *testing.T) {
 	}
 	if err := m.Create(context.Background(), "ok_ID-1", deadChannel()); err != nil {
 		t.Errorf("Create of a valid ID: %v", err)
+	}
+}
+
+// Boot settles the Exports a crash left behind and starts what the store
+// enables. Whether recovery runs before the channels start is not observable
+// from outside: a started VOD channel does not touch the Export files.
+func TestBootRecoversExportsBeforeStartingChannels(t *testing.T) {
+	dataDir := t.TempDir()
+	const id = "00000000-0000-4000-8000-000000000001"
+	dir := filepath.Join(dataDir, "c", "exports")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(export.Job{
+		ID: id, ChannelID: "c", State: export.StateRunning, CreatedAt: time.Now(),
+		Selection: export.Selection{VideoRep: "v"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, id+".json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := newTestManager(t, gocfgFor(dataDir))
+	t.Cleanup(m.StopAll)
+	if err := m.store.Put("c", deadChannel()); err != nil {
+		t.Fatal(err)
+	}
+
+	m.Boot(context.Background())
+
+	j, ok := m.exports.Get(id)
+	if !ok || j.State != export.StateFailed || j.Error == nil || j.Error.Code != export.CodeGatewayRestarted {
+		t.Errorf("the interrupted Export = %s %+v, want failed gateway_restarted", j.State, j.Error)
+	}
+	if m.running("c") == nil {
+		t.Error("the enabled channel was not started")
 	}
 }

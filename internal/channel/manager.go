@@ -288,12 +288,24 @@ func (m *Manager) SetOnVODReady(fn func(channelID string)) {
 	m.mu.Unlock()
 }
 
-// StartEnabled starts every enabled channel in the store. It is how the
-// gateway brings its channels up at boot. A channel that fails to start, or
+// startEnabled starts every enabled channel in the store. A channel that fails to start, or
 // whose stored ID is not a valid channel ID — the store file can be edited by
 // hand — is logged and skipped, so one bad channel does not keep the others
 // down.
-func (m *Manager) StartEnabled(ctx context.Context) {
+// Boot brings the Manager up: it settles the Exports a crash or a stop
+// left behind, then starts every enabled channel. Recovery comes first,
+// before any channel starts: it clears the temp files and settles the state
+// of the Exports a crash or a stop interrupted. A failure there is not worth
+// refusing to start for; it is logged and the Exports it concerns stay as
+// they were.
+func (m *Manager) Boot(ctx context.Context) {
+	if err := m.recoverExports(); err != nil {
+		slog.Warn("recovering interrupted exports", "err", err)
+	}
+	m.startEnabled(ctx)
+}
+
+func (m *Manager) startEnabled(ctx context.Context) {
 	for id, cfg := range m.store.List() {
 		if !cfg.Enabled {
 			continue
@@ -318,7 +330,7 @@ func (m *Manager) StartEnabled(ctx context.Context) {
 // start launches all goroutines for a channel. Idempotent: if already running,
 // the existing runtime is returned unchanged. id's operation lock must be held,
 // and cfg must be the channel's stored configuration: every entry point that
-// calls it (Create, StartEnabled, the restarts) persists first.
+// calls it (Create, startEnabled, the restarts) persists first.
 //
 // The order here carries meaning that is easy to break: the ingest machinery is
 // built before the runtime that publishes it, the runtime is registered before

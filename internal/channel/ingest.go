@@ -431,7 +431,7 @@ func (m *Manager) launchIngest(sourceCtx, poolCtx, processorCtx context.Context,
 	ingest.launch(&rt.wg,
 		func() { pl.pool.Run(poolCtx) },
 		func() { pl.processor.Run(processorCtx, pl.pool) },
-		func() { m.superviseSource(sourceCtx, rt, cfg) },
+		func() { m.superviseSource(sourceCtx, rt) },
 	)
 	rt.wg.Add(1)
 	go func() { defer rt.wg.Done(); m.awaitStaticOrigin(sourceCtx, rt) }()
@@ -488,7 +488,7 @@ func staticIngestVisible(originFinished, autoVODAllowed bool) bool {
 
 // superviseSource runs the channel's source, restarting it with backoff until
 // the context is cancelled or ingestion completes.
-func (m *Manager) superviseSource(ctx context.Context, rt *channelRuntime, cfg Config) {
+func (m *Manager) superviseSource(ctx context.Context, rt *channelRuntime) {
 	backoff := 2 * time.Second
 	for {
 		err := rt.Source.Run(ctx)
@@ -522,9 +522,6 @@ func (m *Manager) superviseSource(ctx context.Context, rt *channelRuntime, cfg C
 					backoff *= 2
 				}
 				continue
-			}
-			if cfg.IsVOD {
-				return
 			}
 			// awaitStaticOrigin may have promoted the channel already.
 			if from, ok := rt.modes.PromoteStatic(); ok || from == ModeStaticIngesting {
