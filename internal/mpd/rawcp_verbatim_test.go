@@ -83,12 +83,12 @@ func TestRawCPsKeepTheSourceSpelling(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse: %v", err)
 			}
-			raws := p.Periods[0].AdaptationSets[0].RawCPs
-			if len(raws) != 1 {
-				t.Fatalf("got %d RawCPs, want 1: %q", len(raws), raws)
+			cps := p.Periods[0].AdaptationSets[0].ParsedContentProtections
+			if len(cps) != 1 {
+				t.Fatalf("got %d ContentProtections, want 1: %+v", len(cps), cps)
 			}
-			if raws[0] != tc.wantRaw {
-				t.Errorf("RawCPs[0]:\n got  %s\n want %s", raws[0], tc.wantRaw)
+			if cps[0].RawXML != tc.wantRaw {
+				t.Errorf("RawXML:\n got  %s\n want %s", cps[0].RawXML, tc.wantRaw)
 			}
 		})
 	}

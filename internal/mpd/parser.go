@@ -64,30 +64,19 @@ type Accessibility struct {
 
 // ParsedAdaptationSet is one AdaptationSet.
 type ParsedAdaptationSet struct {
-	ID                 string
-	MediaType          MediaType
-	MimeType           string
-	Lang               string
-	BaseURL            string   // primary <BaseURL>
-	AltBaseURLs        []string // fallback <BaseURL> elements (index 1+)
-	ContentProtections []gompeg.Descriptor
+	ID          string
+	MediaType   MediaType
+	MimeType    string
+	Lang        string
+	BaseURL     string   // primary <BaseURL>
+	AltBaseURLs []string // fallback <BaseURL> elements (index 1+)
 	// Roles are the source's <Role> elements (e.g. subtitle, main).
 	Roles []*gompeg.Descriptor
 	// Accessibility holds the source's <Accessibility> elements (audio
 	// description, CEA-608 caption signalling). go-mpd does not model them.
 	Accessibility []Accessibility
-	// RawCPs holds the source bytes of each ContentProtection element, so
-	// namespace-prefixed attributes and children (cenc:default_KID, cenc:pssh,
-	// mspr:pro) keep their literal prefixes: DRM tools match on them.
-	// Indexed in the same order as ContentProtections. Only the
-	// AdaptationSet's own elements are here; a Representation's are on the
-	// Representation.
-	//
-	// A prefix the element borrows from an ancestor is declared on the
-	// element itself, unless it is cenc or mspr bound to NamespaceCENC or
-	// NamespaceMSPR: the documents RawCPs are written into declare those two
-	// on their root.
-	RawCPs                   []string
+	// ParsedContentProtections are the AdaptationSet's own ContentProtection
+	// elements; a Representation's are on the Representation.
 	ParsedContentProtections []ParsedContentProtection
 	Representations          []*ParsedRepresentation
 
@@ -100,13 +89,13 @@ type ParsedAdaptationSet struct {
 }
 
 // Protected reports whether as or any of its Representations carries
-// ContentProtection, in any of the forms the parser keeps it.
+// ContentProtection.
 func (as *ParsedAdaptationSet) Protected() bool {
-	if len(as.ContentProtections) > 0 || len(as.RawCPs) > 0 || len(as.ParsedContentProtections) > 0 {
+	if len(as.ParsedContentProtections) > 0 {
 		return true
 	}
 	for _, rep := range as.Representations {
-		if len(rep.RawCPs) > 0 || len(rep.ParsedContentProtections) > 0 {
+		if len(rep.ParsedContentProtections) > 0 {
 			return true
 		}
 	}
@@ -131,9 +120,8 @@ type ParsedRepresentation struct {
 	// SegBase overrides AS-level if present.
 	SegBase *ParsedSegmentBase
 
-	// RawCPs and ParsedContentProtections are the Representation's own
-	// ContentProtection elements, kept as ParsedAdaptationSet keeps its own.
-	RawCPs                   []string
+	// ParsedContentProtections are the Representation's own ContentProtection
+	// elements.
 	ParsedContentProtections []ParsedContentProtection
 }
 
@@ -158,7 +146,15 @@ type ParsedContentProtection struct {
 	DefaultKID  string
 	PSSHs       []string
 	MSPRPros    []string
-	RawXML      string
+	// RawXML is the source bytes of the element, so namespace-prefixed
+	// attributes and children (cenc:default_KID, cenc:pssh, mspr:pro) keep
+	// their literal prefixes: DRM tools match on them.
+	//
+	// A prefix the element borrows from an ancestor is declared on the
+	// element itself, unless it is cenc or mspr bound to NamespaceCENC or
+	// NamespaceMSPR: the documents RawXML is written into declare those two
+	// on their root.
+	RawXML string
 }
 
 // ParsedSegmentTemplate holds the info needed to compute segment URLs and numbers.
@@ -579,9 +575,7 @@ func parseAdaptationSet(as *gompeg.AdaptationSet, idx int, rawCPs rawASCPs, ext 
 	pas := &ParsedAdaptationSet{
 		ID:                       fmt.Sprintf("%d", idx),
 		MimeType:                 as.MimeType,
-		ContentProtections:       as.ContentProtections,
 		Roles:                    as.Role,
-		RawCPs:                   rawCPs.AS,
 		ParsedContentProtections: parseRawContentProtections(rawCPs.AS),
 	}
 	if as.Lang != nil {
@@ -611,7 +605,6 @@ func parseAdaptationSet(as *gompeg.AdaptationSet, idx int, rawCPs rawASCPs, ext 
 		}
 		pr := parseRepresentation(&rep, as.MimeType, extRep)
 		if i < len(rawCPs.Reps) && len(rawCPs.Reps[i]) > 0 {
-			pr.RawCPs = rawCPs.Reps[i]
 			pr.ParsedContentProtections = parseRawContentProtections(rawCPs.Reps[i])
 		}
 		pas.Representations = append(pas.Representations, pr)
@@ -809,9 +802,9 @@ type rawASCPs struct {
 
 // extractRawContentProtections returns the ContentProtection elements of
 // each AdaptationSet in document order, each one as its source bytes (see
-// ParsedAdaptationSet.RawCPs). An element is kept only where go-mpd models
+// ParsedContentProtection.RawXML). An element is kept only where go-mpd models
 // one, as a child of an AdaptationSet or of a Representation, so these lists
-// line up with go-mpd's ContentProtections; one nested deeper is dropped.
+// line up with the elements go-mpd models; one nested deeper is dropped.
 //
 // The bytes are sliced from the source rather than re-encoded: encoding/xml
 // cannot write a prefix, so a round trip turns cenc:default_KID into

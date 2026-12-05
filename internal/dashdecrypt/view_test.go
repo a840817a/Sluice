@@ -98,9 +98,9 @@ func TestServeStripsRepresentationContentProtection(t *testing.T) {
 	p := fixtureMPD(t)
 	video := p.Periods[0].AdaptationSets[0]
 	for _, rep := range video.Representations {
-		rep.RawCPs, rep.ParsedContentProtections = video.RawCPs, video.ParsedContentProtections
+		rep.ParsedContentProtections = video.ParsedContentProtections
 	}
-	video.ContentProtections, video.RawCPs, video.ParsedContentProtections = nil, nil, nil
+	video.ParsedContentProtections = nil
 	if !video.Protected() {
 		t.Fatal("Representation-level ContentProtection does not count as protected")
 	}
@@ -111,7 +111,7 @@ func TestServeStripsRepresentationContentProtection(t *testing.T) {
 	if r.Serve(p).Periods[0].AdaptationSets[0].Protected() {
 		t.Error("the decrypted video AdaptationSet still carries Representation-level ContentProtection")
 	}
-	if len(video.Representations[0].RawCPs) == 0 {
+	if len(video.Representations[0].ParsedContentProtections) == 0 {
 		t.Error("the source MPD was modified")
 	}
 }

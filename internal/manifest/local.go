@@ -52,7 +52,7 @@ type localPeriod struct {
 // (cenc:default_KID, cenc:pssh, mspr:pro), which is the same reason the
 // served manifest re-injects them, so the parser's preserved source text is
 // written through untouched. It relies on the root declaring cenc and mspr,
-// as imdp.ParsedAdaptationSet.RawCPs requires.
+// as imdp.ParsedContentProtection.RawXML requires.
 type localAS struct {
 	MimeType string     `xml:"mimeType,attr,omitempty"`
 	Lang     string     `xml:"lang,attr,omitempty"`
@@ -149,7 +149,7 @@ func GenerateLocalMPD(orig *imdp.ParsedMPD, snap index.Snapshot, channelDir stri
 			las := localAS{
 				MimeType: origAS.MimeType,
 				Lang:     origAS.Lang,
-				RawCPs:   strings.Join(origAS.RawCPs, "\n"),
+				RawCPs:   rawXMLs(origAS.ParsedContentProtections),
 			}
 			for _, origRep := range origAS.Representations {
 				segs := snap.Published(origPeriod.ID, origAS.ID, origRep.ID)
@@ -175,7 +175,7 @@ func GenerateLocalMPD(orig *imdp.ParsedMPD, snap index.Snapshot, channelDir stri
 					Height:      origRep.Height,
 					Bandwidth:   origRep.Bandwidth,
 					Codecs:      origRep.Codecs,
-					RawCPs:      strings.Join(origRep.RawCPs, "\n"),
+					RawCPs:      rawXMLs(origRep.ParsedContentProtections),
 					SegmentList: sl,
 				})
 			}
@@ -256,4 +256,13 @@ func relativeToChannel(p, channelDir string) (string, error) {
 		return "", fmt.Errorf("local manifest: %w", err)
 	}
 	return rel, nil
+}
+
+// rawXMLs joins the source bytes of cps, one element per line.
+func rawXMLs(cps []imdp.ParsedContentProtection) string {
+	raws := make([]string, len(cps))
+	for i, cp := range cps {
+		raws[i] = cp.RawXML
+	}
+	return strings.Join(raws, "\n")
 }
