@@ -36,13 +36,11 @@ import (
 type ingestPipeline struct {
 	index   *index.ChannelIndex
 	headers *fetch.AtomicHeaders
-	// origin makes every request for the channel's video: the source, the
-	// fetch pool and the key cache share it.
-	origin    *fetch.Origin
-	broker    *queue.Broker
-	pool      *fetch.Pool
-	processor *pipeline.Processor
-	progress  *progress.Counters
+	// fetchStore fetches and stores what the source discovers. Its origin
+	// makes every request for the channel's video: the source, the fetch
+	// pool and the key cache share it.
+	fetchStore
+	progress *progress.Counters
 
 	// The ingest driver for this channel's protocol. Exactly one of watcher and
 	// hls is non-nil, and source is whichever it is; keys exists only for HLS.
@@ -52,6 +50,72 @@ type ingestPipeline struct {
 	keys    *hlskey.Cache
 	// decrypt exists only for a DASH channel in key mode decrypt.
 	decrypt *dashdecrypt.Registry
+}
+
+// fetchStore is the machinery that fetches a channel's segment tasks from
+// the origin and stores them into an index: the queue, the fetch pool and
+// the processor. It has no source; what is pushed onto its broker is all
+// it fetches.
+type fetchStore struct {
+	origin    *fetch.Origin
+	broker    *queue.Broker
+	pool      *fetch.Pool
+	processor *pipeline.Processor
+}
+
+// newFetchStore builds a fetchStore for channel id that stores into ci and
+// sends headers with every request. It sets no protection and no progress:
+// those are its caller's.
+func newFetchStore(chGwCfg gocfg.Config, id string, ci *index.ChannelIndex, headers *fetch.AtomicHeaders) fetchStore {
+	broker := queue.NewBroker(4096)
+	// Every request for the channel's video carries its headers and the
+	// gateway auth header, whatever host it goes to (ADR-0009).
+	origin := fetch.NewOrigin(headers, chGwCfg.Origin.AuthHeader, chGwCfg.Origin.AuthValue)
+	fetcher := fetch.NewFetcher(nil, origin, chGwCfg.Worker.MaxSegmentBytes, chGwCfg.Worker.SegmentTimeout)
+	return fetchStore{
+		origin:    origin,
+		broker:    broker,
+		pool:      fetch.NewPool(fetcher, broker, chGwCfg.Worker.FetchWorkers),
+		processor: pipeline.NewProcessor(chGwCfg, id, ci, broker),
+	}
+}
+
+// fetchAll pushes tasks onto f's broker, waits until every one reached a
+// terminal state, then stops the pool and waits for the pool and the
+// processor to exit. Its goroutines are counted in wg. It returns false if
+// ctx ended first.
+//
+// The pool runs under a child of ctx that fetchAll cancels to stop it. The
+// processor runs under ctx and is not cancelled: it finishes its last
+// result and exits once the pool has stopped.
+func (f fetchStore) fetchAll(ctx context.Context, wg *sync.WaitGroup, tasks []*queue.SegmentTask) bool {
+	poolCtx, poolCancel := context.WithCancel(ctx)
+	defer poolCancel()
+	// running is not wg: the caller may itself be counted there, so waiting
+	// on wg would deadlock.
+	var running sync.WaitGroup
+	running.Add(2)
+	exited := make(chan struct{})
+	wg.Add(3)
+	go func() { defer wg.Done(); defer running.Done(); f.pool.Run(poolCtx) }()
+	go func() { defer wg.Done(); defer running.Done(); f.processor.Run(ctx, f.pool) }()
+	go func() { defer wg.Done(); running.Wait(); close(exited) }()
+
+	for _, t := range tasks {
+		if !f.broker.PushPreserving(ctx, t) {
+			return false
+		}
+	}
+	if !awaitIdle(ctx, f.broker) {
+		return false
+	}
+	poolCancel()
+	select {
+	case <-exited:
+		return ctx.Err() == nil
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // channelGatewayConfig merges gateway defaults with this channel's settings.
@@ -132,14 +196,7 @@ func newIngestPipeline(gwCfg gocfg.Config, id string, cfg Config, decrypt *dashd
 	// One provider shared by the fetcher, the watcher and the key cache, so a
 	// credential rotation applied via UpdateConfig reaches all three at once.
 	headers := fetch.NewAtomicHeaders(HeaderMap(cfg.FetchHeaders))
-
-	broker := queue.NewBroker(4096)
-	// Every request for the channel's video carries its headers and the
-	// gateway auth header, whatever host it goes to (ADR-0009).
-	origin := fetch.NewOrigin(headers, chGwCfg.Origin.AuthHeader, chGwCfg.Origin.AuthValue)
-	fetcher := fetch.NewFetcher(nil, origin, chGwCfg.Worker.MaxSegmentBytes, chGwCfg.Worker.SegmentTimeout)
-	pool := fetch.NewPool(fetcher, broker, chGwCfg.Worker.FetchWorkers)
-	processor := pipeline.NewProcessor(chGwCfg, id, ci, broker)
+	fs := newFetchStore(chGwCfg, id, ci, headers)
 
 	// Progress counts from this start onwards, so the segments the rebuild
 	// restored from disk are seeded in rather than re-counted as fresh work.
@@ -147,17 +204,14 @@ func newIngestPipeline(gwCfg gocfg.Config, id string, cfg Config, decrypt *dashd
 	// this run, and treating them as such would render an absurd rate and ETA.
 	prog := progress.New()
 	prog.SeedStored(storedSegments(ci))
-	processor.SetProgress(prog)
+	fs.processor.SetProgress(prog)
 
 	p := &ingestPipeline{
-		index:     ci,
-		headers:   headers,
-		origin:    origin,
-		broker:    broker,
-		pool:      pool,
-		processor: processor,
-		progress:  prog,
-		decrypt:   decrypt,
+		index:      ci,
+		headers:    headers,
+		fetchStore: fs,
+		progress:   prog,
+		decrypt:    decrypt,
 	}
 	p.attachSource(id, cfg, chGwCfg)
 	return p
@@ -332,10 +386,16 @@ func (c *channelIngest) StopAdmission(ctx context.Context) (*imdp.ParsedMPD, boo
 // AwaitDrain polls the broker for idleness. An idle broker is stronger than an
 // empty queue: it also excludes a fetch, result, or write still in flight.
 func (c *channelIngest) AwaitDrain(ctx context.Context) bool {
+	return awaitIdle(ctx, c.broker)
+}
+
+// awaitIdle polls broker every drainCheckInterval until it is idle, and
+// reports whether it got there before ctx ended.
+func awaitIdle(ctx context.Context, broker *queue.Broker) bool {
 	ticker := time.NewTicker(drainCheckInterval)
 	defer ticker.Stop()
 	for {
-		if c.broker.Idle() {
+		if broker.Idle() {
 			return ctx.Err() == nil
 		}
 		select {

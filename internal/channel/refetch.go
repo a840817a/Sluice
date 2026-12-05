@@ -90,8 +90,8 @@ func (m *Manager) launchRefetch(rt *channelRuntime) {
 
 // refetchIntoVOD fetches the segments the channel recorded as withheld whose
 // keys are now all held and that its VOD can hold
-// (dashdecrypt.Registry.PlanRefetch), through a
-// pipeline built as the channel's ingest is but with no source, and then
+// (dashdecrypt.Registry.PlanRefetch), through a fetchStore, the fetch pool
+// and processor of the channel's ingest without its source, and then
 // publishes the VOD again (publishVOD, publishRefetched): a VOD index rebuilt
 // from disk, and the manifests saved from it. Only one runs at a time per
 // runtime (launchRefetch), and Stop abandons it before the rebuild.
@@ -149,27 +149,15 @@ func (m *Manager) refetchIntoVOD(ctx context.Context, rt *channelRuntime) {
 	}
 	if len(tasks) > 0 {
 		slog.Info("fetching withheld segments into the VOD", "channel", rt.ID, "segments", len(tasks))
-		// The pipeline commits to an index rebuilt from disk with unbounded
-		// rings, as a VOD's is, so nothing it stores pushes a stored segment
-		// out.
-		cfg.IsVOD = true
-		pl := newIngestPipeline(m.gwCfg, rt.ID, cfg, rt.decrypt)
+		// It commits to an empty index with unbounded rings, which nothing
+		// reads afterwards: publishVOD rebuilds the VOD index from disk.
+		// Every withheld segment belongs to an AdaptationSet the registry
+		// already decided, so the processor needs no stored segment in it.
+		ci := index.NewChannelIndex(publishPolicy(cfg), index.Retention{})
+		fs := newFetchStore(channelGatewayConfig(m.gwCfg, cfg), rt.ID, ci, rt.headers)
 		// What it stores stays recorded until the VOD is republished.
-		pl.processor.SetProtection(pipeline.DASHDecryptRefetch(rt.decrypt))
-		poolCtx, poolCancel := context.WithCancel(ctx)
-		defer poolCancel()
-		in := newChannelIngest(func() {}, poolCancel, pl.broker, nil)
-		in.launch(&rt.wg,
-			func() { pl.pool.Run(poolCtx) },
-			func() { pl.processor.Run(ctx, pl.pool) },
-			func() {},
-		)
-		for _, t := range tasks {
-			if !pl.broker.PushPreserving(ctx, t) {
-				return
-			}
-		}
-		if !in.AwaitDrain(ctx) || !in.Join(ctx) {
+		fs.processor.SetProtection(pipeline.DASHDecryptRefetch(rt.decrypt))
+		if !fs.fetchAll(ctx, &rt.wg, tasks) {
 			return
 		}
 	}
