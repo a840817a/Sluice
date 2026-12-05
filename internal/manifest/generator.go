@@ -525,9 +525,15 @@ func nextTimelinePTS(s *gompeg.SegmentTimelineS) uint64 {
 // accessibilityElement spells a as an Accessibility element, attributes
 // escaped as encoding/xml escapes them.
 func accessibilityElement(a imdp.Accessibility) string {
+	return descriptorElement("Accessibility", a.ID, a.SchemeIDURI, a.Value)
+}
+
+// descriptorElement spells a descriptor element named name with the given
+// id, schemeIdUri and value attributes, those that are empty left out.
+func descriptorElement(name, id, schemeIDURI, value string) string {
 	var b strings.Builder
-	b.WriteString(`<Accessibility`)
-	for _, attr := range []struct{ name, val string }{{"id", a.ID}, {"schemeIdUri", a.SchemeIDURI}, {"value", a.Value}} {
+	b.WriteString(`<` + name)
+	for _, attr := range []struct{ name, val string }{{"id", id}, {"schemeIdUri", schemeIDURI}, {"value", value}} {
 		if attr.val == "" {
 			continue
 		}

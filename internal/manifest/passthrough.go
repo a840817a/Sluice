@@ -51,30 +51,81 @@ func (p *passthrough) slot(raw string) gompeg.Descriptor {
 	return gompeg.Descriptor{SchemeIDURI: &scheme}
 }
 
-// contentProtections returns a slot for each element of cps the config
-// serves, holding the element with its PlayReady LA_URL already rewritten.
-func (p *passthrough) contentProtections(cps []imdp.ParsedContentProtection) []gompeg.Descriptor {
-	var out []gompeg.Descriptor
-	rewriteLAURL := !p.cfg.DisablePlayReady && p.cfg.LicenseURL != ""
+// sourceDescriptors are the source descriptors of one AdaptationSet or
+// Representation, each as the raw element it is written as.
+type sourceDescriptors struct {
+	ContentProtections []string
+	Accessibility      []string
+	Roles              []string
+}
+
+// descriptorsOf spells the descriptors of an AdaptationSet (or, with no
+// accessibility and roles, of a Representation) as raw elements. It is the
+// one place that decides which source descriptors a manifest carries: a
+// ContentProtection without a scheme, or one cfg's DRM switches turn off, is
+// dropped. rewriteLAURL says whether the PlayReady LA_URL is rewritten to
+// cfg.LicenseURL; the served manifest does, local.mpd never.
+func descriptorsOf(cps []imdp.ParsedContentProtection, accessibility []imdp.Accessibility, roles []*gompeg.Descriptor, cfg GeneratorConfig, rewriteLAURL bool) sourceDescriptors {
+	var d sourceDescriptors
 	for _, cp := range cps {
-		if cp.SchemeIDURI == "" || !contentProtectionAllowed(cp.SchemeIDURI, p.cfg) {
+		if cp.SchemeIDURI == "" || !contentProtectionAllowed(cp.SchemeIDURI, cfg) {
 			continue
 		}
 		raw := cp.RawXML
-		if rewriteLAURL {
-			raw = rewriteProElements(raw, p.cfg.LicenseURL)
+		if rewriteLAURL && !cfg.DisablePlayReady && cfg.LicenseURL != "" {
+			raw = rewriteProElements(raw, cfg.LicenseURL)
 		}
+		d.ContentProtections = append(d.ContentProtections, raw)
+	}
+	for _, a := range accessibility {
+		d.Accessibility = append(d.Accessibility, accessibilityElement(a))
+	}
+	for _, r := range roles {
+		if r == nil {
+			continue
+		}
+		var scheme, value string
+		if r.SchemeIDURI != nil {
+			scheme = *r.SchemeIDURI
+		}
+		if r.Value != nil {
+			value = *r.Value
+		}
+		d.Roles = append(d.Roles, descriptorElement("Role", "", scheme, value))
+	}
+	return d
+}
+
+// InSchemaOrder returns the elements in the order the DASH schema puts them:
+// ContentProtection, then Accessibility, then Role.
+func (d sourceDescriptors) InSchemaOrder() []string {
+	var out []string
+	out = append(out, d.ContentProtections...)
+	out = append(out, d.Accessibility...)
+	return append(out, d.Roles...)
+}
+
+// slots returns a placeholder descriptor for each of raws.
+func (p *passthrough) slots(raws []string) []gompeg.Descriptor {
+	var out []gompeg.Descriptor
+	for _, raw := range raws {
 		out = append(out, p.slot(raw))
 	}
 	return out
+}
+
+// contentProtections returns a slot for each ContentProtection the config
+// serves, holding the element with its PlayReady LA_URL already rewritten.
+func (p *passthrough) contentProtections(cps []imdp.ParsedContentProtection) []gompeg.Descriptor {
+	return p.slots(descriptorsOf(cps, nil, nil, p.cfg, true).ContentProtections)
 }
 
 // accessibility returns a slot, in the Role list's element type, for each
 // Accessibility element of as.
 func (p *passthrough) accessibility(as []imdp.Accessibility) []*gompeg.Descriptor {
 	var out []*gompeg.Descriptor
-	for _, a := range as {
-		d := p.slot(accessibilityElement(a))
+	for _, d := range p.slots(descriptorsOf(nil, as, nil, p.cfg, true).Accessibility) {
+		d := d
 		out = append(out, &d)
 	}
 	return out
