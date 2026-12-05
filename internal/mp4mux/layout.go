@@ -514,7 +514,7 @@ func (l *Layout) WriteTo(ctx context.Context, w io.Writer, progress func(done, t
 		return cw.n, err
 	}
 	if cw.n != total {
-		return cw.n, fmt.Errorf("mp4mux: wrote %d bytes, planned %d", cw.n, total)
+		return cw.n, internalErr("wrote %d bytes, planned %d", cw.n, total)
 	}
 	return cw.n, nil
 }

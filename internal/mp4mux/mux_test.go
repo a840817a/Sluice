@@ -6,6 +6,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/a840817a/sluice/internal/mp4mux/mp4muxtest"
@@ -625,25 +629,58 @@ func sortBy[T any](s []T, less func(a, b T) bool) {
 	}
 }
 
+// Every failure Plan returns says which kind it is: media it cannot mux
+// (ErrMalformed, or an *Error with a stable code), or a bug in what it was
+// given (ErrInternal). Export reports the two differently, and neither as a
+// disk error.
 func TestPlanRejects(t *testing.T) {
 	good := vspec(90000, 16, 16, "a")
 	tests := []struct {
 		name   string
 		tracks []Track
+		want   error
 	}{
-		{"no tracks", nil},
-		{"no samples", []Track{&memTrack{spec: good}}},
-		{"zero timescale", []Track{(&memTrack{spec: vspec(0, 16, 16, "a")}).add(0, frag(0, samples(1, 1, 1, 0)...))}},
-		{"bad stsd", []Track{(&memTrack{spec: TrackSpec{Handler: "vide", Timescale: 1, Stsd: []byte("nope")}}).add(0, frag(0, samples(1, 1, 1, 0)...))}},
-		{"description out of range", []Track{(&memTrack{spec: good}).add(0, frag(0, Sample{Size: 1, Dur: 1, Sync: true, Desc: 2}))}},
-		{"stretch goes backwards", []Track{(&memTrack{spec: good}).add(1, frag(0, samples(1, 1, 1, 0)...)).add(0, frag(1, samples(1, 1, 1, 0)...))}},
+		{"no tracks", nil, ErrInternal},
+		{"no samples", []Track{&memTrack{spec: good}}, ErrMalformed},
+		{"zero timescale", []Track{(&memTrack{spec: vspec(0, 16, 16, "a")}).add(0, frag(0, samples(1, 1, 1, 0)...))}, ErrInternal},
+		{"bad stsd", []Track{(&memTrack{spec: TrackSpec{Handler: "vide", Timescale: 1, Stsd: []byte("nope")}}).add(0, frag(0, samples(1, 1, 1, 0)...))}, ErrMalformed},
+		{"description out of range", []Track{(&memTrack{spec: good}).add(0, frag(0, Sample{Size: 1, Dur: 1, Sync: true, Desc: 2}))}, ErrMalformed},
+		{"stretch goes backwards", []Track{(&memTrack{spec: good}).add(1, frag(0, samples(1, 1, 1, 0)...)).add(0, frag(1, samples(1, 1, 1, 0)...))}, ErrInternal},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := Plan(context.Background(), tc.tracks); err == nil {
-				t.Fatal("Plan succeeded")
+			_, err := Plan(context.Background(), tc.tracks)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("Plan = %v, want %v", err, tc.want)
 			}
 		})
+	}
+}
+
+// Every error mp4mux makes is of a kind a caller can tell apart: none is a
+// bare fmt.Errorf or errors.New that only wraps nothing. A wrapped cause
+// (%w) keeps the kind of what it wraps.
+func TestEveryErrorHasAKind(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bare := regexp.MustCompile(`fmt\.Errorf\("[^"]*"`)
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(string(data), "\n") {
+			for _, m := range bare.FindAllString(line, -1) {
+				if !strings.Contains(m, "%w") {
+					t.Errorf("%s:%d: %s returns an error of no kind", f, i+1, strings.TrimSpace(line))
+				}
+			}
+		}
 	}
 }
 

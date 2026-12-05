@@ -87,14 +87,14 @@ type peeked struct {
 // keeps only columns (about 12 bytes per video sample), not the fragments.
 func Plan(ctx context.Context, tracks []Track) (*Layout, error) {
 	if len(tracks) == 0 {
-		return nil, fmt.Errorf("mp4mux: no tracks")
+		return nil, internalErr("no tracks")
 	}
 	plans := make([]*trackPlan, len(tracks))
 	var stretches []int
 	for i, tr := range tracks {
 		spec := tr.Spec()
 		if spec.Timescale == 0 {
-			return nil, fmt.Errorf("mp4mux: track %d has timescale 0", i)
+			return nil, internalErr("track %d has timescale 0", i)
 		}
 		ents, err := stsdEntries(spec.Stsd)
 		if err != nil {
@@ -105,10 +105,10 @@ func Plan(ctx context.Context, tracks []Track) (*Layout, error) {
 		p.cur = &p.spec
 		for j, r := range p.refs {
 			if j > 0 && r.Stretch < p.refs[j-1].Stretch {
-				return nil, fmt.Errorf("mp4mux: track %d: stretch %d follows %d", i, r.Stretch, p.refs[j-1].Stretch)
+				return nil, internalErr("track %d: stretch %d follows %d", i, r.Stretch, p.refs[j-1].Stretch)
 			}
 			if r.Spec != nil && r.Spec.Timescale == 0 {
-				return nil, fmt.Errorf("mp4mux: track %d segment %d: timescale 0", i, j)
+				return nil, internalErr("track %d segment %d: timescale 0", i, j)
 			}
 			if len(stretches) == 0 || !slices.Contains(stretches, r.Stretch) {
 				stretches = append(stretches, r.Stretch)

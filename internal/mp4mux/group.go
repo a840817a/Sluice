@@ -2,7 +2,6 @@ package mp4mux
 
 import (
 	"context"
-	"fmt"
 	"sync"
 )
 
@@ -74,7 +73,7 @@ func (g *group) read(ctx context.Context, i, seg int, payload bool) (Fragment, e
 			return Fragment{}, err
 		}
 		if len(frags) != len(g.cursor) {
-			return Fragment{}, fmt.Errorf("mp4mux: source loaded %d fragments for %d tracks", len(frags), len(g.cursor))
+			return Fragment{}, internalErr("source loaded %d fragments for %d tracks", len(frags), len(g.cursor))
 		}
 		e = &groupEntry{frags: frags, payload: payload}
 		g.ents[seg] = e
@@ -103,7 +102,7 @@ func (t *groupTrack) Spec() TrackSpec        { return t.spec }
 func (t *groupTrack) Segments() []SegmentRef { return t.refs }
 func (t *groupTrack) Read(ctx context.Context, seg int, payload bool) (Fragment, error) {
 	if seg < 0 || seg >= len(t.refs) {
-		return Fragment{}, fmt.Errorf("mp4mux: segment %d out of range", seg)
+		return Fragment{}, internalErr("segment %d out of range", seg)
 	}
 	return t.g.read(ctx, t.i, seg, payload)
 }

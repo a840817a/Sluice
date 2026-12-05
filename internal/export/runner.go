@@ -309,13 +309,27 @@ func classify(err error) *Failure {
 	case errors.Is(err, syscall.ENOSPC):
 		return &Failure{Code: CodeDiskFull, Detail: "the disk filled up while writing the file"}
 	case errors.As(err, &me):
-		return &Failure{Code: me.Code, Detail: me.Detail}
+		return &Failure{Code: muxCode(me.Code), Detail: me.Detail}
 	case errors.Is(err, mp4mux.ErrMalformed):
 		return &Failure{Code: CodeMalformedMedia, Detail: err.Error()}
+	case errors.Is(err, mp4mux.ErrInternal):
+		return &Failure{Code: CodeInternal, Detail: err.Error()}
 	case errors.Is(err, context.Canceled):
 		return &Failure{Code: CodeChannelStopped, Detail: "the channel stopped while this export ran"}
 	}
 	return &Failure{Code: CodeIO, Detail: err.Error()}
+}
+
+// muxCode names an mp4mux code as a failure code. Every code mp4mux has
+// is a fault of the media; one this switch does not know yet still is.
+func muxCode(code string) string {
+	switch code {
+	case mp4mux.CodeTimelineRegression:
+		return CodeTimelineRegression
+	case mp4mux.CodeCodecParamsDiffer:
+		return CodeCodecParamsDiffer
+	}
+	return CodeMalformedMedia
 }
 
 // finish stores a terminal state, in memory and on disk. size is the file's.
