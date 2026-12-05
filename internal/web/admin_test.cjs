@@ -999,12 +999,19 @@ test('each state shows at most one headline action and keeps every other action 
   }
 });
 
-test('every ref cardView writes exists in the card template', () => {
+test('every ref a view writes exists in its template: card, export row and track row', () => {
   const html = fs.readFileSync(`${__dirname}/static/admin/index.html`, 'utf8');
-  const tpl = html.match(/<template id="channelCardTpl">([\s\S]*?)<\/template>/);
-  assert.ok(tpl, 'index.html has no channelCardTpl');
-  const inTemplate = new Set([...tpl[1].matchAll(/data-f="([^"]+)"/g)].map(m => m[1]));
+  const fieldsOf = id => new Set([...templateHTML(html, id).matchAll(/data-f="([^"]+)"/g)].map(m => m[1]));
+  const check = (tpl, minRefs, views) => {
+    const inTemplate = fieldsOf(tpl);
+    const written = new Set(views.flatMap(v => Object.keys(v)));
+    assert.ok(written.size >= minRefs, `views of ${tpl} wrote only ${written.size} refs`);
+    for (const name of written) assert.ok(inTemplate.has(name), `a view writes ${name}, which ${tpl} lacks`);
+  };
+
   const all = ['restart', 'transition_to_vod', 'restore_to_live', 'export', 'add_keys'];
+  const track = { period_id: '0', as_id: '1', rep_id: 'v1', media_type: 'video', width: 160, height: 90, codecs: 'avc1',
+    published: 5, committed: 4, expired: 1, max_seg_no: 9 };
   const progress = {
     segments_stored: 5, total_segments: 10, total_known: true, bytes_stored: 2048, segments_per_sec: 2,
     bytes_per_sec: 100, eta_seconds: 60, queue_depth: 3, started_at: '2026-11-01T10:00:00Z',
@@ -1024,11 +1031,39 @@ test('every ref cardView writes exists in the card template', () => {
     { running: true, mode: 'vod', progress, actions: all, export: { state: 'running' } },
     { running: true, mode: 'vod', progress, actions: all, export: { state: 'queued' } },
     { running: true, mode: 'vod_failed', progress, actions: all, vod_warnings: ['w'] },
+    { running: true, mode: 'vod', progress, actions: all, tracks: [track] },
   ];
-  const written = new Set(statuses.flatMap(status =>
-    Object.keys(cardView('c', { title: 'T', source_url: 'u', content_key_ids: ['k'] }, status).refs)));
-  assert.ok(written.size >= 40, `cardView wrote only ${written.size} refs`);
-  for (const name of written) assert.ok(inTemplate.has(name), `cardView writes ${name}, which the card template lacks`);
+  check('channelCardTpl', 40, statuses.map(status =>
+    cardView('c', { title: 'T', source_url: 'u', content_key_ids: ['k'] }, status).refs));
+
+  const { exportRowView } = exportDrawer;
+  const jobs = ['queued', 'running', 'completed', 'failed', 'canceled'].map(state =>
+    job('e', state, state === 'failed' ? { error: { code: 'disk_full', detail: 'd' } } : { progress: { done_bytes: 1, total_bytes: 2 } }));
+  check('exportRowTpl', 9, jobs.flatMap(j => [true, false].map(showChannel => exportRowView(j, showChannel).refs)));
+
+  const { trackRowView } = cardViewModule;
+  check('trackRowTpl', 8, [trackRowView(track).refs, trackRowView({ ...track, language: 'en', media_type: 'audio' }).refs]);
+});
+
+test('a track row shows its identity and counts as text; a card hides its track box without tracks', () => {
+  const { trackRowView } = cardViewModule;
+  const t = { period_id: '0', as_id: '1', rep_id: 'v<b>', media_type: 'video', width: 160, height: 90, codecs: 'avc1',
+    published: 1500, committed: 4, expired: 1, max_seg_no: 9 };
+  const r = trackRowView(t).refs;
+  assert.equal(r.repId.text, 'v<b>');
+  assert.equal(r.mediaType.text, fmt.mediaLabel('video'));
+  assert.equal(r.spec.text, fmt.trackSpec(t));
+  assert.equal(r.published.text, fmt.int(1500));
+  assert.equal(r.maxSegNo.text, fmt.int(9));
+  assert.equal(r.language.text, '—', 'no language and no name');
+  assert.equal(trackRowView({ ...t, name: 'Main' }).refs.language.text, 'Main');
+  assert.equal(trackRowView({ ...t, name: 'Main', language: 'en' }).refs.language.text, 'en');
+
+  const none = view({ running: true, mode: 'vod', actions: [] });
+  assert.equal(none.tracksBox.hidden, true);
+  const two = view({ running: true, mode: 'vod', actions: [], tracks: [t, { ...t, rep_id: 'v2' }] });
+  assert.equal(two.tracksBox.hidden, false);
+  assert.equal(two.tracksSummary.text, '每軌明細（2）');
 });
 
 test('the content keys box follows the add_keys action', () => {

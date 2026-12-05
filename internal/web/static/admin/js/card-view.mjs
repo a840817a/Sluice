@@ -116,6 +116,10 @@ export function cardView(id, cfg, status) {
   progressView(set, status);
   exportProgressView(set, status.export);
 
+  const tracks = status.tracks || [];
+  set('tracksBox', { hidden: tracks.length === 0 });
+  set('tracksSummary', { text: `每軌明細（${tracks.length}）` });
+
   return {
     refs,
     // Filter and search keys, read by main.js without re-parsing the payload.
@@ -124,6 +128,22 @@ export function cardView(id, cfg, status) {
       degraded: degraded ? '1' : '',
       search: `${cfg.title || ''} ${cfg.source_url || ''} ${id}`.toLowerCase(),
       classes: { degraded, stopped: !status.running },
+    },
+  };
+}
+
+/** One row of the per-track table: { refs } over the track row template. */
+export function trackRowView(t) {
+  return {
+    refs: {
+      repId: { text: t.rep_id },
+      mediaType: { text: fmt.mediaLabel(t.media_type) },
+      spec: { text: fmt.trackSpec(t) },
+      language: { text: t.language || t.name || '—' },
+      published: { text: fmt.int(t.published) },
+      committed: { text: fmt.int(t.committed) },
+      expired: { text: fmt.int(t.expired) },
+      maxSegNo: { text: fmt.int(t.max_seg_no) },
     },
   };
 }
