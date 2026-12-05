@@ -34,6 +34,15 @@ function canDo(status, action) {
 }
 
 /**
+ * Whether a channel is running but unwell: its VOD build failed, or its
+ * origin reports a source error. A stopped channel is stopped, not degraded.
+ */
+export function isDegraded(status) {
+  const mode = status.mode || 'live';
+  return !!(status.running && (mode === 'vod_failed' || status.progress?.source_error));
+}
+
+/**
  * The one action a channel's state calls for, or null when it is fine as it is.
  * Restart doubles as "start" on a stopped channel; a failed rebuild retries
  * with the same stopped ingest and recorded files; only a running VOD channel
@@ -69,7 +78,7 @@ export function cardView(id, cfg, status) {
   set('sourceBadge', { variant: { fixed: 'tag src', cls: fmt.sourceClass(cfg.source_type) }, text: fmt.sourceLabel(cfg.source_type) });
 
   const mode = status.mode || 'live';
-  const degraded = !!(status.running && (mode === 'vod_failed' || status.progress?.source_error));
+  const degraded = isDegraded(status);
 
   // One tag carries the whole state: a stopped channel has no mode worth
   // showing, and a degraded one is still running, so the warning replaces the
@@ -341,7 +350,7 @@ export function summarize(data) {
     else if (mode === 'static_ingesting') s.ingesting++;
     else if (mode === 'vod') s.vod++;
     else if (mode === 'transitioning') s.transition++;
-    if (p.source_error || mode === 'vod_failed') {
+    if (isDegraded(st)) {
       s.degraded++;
       s.degradedNames.push(cfg.title || id);
     }

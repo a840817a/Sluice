@@ -1066,6 +1066,40 @@ test('a track row shows its identity and counts as text; a card hides its track 
   assert.equal(two.tracksSummary.text, '每軌明細（2）');
 });
 
+test('a channel is degraded only while running, in a failed VOD build or with a source error', () => {
+  const { isDegraded, summarize } = cardViewModule;
+  const err = { source_error: { stage: 's', message: 'm' } };
+  const cases = [
+    [{ running: true, mode: 'live' }, false],
+    [{ running: true }, false],
+    [{ running: true, mode: 'live', progress: err }, true],
+    [{ running: true, mode: 'vod', progress: err }, true],
+    [{ running: true, mode: 'vod_failed' }, true],
+    [{ running: true, mode: 'vod_failed', progress: err }, true],
+    [{ running: false, mode: 'live' }, false],
+    [{ running: false, mode: 'live', progress: err }, false],
+    [{ running: false, mode: 'vod_failed' }, false],
+  ];
+  for (const [status, want] of cases) {
+    assert.equal(isDegraded(status), want, JSON.stringify(status));
+    assert.equal(summarize({ c: { config: {}, status } }).degraded, want ? 1 : 0, `summary: ${JSON.stringify(status)}`);
+    assert.equal(cardView('c', {}, status).root.degraded, want ? '1' : '', `card: ${JSON.stringify(status)}`);
+  }
+});
+
+test('the allow-holes row shows when holes can be overridden, and stays while allowed holes remain', () => {
+  const { allowHolesRowVisible } = exportDrawer;
+  const holes = [{ rep_id: 'v', count: 1 }];
+  assert.equal(allowHolesRowVisible(null, true), false, 'no answer');
+  assert.equal(allowHolesRowVisible(undefined, false), false);
+  assert.equal(allowHolesRowVisible({ overridable: true, holes }, false), true);
+  assert.equal(allowHolesRowVisible({ overridable: true }, false), true);
+  assert.equal(allowHolesRowVisible({ overridable: false, holes }, true), true, 'allowed holes are still holes');
+  assert.equal(allowHolesRowVisible({ overridable: false, holes }, false), false);
+  assert.equal(allowHolesRowVisible({ overridable: false, holes: [] }, true), false);
+  assert.equal(allowHolesRowVisible({ overridable: false }, true), false);
+});
+
 test('the content keys box follows the add_keys action', () => {
   assert.equal(view({ running: true, mode: 'live', actions: ['restart', 'add_keys'] }).keysBox.hidden, false);
   assert.equal(view({ running: true, mode: 'live', actions: ['restart'] }).keysBox.hidden, true);

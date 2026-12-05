@@ -65,10 +65,12 @@ drawer on a `readSelection` the test edits. Code that touches the DOM runs
 through `domHarness(file, {document, imports})`, which binds each import line
 to the namespace given for its path and throws when one is missing. Do not fake a
 module as `globalThis` or replace a function inside one; give a fake document
-or a fake import instead. `cardView` returns plain refs, so the test
-`'every ref cardView writes exists in the card template'` is what ties ref
-names to `index.html`: a card test that reads a ref the template lacks still
-passes.
+or a fake import instead. `cardView`, `exportRowView` and `trackRowView`
+return plain refs, so the test `'every ref a view writes exists in its
+template: card, export row and track row'` is what ties ref names to
+`index.html`: a card test that reads a ref the template lacks still passes.
+The export harness reads the row template and element ids from `index.html`,
+and throws for an id the page does not declare.
 
 ## Looking at the player
 

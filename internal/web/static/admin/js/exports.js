@@ -9,7 +9,7 @@
 import * as api from './api.js';
 import { applyRefs, configFor, fillError, patchText } from './cards.js';
 import { confirmAction } from './dialog.js';
-import { createExportDrawer, exportActions, exportRowView, groupExports, sizeView } from './export-drawer.mjs';
+import { allowHolesRowVisible, createExportDrawer, exportActions, exportRowView, groupExports, sizeView } from './export-drawer.mjs';
 import * as fmt from './format.mjs';
 
 let showMsg = () => {};
@@ -159,10 +159,7 @@ function renderVerdict(p) {
   $('exportHoleBox').hidden = holes.length === 0;
   $('exportProblems').hidden = reasons.length === 0 && holes.length === 0;
 
-  // Once allowed, holes are no longer a reason, so `overridable` turns false;
-  // the box stays for as long as there are holes to accept.
-  const allowed = $('exportAllowHoles').checked;
-  $('exportAllowHolesRow').hidden = !(p && (p.overridable || (allowed && holes.length > 0)));
+  $('exportAllowHolesRow').hidden = !allowHolesRowVisible(p, currentSelection().allow_holes);
 
   const size = $('exportSize');
   const sv = sizeView(p);

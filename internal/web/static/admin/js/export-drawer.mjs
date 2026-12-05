@@ -267,6 +267,17 @@ export function sizeView(p) {
   };
 }
 
+/**
+ * Whether the drawer's "export anyway" row is shown for preflight answer p.
+ * Once the box is ticked, holes are no longer a reason, so `overridable`
+ * turns false; the row stays for as long as there are holes to accept.
+ * `allowed` is whether the box is ticked now.
+ */
+export function allowHolesRowVisible(p, allowed) {
+  if (!p) return false;
+  return !!p.overridable || (allowed && (p.holes || []).length > 0);
+}
+
 export const STATE_TAG = { queued: 'stopped', running: 'ingesting', completed: 'ok', failed: 'failed', canceled: 'stopped' };
 
 /**
