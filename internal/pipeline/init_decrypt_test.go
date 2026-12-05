@@ -52,7 +52,7 @@ func TestFinishInitStoresTheRegistrysDecision(t *testing.T) {
 				}
 				ks[k.KID] = k.Value
 			}
-			reg, err := dashdecrypt.Open(dir, "ch", ks)
+			reg, err := dashdecrypt.Open(dir, "ch", ks, 0)
 			if err != nil {
 				t.Fatal(err)
 			}

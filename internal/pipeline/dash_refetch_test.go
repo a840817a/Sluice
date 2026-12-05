@@ -80,7 +80,7 @@ func TestDASHDecryptRefetchLeavesTheRecord(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			reg, err := dashdecrypt.Open(dir, "ch", cenc.KeySet{video.KID: video.Value})
+			reg, err := dashdecrypt.Open(dir, "ch", cenc.KeySet{video.KID: video.Value}, 0)
 			if err != nil {
 				t.Fatal(err)
 			}

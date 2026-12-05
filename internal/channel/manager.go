@@ -385,7 +385,7 @@ func (m *Manager) start(parentCtx context.Context, id string, cfg Config) (*chan
 
 	m.mu.Lock()
 	m.runtimes[id] = rt
-	m.launchConversions(lifecycleCtx, rt)
+	m.launchDecrypt(lifecycleCtx, rt)
 
 	// Segments withheld for keys that are held now, added while the channel
 	// was stopped or not yet fetched into its VOD, are fetched once it

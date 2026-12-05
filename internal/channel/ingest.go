@@ -257,7 +257,7 @@ func (p *ingestPipeline) attachSource(id string, cfg Config, chGwCfg gocfg.Confi
 }
 
 // withheldSafetyCap is how many withheld segments a bounded registry keeps
-// per representation at most (dashdecrypt.Registry.BoundWithheld). It is not
+// per representation at most (dashdecrypt.Open). It is not
 // what bounds the record: the index's retention is. Withheld segments commit
 // nothing, so while every AdaptationSet of a period lacks its key, nothing
 // pushes the stored segments before the run out of the ring and nothing
@@ -266,6 +266,17 @@ func (p *ingestPipeline) attachSource(id string, cfg Config, chGwCfg gocfg.Confi
 // The cap only stops decrypt.json from growing without bound in a stall
 // that never ends.
 const withheldSafetyCap = 10 * index.LiveRingCapacity
+
+// withheldBound is the bound a channel under ret opens its decrypt registry
+// with (dashdecrypt.Open): withheldSafetyCap for one whose index deletes
+// what it ages out, which never holds those segments in its VOD, so its
+// withheld record need not outlive them; 0, unbounded, otherwise.
+func withheldBound(ret index.Retention) int {
+	if ret.Bounded && ret.DeleteExpired {
+		return withheldSafetyCap
+	}
+	return 0
+}
 
 // openDecryptRegistry opens a DASH decrypt channel's registry with its
 // stored content keys. It runs before the index is restored and before any
@@ -278,16 +289,8 @@ func openDecryptRegistry(gwCfg gocfg.Config, id string, cfg Config) (*dashdecryp
 		slog.Error("stored content keys unusable; decrypting nothing", "channel", id, "err", err)
 		keys = cenc.KeySet{}
 	}
-	r, err := dashdecrypt.Open(gwCfg.Store.DataDir, id, keys)
-	if err != nil {
-		return nil, err
-	}
-	// A channel whose index deletes what it ages out never holds those
-	// segments in its VOD, so its withheld record need not outlive them.
-	if ret := pipeline.Retention(channelGatewayConfig(gwCfg, cfg)); ret.Bounded && ret.DeleteExpired {
-		r.BoundWithheld(withheldSafetyCap)
-	}
-	return r, nil
+	return dashdecrypt.Open(gwCfg.Store.DataDir, id, keys,
+		withheldBound(pipeline.Retention(channelGatewayConfig(gwCfg, cfg))))
 }
 
 // ingestControl is the VOD transition's seam onto a channel's ingest: the three

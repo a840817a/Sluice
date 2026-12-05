@@ -12,15 +12,15 @@ import (
 	"github.com/a840817a/sluice/internal/store"
 )
 
-// settlement is one call of RunConverter's settled.
+// settlement is one call of Hooks.Settled.
 type settlement struct {
 	as  ASKey
 	err error
 }
 
-// runConverter runs r's converter until the test ends, sending each
+// runConverter runs r's converter (Run) until the test ends, sending each
 // settlement on the returned channel after check has looked at it. The
-// returned stop ends the converter and waits for RunConverter to return.
+// returned stop ends the converter and waits for Run to return.
 func runConverter(t *testing.T, r *Registry, listed ListedReps, exclusive Exclusive, check func(settlement)) (<-chan settlement, func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -28,20 +28,20 @@ func runConverter(t *testing.T, r *Registry, listed ListedReps, exclusive Exclus
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		r.RunConverter(ctx, listed, exclusive, func(as ASKey, err error) {
+		r.Run(ctx, Hooks{Listed: listed, Exclusive: exclusive, Settled: func(as ASKey, err error) {
 			s := settlement{as, err}
 			if check != nil {
 				check(s)
 			}
 			settled <- s
-		})
+		}})
 	}()
 	stop := func() {
 		cancel()
 		select {
 		case <-done:
 		case <-time.After(2 * time.Second):
-			t.Fatal("RunConverter did not return once its context ended")
+			t.Fatal("Run did not return once its context ended")
 		}
 	}
 	t.Cleanup(stop)
@@ -91,7 +91,7 @@ func heldRegistryLock(r *Registry, as ASKey) string {
 // A converted AdaptationSet is settled once it is swapped in and nothing of
 // the conversion is left in staging, with no registry lock held, so
 // whoever is told can read it as served.
-func TestRunConverterSettlesAfterStagingIsRemoved(t *testing.T) {
+func TestRunSettlesAfterStagingIsRemoved(t *testing.T) {
 	dataDir := t.TempDir()
 	loc := storeCiphertextAudio(t, dataDir, 1)
 	r := loadedRegistry(t, dataDir, audioKey)
@@ -118,7 +118,7 @@ func TestRunConverterSettlesAfterStagingIsRemoved(t *testing.T) {
 
 // A failed conversion is settled with its error once its warning is
 // recorded, and is not tried again until a key is added.
-func TestRunConverterSettlesAFailure(t *testing.T) {
+func TestRunSettlesAFailure(t *testing.T) {
 	dataDir := t.TempDir()
 	storeCiphertextAudio(t, dataDir, 1)
 	r := loadedRegistry(t, dataDir, audioKey)
@@ -156,7 +156,7 @@ func TestRunConverterSettlesAFailure(t *testing.T) {
 // Before the channel has read the MPD that lists its representations,
 // nothing is converted: one it lists may not be stored yet. Reconsider
 // makes the converter look again once it has.
-func TestRunConverterWaitsForTheListing(t *testing.T) {
+func TestRunWaitsForTheListing(t *testing.T) {
 	dataDir := t.TempDir()
 	storeCiphertextAudio(t, dataDir, 1)
 	r := loadedRegistry(t, dataDir, audioKey)
@@ -183,7 +183,7 @@ func TestRunConverterWaitsForTheListing(t *testing.T) {
 // The converter returns once its context ends, whether it is waiting for
 // a wake-up or for exclusive access, and a conversion the end interrupts is
 // not settled.
-func TestRunConverterReturnsWhenStopped(t *testing.T) {
+func TestRunReturnsWhenStopped(t *testing.T) {
 	t.Run("idle", func(t *testing.T) {
 		r := loadedRegistry(t, t.TempDir(), audioKey)
 		_, stop := runConverter(t, r, nil, run, nil)

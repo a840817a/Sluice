@@ -9,26 +9,27 @@ import (
 	"github.com/a840817a/sluice/internal/dashdecrypt"
 )
 
-// launchConversions starts rt's converter, and the writer of its withheld
-// segments (dashdecrypt.Registry.RunFlusher), if rt decrypts. Like every
-// goroutine of the runtime it is counted in rt.wg, so m.mu must be held with
-// rt published. A VOD channel's saved manifest is rewritten after each
-// AdaptationSet it converts.
-func (m *Manager) launchConversions(ctx context.Context, rt *channelRuntime) {
+// launchDecrypt starts the background work of rt's decrypt registry, its
+// converter and the writer of its withheld segments
+// (dashdecrypt.Registry.Run), if rt decrypts. Like every goroutine of the
+// runtime it is counted in rt.wg, so m.mu must be held with rt published.
+// A VOD channel's saved manifest is rewritten after each AdaptationSet it
+// converts.
+func (m *Manager) launchDecrypt(ctx context.Context, rt *channelRuntime) {
 	if rt.decrypt == nil {
 		return
 	}
-	rt.wg.Add(2)
+	rt.wg.Add(1)
 	go func() {
 		defer rt.wg.Done()
-		rt.decrypt.RunFlusher(ctx)
-	}()
-	go func() {
-		defer rt.wg.Done()
-		rt.decrypt.RunConverter(ctx, rt.listedReps, rt.media.exclusive, func(_ dashdecrypt.ASKey, err error) {
-			if err == nil {
-				m.afterConversion(rt)
-			}
+		rt.decrypt.Run(ctx, dashdecrypt.Hooks{
+			Listed:    rt.listedReps,
+			Exclusive: rt.media.exclusive,
+			Settled: func(_ dashdecrypt.ASKey, err error) {
+				if err == nil {
+					m.afterConversion(rt)
+				}
+			},
 		})
 	}()
 }

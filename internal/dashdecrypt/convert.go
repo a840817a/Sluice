@@ -58,7 +58,7 @@ var rename = os.Rename
 // and returns fn's error, or its own when it cannot run fn.
 type Exclusive func(ctx context.Context, fn func() error) error
 
-// nudge wakes the converter (RunConverter), unless a wake-up is already
+// nudge wakes the converter (Run), unless a wake-up is already
 // pending: an AdaptationSet may have become convertible.
 func (r *Registry) nudge() {
 	select {

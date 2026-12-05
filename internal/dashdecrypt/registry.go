@@ -139,13 +139,13 @@ type Registry struct {
 	trackTS map[repKey]uint32
 	// bound, when not 0, bounds withheld records by the channel's
 	// retention, with that many per representation as a safety cap
-	// (BoundWithheld), and
+	// (Open), and
 	// trimmedAt holds, per period, the
 	// retention cutoff they were last trimmed at.
 	bound     int
 	trimmedAt map[string]float64
 	// flushedBytes is the size of the largest decrypt.json the last Flush
-	// wrote, which spaces the next (RunFlusher).
+	// wrote, which spaces the next (runFlusher).
 	flushedBytes atomic.Int64
 	// wake holds a pending wake-up of the converter (nudge).
 	wake chan struct{}
@@ -213,7 +213,21 @@ func newRegistry(dataDir, channelID string, keys cenc.KeySet) *Registry {
 // (load). It runs before anything reads or writes the channel's stored
 // media. Only a failed recovery is returned: the channel cannot run until an
 // operator resolves it. A decision that cannot be read is logged.
-func Open(dataDir, channelID string, keys cenc.KeySet) (*Registry, error) {
+//
+// bound, when not 0, bounds the withheld records by the channel's
+// retention: a segment leaves the record once the index has let go of the
+// media time it plays at, or of its whole period (SegmentStored). A
+// channel whose index deletes the segments it ages out passes it, since a
+// VOD of it never holds what it aged out; one that keeps every segment,
+// whose VOD holds all of it, passes 0.
+//
+// bound is only a safety cap per representation, past which the oldest
+// withheld are dropped with a warning: it must exceed what the index can
+// hold. Withheld segments commit nothing, so they push no stored segment
+// out of the ring, and while nothing in the period stores, nothing expires
+// by time either: the VOD holds the stored segments before such a run, and
+// dropping the oldest of the run leaves a hole after them.
+func Open(dataDir, channelID string, keys cenc.KeySet, bound int) (*Registry, error) {
 	if err := recoverStaging(store.ChannelDir(dataDir, channelID)); err != nil {
 		return nil, err
 	}
@@ -221,6 +235,7 @@ func Open(dataDir, channelID string, keys cenc.KeySet) (*Registry, error) {
 	if err := r.load(); err != nil {
 		slog.Warn("decrypt state could not be read", "channel", channelID, "err", err)
 	}
+	r.bound = bound
 	return r, nil
 }
 
