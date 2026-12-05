@@ -207,8 +207,18 @@ func planSegmentBase(in planInput) ([]*queue.SegmentTask, InitLists) {
 		for _, as := range period.AdaptationSets {
 			// As in planListed, every task of the AdaptationSet locates
 			// the init of each of its representations.
-			asStart := len(tasks)
-			var asInits []queue.InitRef
+			// The init is listed even if an index cannot be read: the
+			// AdaptationSet is decided from every representation.
+			asInits := asInitRefs(p, in.mpdURL, period, as, func(a *imdp.Addressing) bool {
+				if a.Scheme() != imdp.SchemeBase {
+					return false
+				}
+				_, ok := a.Index()
+				return ok
+			}, func(repID string) (imdp.ByteRange, bool) {
+				res, fetched := in.indexes[repKey(in.channelID, period.ID, as.ID, repID)]
+				return res.init, fetched
+			})
 
 			for _, rep := range as.Representations {
 				a := p.Addressing(in.mpdURL, period, as, rep)
@@ -219,18 +229,9 @@ func planSegmentBase(in planInput) ([]*queue.SegmentTask, InitLists) {
 					continue
 				}
 
-				init, _ := a.Init()
+				init := initOf(asInits, rep.ID)
 				rk := repKey(in.channelID, period.ID, as.ID, rep.ID)
 				res, fetched := in.indexes[rk]
-				if fetched {
-					init.Range = res.init
-				}
-
-				// The init is listed even if the index below cannot be read:
-				// the AdaptationSet is decided from every representation.
-				asInits = append(asInits, queue.InitRef{
-					RepID: rep.ID, InitURL: init.URL, InitRangeStart: init.Range.Start, InitRangeEnd: init.Range.End,
-				})
 				if !fetched || res.err != nil {
 					continue
 				}
@@ -252,30 +253,11 @@ func planSegmentBase(in planInput) ([]*queue.SegmentTask, InitLists) {
 					// Match SegmentTemplate/SegmentList scheduling: oldest
 					// in-window segments are fetched first so they do not
 					// disappear from the origin's DVR window.
-					priority := int(segNo - 1)
-					tasks = append(tasks, &queue.SegmentTask{
-						ChannelID:      in.channelID,
-						PeriodID:       period.ID,
-						ASID:           as.ID,
-						RepID:          rep.ID,
-						MediaType:      string(as.MediaType),
-						SegNo:          segNo,
-						URL:            seg.Media.URL,
-						RangeStart:     seg.Media.Range.Start,
-						RangeEnd:       seg.Media.Range.End,
-						InitURL:        init.URL,
-						InitRangeStart: init.Range.Start,
-						InitRangeEnd:   init.Range.End,
-						FallbackURLs:   seg.Media.Fallbacks,
-						Priority:       priority,
-						Deadline:       deadline,
-						Duration:       seg.Duration,
-						Timescale:      seg.Timescale,
-					})
+					t := segmentTask(in.channelID, period, as, rep, seg, init, asInits)
+					t.Priority = int(segNo - 1)
+					t.Deadline = deadline
+					tasks = append(tasks, t)
 				}
-			}
-			for _, t := range tasks[asStart:] {
-				t.ASInits = asInits
 			}
 			if len(asInits) > 0 {
 				inits[ASRef{PeriodID: period.ID, ASID: as.ID}] = asInits
@@ -298,7 +280,6 @@ func planSegmentBase(in planInput) ([]*queue.SegmentTask, InitLists) {
 // disk below the on-disk high-water mark.
 func planListed(in planInput) ([]*queue.SegmentTask, bool, InitLists) {
 	p, mpdURL, channelID, now := in.mpd, in.mpdURL, in.channelID, in.now
-	var tasks []*queue.SegmentTask
 	// truncated is OR'd across every representation: the cap applies per rep, so
 	// a multi-rep manifest can legitimately exceed it in total while each rep
 	// stays under, and any single truncated rep makes the whole count a floor.
@@ -309,36 +290,17 @@ func planListed(in planInput) ([]*queue.SegmentTask, bool, InitLists) {
 	startEdge := uint64(math.MaxUint64)
 
 	// First pass: collect all (rep, segNo) pairs and find live edge.
-	type entry struct {
-		periodID   string
-		asID       string
-		repID      string
-		mediaType  string
-		initURL    string
-		segNo      uint64
-		time       uint64
-		url        string
-		duration   uint64
-		timescale  uint32
-		rangeStart uint64
-		rangeEnd   uint64 // 0 = full download
-		// init byte range (SegmentList with <Initialization range="...">)
-		initRangeStart uint64
-		initRangeEnd   uint64
-		// fallback URLs derived from alternative <BaseURL> elements
-		fallbackURLs []string
-		// asInits locates every init of the entry's AdaptationSet.
-		asInits []queue.InitRef
-	}
-	var entries []entry
+	var tasks []*queue.SegmentTask
 	inits := InitLists{}
 
 	for _, period := range p.Periods {
 		for _, as := range period.AdaptationSets {
-			// Every entry of this AdaptationSet gets the init of every one of
-			// its representations, including those with no entry this pass.
-			asStart := len(entries)
-			var asInits []queue.InitRef
+			// Every task of this AdaptationSet gets the init of every one of
+			// its representations, including those with no task this pass.
+			asInits := asInitRefs(p, mpdURL, period, as, func(a *imdp.Addressing) bool {
+				s := a.Scheme()
+				return s == imdp.SchemeTemplate || s == imdp.SchemeList
+			}, noKnownRange)
 
 			for _, rep := range as.Representations {
 				a := p.Addressing(mpdURL, period, as, rep)
@@ -346,13 +308,7 @@ func planListed(in planInput) ([]*queue.SegmentTask, bool, InitLists) {
 					continue // SegmentBase handled separately in watcher
 				}
 				repKey := repKey(channelID, period.ID, as.ID, rep.ID)
-
-				init, hasInit := a.Init()
-				if hasInit {
-					asInits = append(asInits, queue.InitRef{
-						RepID: rep.ID, InitURL: init.URL, InitRangeStart: init.Range.Start, InitRangeEnd: init.Range.End,
-					})
-				}
+				init := initOf(asInits, rep.ID)
 
 				segs, segsTruncated := a.Segments(now)
 				truncated = truncated || segsTruncated
@@ -367,27 +323,8 @@ func planListed(in planInput) ([]*queue.SegmentTask, bool, InitLists) {
 					if seg.Number < startEdge {
 						startEdge = seg.Number
 					}
-					entries = append(entries, entry{
-						periodID:       period.ID,
-						asID:           as.ID,
-						repID:          rep.ID,
-						mediaType:      string(as.MediaType),
-						initURL:        init.URL,
-						segNo:          seg.Number,
-						time:           seg.Time,
-						url:            seg.Media.URL,
-						duration:       seg.Duration,
-						timescale:      seg.Timescale,
-						rangeStart:     seg.Media.Range.Start,
-						rangeEnd:       seg.Media.Range.End,
-						initRangeStart: init.Range.Start,
-						initRangeEnd:   init.Range.End,
-						fallbackURLs:   seg.Media.Fallbacks,
-					})
+					tasks = append(tasks, segmentTask(channelID, period, as, rep, seg, init, asInits))
 				}
-			}
-			for i := asStart; i < len(entries); i++ {
-				entries[i].asInits = asInits
 			}
 			if len(asInits) > 0 {
 				inits[ASRef{PeriodID: period.ID, ASID: as.ID}] = asInits
@@ -402,34 +339,14 @@ func planListed(in planInput) ([]*queue.SegmentTask, bool, InitLists) {
 	//   - Dynamic live: oldest at-risk segments captured before CDN expiry;
 	//     live-edge segments are freshest and tolerate being fetched slightly later.
 	if startEdge == math.MaxUint64 {
-		startEdge = 0 // no entries; safe default
+		startEdge = 0 // no tasks; safe default
 	}
 	deadline := liveDeadline(p, now)
-	for _, e := range entries {
-		priority := 0
-		if e.segNo > startEdge {
-			priority = int(e.segNo - startEdge)
+	for _, t := range tasks {
+		if t.SegNo > startEdge {
+			t.Priority = int(t.SegNo - startEdge)
 		}
-		tasks = append(tasks, &queue.SegmentTask{
-			ChannelID:      channelID,
-			PeriodID:       e.periodID,
-			ASID:           e.asID,
-			RepID:          e.repID,
-			MediaType:      e.mediaType,
-			SegNo:          e.segNo,
-			URL:            e.url,
-			RangeStart:     e.rangeStart,
-			RangeEnd:       e.rangeEnd,
-			InitURL:        e.initURL,
-			InitRangeStart: e.initRangeStart,
-			InitRangeEnd:   e.initRangeEnd,
-			FallbackURLs:   e.fallbackURLs,
-			Priority:       priority,
-			Deadline:       deadline,
-			Duration:       e.duration,
-			Timescale:      e.timescale,
-			DASHFields:     queue.DASHFields{ASInits: e.asInits, Time: e.time},
-		})
+		t.Deadline = deadline
 	}
 
 	return tasks, truncated, inits

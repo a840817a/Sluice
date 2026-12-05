@@ -602,11 +602,16 @@ func periodRunLength(p *ParsedMPD, period *ParsedPeriod, tmpl *ParsedSegmentTemp
 // windowSegments is how many segments of duration d the timeShiftBufferDepth
 // window holds, 30 s worth when the MPD names no depth.
 func windowSegments(p *ParsedMPD, d, timescale uint64) uint64 {
-	windowDepth := p.TimeShiftBufferDepth
-	if windowDepth <= 0 {
-		windowDepth = 30 * time.Second
+	return uint64(math.Ceil(p.WindowDepth().Seconds() / (float64(d) / float64(timescale))))
+}
+
+// WindowDepth is how far back the live window reaches: the
+// timeShiftBufferDepth, 30 s when the MPD names none.
+func (p *ParsedMPD) WindowDepth() time.Duration {
+	if p.TimeShiftBufferDepth <= 0 {
+		return 30 * time.Second
 	}
-	return uint64(math.Ceil(windowDepth.Seconds() / (float64(d) / float64(timescale))))
+	return p.TimeShiftBufferDepth
 }
 
 // liveWindow returns the live window at now for segments of duration d: left
