@@ -1,10 +1,13 @@
 package export
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/a840817a/sluice/internal/index"
@@ -444,5 +447,89 @@ func TestOptionProblemOnlyJudgesThePeriodsInScope(t *testing.T) {
 		if !o.Selectable || o.Problem != nil {
 			t.Errorf("option %s = selectable %v, problem %+v; Period p alone is clear", o.RepID, o.Selectable, o.Problem)
 		}
+	}
+}
+
+// withTimescale returns init with its first mdhd's timescale set to ts.
+func withTimescale(t *testing.T, init []byte, ts uint32) []byte {
+	t.Helper()
+	at := bytes.Index(init, []byte("mdhd"))
+	if at < 4 {
+		t.Fatal("the init has no mdhd")
+	}
+	off := at + 16 // after type, version and flags, creation and modification times
+	if init[at+4] == 1 {
+		off = at + 24
+	}
+	out := slices.Clone(init)
+	binary.BigEndian.PutUint32(out[off:], ts)
+	return out
+}
+
+// A segment whose own init has another timescale, with no discontinuity
+// before it, would change the clock inside a stretch: the muxer refuses
+// that, so preflight must too.
+func TestInspectRefusesATimescaleChangeInsideAPeriod(t *testing.T) {
+	dir := t.TempDir()
+	seed(t, dir, "c", "p", "clear", videoRep)
+	l := loc(dir, "c", "p", videoRep)
+	raw, err := os.ReadFile(l.InitPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(dir, "other-init.mp4")
+	if err := os.WriteFile(other, withTimescale(t, raw, 90000), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := l.Segments()
+	if err != nil || len(stored) != 4 {
+		t.Fatalf("stored segments = %d, %v", len(stored), err)
+	}
+	ref := index.RepRef{PeriodID: "p", ASID: videoRep.asID, RepID: videoRep.id, MediaType: videoRep.mediaType}
+	var states []index.SegmentState
+	for _, s := range stored {
+		st := index.SegmentState{SegNo: s.SegNo, StartPTS: s.StartPTS, EndPTS: s.EndPTS, Timescale: s.Timescale, Path: s.Path, InitPath: s.InitPath}
+		if s.SegNo >= 3 {
+			st.InitPath = other
+		}
+		states = append(states, st)
+	}
+	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
+	indextest.Publish(t, ci, indextest.Segs(ref, states...)...)
+
+	p := Inspect(View{Running: true, VOD: true, Index: ci}, sel("v"))
+	if p.Eligible {
+		t.Fatal("eligible, want the timescale change inside the Period refused")
+	}
+	if len(p.Reasons) != 1 || p.Reasons[0].Code != CodeCodecParamsDiffer || p.Reasons[0].RepID != "v" {
+		t.Fatalf("reasons = %+v, want one codec_params_differ for v", p.Reasons)
+	}
+	if !strings.Contains(p.Reasons[0].Detail, "inside a stretch") {
+		t.Errorf("detail = %q, want it to name the change inside a stretch", p.Reasons[0].Detail)
+	}
+}
+
+// Inspect judges an fMP4 Representation from its inits alone: preflight
+// reads no media segment, however many distinct inits there are.
+func TestInspectReadsNoFMP4SegmentFile(t *testing.T) {
+	dir := t.TempDir()
+	seed(t, dir, "c", "p", "clear", videoRep)
+	seed(t, dir, "c", "q", "clear", videoRep)
+	// A second init that differs in bytes but not in what the muxer needs.
+	patchFile(t, loc(dir, "c", "q", videoRep).InitPath(), "Bento4", "Bento5")
+	v := vodView(t, dir, "c")
+	v.DocOrder = []string{"p", "q"}
+	var segReads []string
+	v.ReadFile = func(path string) ([]byte, error) {
+		if filepath.Base(path) != store.InitFileName {
+			segReads = append(segReads, path)
+		}
+		return os.ReadFile(path)
+	}
+	if p := Inspect(v, sel("v")); !p.Eligible {
+		t.Fatalf("reasons = %+v", p.Reasons)
+	}
+	if len(segReads) != 0 {
+		t.Fatalf("Inspect read %d segment files: %v", len(segReads), segReads)
 	}
 }
