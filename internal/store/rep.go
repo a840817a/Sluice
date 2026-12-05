@@ -28,8 +28,9 @@ type StoredSegment struct {
 // While the init is not ready (validate.ReadInitTimescale fails) the
 // representation's fMP4 segments are all left out, as they are during
 // ingest, and a segment whose tfdt cannot be read is left out. It ends where
-// its adjacent successor starts; failing that, after the duration its own trun
-// states, else the nearest adjacent pair's. An MPEG-TS or
+// its adjacent successor starts; failing that, after the duration its own
+// samples state (trun, tfhd or the init's trex), else the nearest adjacent
+// pair's. An MPEG-TS or
 // WebVTT segment has no timing of its own: it is read back from its record,
 // and left out when it has none, since it cannot be placed on the timeline.
 func (l RepLocation) Segments() ([]StoredSegment, error) {
@@ -49,6 +50,14 @@ func (l RepLocation) Segments() ([]StoredSegment, error) {
 	initPath := l.InitPath()
 	timescale, initErr := validate.ReadInitTimescale(initPath)
 	initWarned := false
+	// The init's mvex defaults, for a segment whose samples state no
+	// duration of their own. An init they cannot be read from gives none.
+	var trex map[uint32]mp4frag.Trex
+	if initErr == nil {
+		if data, err := os.ReadFile(initPath); err == nil {
+			trex, _ = mp4frag.ReadTrex(data)
+		}
+	}
 
 	var out, fmp4 []StoredSegment
 	for _, e := range entries {
@@ -95,10 +104,9 @@ func (l RepLocation) Segments() ([]StoredSegment, error) {
 	// goes straight into the VOD's SegmentTimeline and presentation duration.
 	//
 	// A segment with no adjacent successor is still never zero-length: it
-	// states its own duration (its trun), else takes the nearest adjacent
-	// pair's, behind it first and then ahead. Only a segment with none of
-	// these (no per-sample durations, as when the init's trex default carries
-	// them, and no adjacent pair anywhere) stays zero-length.
+	// states its own duration (its samples', from trun, tfhd or the init's
+	// trex default), else takes the nearest adjacent pair's, behind it first
+	// and then ahead. Only a segment with none of these stays zero-length.
 	adjacent := func(i int) bool { return i+1 < len(fmp4) && fmp4[i+1].SegNo == fmp4[i].SegNo+1 }
 	nearest := func(i int) int64 {
 		for j := i - 1; j >= 0; j-- {
@@ -118,7 +126,7 @@ func (l RepLocation) Segments() ([]StoredSegment, error) {
 		if adjacent(i) {
 			s.EndPTS = fmp4[i+1].StartPTS
 		} else {
-			d := ownDuration(s.Path)
+			d := ownDuration(s.Path, trex)
 			if d <= 0 {
 				d = nearest(i)
 			}
@@ -131,16 +139,16 @@ func (l RepLocation) Segments() ([]StoredSegment, error) {
 	return out, nil
 }
 
-// ownDuration is the sum of the sample durations a segment's first track
-// fragment of each moof states, in the init's timescale; 0 when it states
-// none (the segment cannot be read, or its durations come from an mvex
-// default this reader is not given).
-func ownDuration(path string) int64 {
+// ownDuration is the sum of the sample durations of a segment's first track
+// fragment of each moof, in the init's timescale, each from trun, tfhd or
+// trex, the init's mvex defaults by track ID; 0 when the segment cannot be
+// read or none of them states a duration.
+func ownDuration(path string, trex map[uint32]mp4frag.Trex) int64 {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return 0
 	}
-	seg, err := mp4frag.Read(data, func(uint32) mp4frag.Trex { return mp4frag.Trex{} })
+	seg, err := mp4frag.Read(data, func(id uint32) mp4frag.Trex { return trex[id] })
 	if err != nil {
 		return 0
 	}
