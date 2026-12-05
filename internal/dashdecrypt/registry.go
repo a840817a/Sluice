@@ -138,7 +138,8 @@ type Registry struct {
 	// segment may need to be timed in (mediaSpan).
 	trackTS map[repKey]uint32
 	// bound, when not 0, bounds withheld records by the channel's
-	// retention and to that many per representation (BoundWithheld), and
+	// retention, with that many per representation as a safety cap
+	// (BoundWithheld), and
 	// trimmedAt holds, per period, the
 	// retention cutoff they were last trimmed at.
 	bound     int

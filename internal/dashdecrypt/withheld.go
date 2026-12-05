@@ -299,11 +299,17 @@ func (r *Registry) loadWithheld(as ASKey, st asState) {
 
 // BoundWithheld bounds the withheld records by the channel's retention: a
 // segment leaves the record once the index has let go of the media time
-// it plays at, or of its whole period (SegmentStored), and at most n are
-// kept per representation, the most recently withheld. A channel whose
+// it plays at, or of its whole period (SegmentStored). A channel whose
 // index deletes the segments it ages out sets it, since a VOD of it never
 // holds what it aged out; one that keeps every segment, whose VOD holds all
 // of it, does not. Call it before ingest runs.
+//
+// n is only a safety cap per representation, past which the oldest
+// withheld are dropped with a warning: it must exceed what the index can
+// hold. Withheld segments commit nothing, so they push no stored segment
+// out of the ring, and while nothing in the period stores, nothing expires
+// by time either: the VOD holds the stored segments before such a run, and
+// dropping the oldest of the run leaves a hole after them.
 func (r *Registry) BoundWithheld(n int) {
 	r.mu.Lock()
 	r.bound = n
@@ -375,6 +381,9 @@ func (r *Registry) withhold(task *queue.SegmentTask, data []byte, kids []cenc.KI
 		numbers := slices.Sorted(maps.Keys(rec.at))
 		over := numbers[:len(numbers)-r.bound]
 		rec.drop(func(w withheldSegment) bool { _, found := slices.BinarySearch(over, w.Number); return found })
+		slog.Warn("withheld record over its safety cap: oldest withheld segments dropped; the VOD will lack them",
+			"channel", r.channelID, "period", as.PeriodID, "as", as.ASID, "rep", task.RepID,
+			"dropped", len(over), "first", over[0], "last", over[len(over)-1], "cap", r.bound)
 	}
 	r.touch(as)
 }
