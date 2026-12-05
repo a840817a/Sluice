@@ -20,10 +20,13 @@ const LiveRingCapacity = liveRingCapacity
 // It holds the two numbers and their arithmetic, not one rule. Each reader
 // applies them its own way, on purpose:
 //   - Expiry measures the edge per period, from the newest published segment
-//     of any Representation, and drops what ends before StartSec.
+//     of any Representation, and drops what ends before StartSec. A period
+//     that stopped receiving segments goes whole once the channel has moved
+//     a window's span past it.
 //   - The DASH manifest (manifest.projectPublishedSegments) measures the edge
-//     per Representation and filters by SafeEdgeSec and StartSec. When that
-//     leaves nothing, it lists every published segment. A channel that keeps
+//     per Representation and filters by SafeEdgeSec and StartSec. While the
+//     stream is younger than SafeEdge, or when the filter leaves nothing, it
+//     lists every published segment. A channel that keeps
 //     all segments advertises a 24-hour Depth.
 //   - The HLS playlists ignore SafeEdge, which exists for DASH players that
 //     find the edge by clock: a playlist lists only stored segments. They turn
