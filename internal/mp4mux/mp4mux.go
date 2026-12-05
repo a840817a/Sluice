@@ -11,6 +11,7 @@ package mp4mux
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/a840817a/sluice/internal/mp4box"
@@ -43,6 +44,16 @@ func newError(code, format string, a ...any) *Error {
 // and sizes the output cannot represent. Export reports it as malformed
 // media, not as an I/O failure.
 var ErrMalformed = mp4box.ErrMalformed
+
+// ErrInternal is a bug, in what Plan was given or in the muxer itself:
+// tracks it cannot have been meant to mux, or output that does not match
+// its own plan. It is neither the media's fault nor the disk's.
+var ErrInternal = errors.New("mp4mux: internal error")
+
+// internalErr reports a bug: the detail after ErrInternal's text.
+func internalErr(format string, a ...any) error {
+	return fmt.Errorf("%w: "+format, append([]any{ErrInternal}, a...)...)
+}
 
 func malformed(format string, a ...any) error { return mp4box.Malformed(format, a...) }
 

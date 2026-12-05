@@ -566,6 +566,11 @@ func TestClassify(t *testing.T) {
 		{"disk full", fmt.Errorf("write: %w", syscall.ENOSPC), CodeDiskFull},
 		{"malformed", fmt.Errorf("plan: %w", mp4mux.ErrMalformed), CodeMalformedMedia},
 		{"typed", &mp4mux.Error{Code: mp4mux.CodeTimelineRegression, Detail: "x"}, CodeTimelineRegression},
+		{"typed codec change", &mp4mux.Error{Code: mp4mux.CodeCodecParamsDiffer, Detail: "x"}, CodeCodecParamsDiffer},
+		// A code export does not know is still the media's, and is reported
+		// as a code the admin UI has a text for.
+		{"typed unknown", &mp4mux.Error{Code: "some_new_code", Detail: "x"}, CodeMalformedMedia},
+		{"internal", fmt.Errorf("plan: %w", mp4mux.ErrInternal), CodeInternal},
 	}
 	for _, tc := range tests {
 		if got := classify(tc.err).Code; got != tc.want {
