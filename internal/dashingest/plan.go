@@ -208,7 +208,18 @@ func planSegmentBase(in planInput) ([]*queue.SegmentTask, InitLists) {
 			// As in planListed, every task of the AdaptationSet locates
 			// the init of each of its representations.
 			asStart := len(tasks)
-			var asInits []queue.InitRef
+			// The init is listed even if an index cannot be read: the
+			// AdaptationSet is decided from every representation.
+			asInits := asInitRefs(p, in.mpdURL, period, as, func(a *imdp.Addressing) bool {
+				if a.Scheme() != imdp.SchemeBase {
+					return false
+				}
+				_, ok := a.Index()
+				return ok
+			}, func(repID string) (imdp.ByteRange, bool) {
+				res, fetched := in.indexes[repKey(in.channelID, period.ID, as.ID, repID)]
+				return res.init, fetched
+			})
 
 			for _, rep := range as.Representations {
 				a := p.Addressing(in.mpdURL, period, as, rep)
@@ -219,18 +230,9 @@ func planSegmentBase(in planInput) ([]*queue.SegmentTask, InitLists) {
 					continue
 				}
 
-				init, _ := a.Init()
+				init := initOf(asInits, rep.ID)
 				rk := repKey(in.channelID, period.ID, as.ID, rep.ID)
 				res, fetched := in.indexes[rk]
-				if fetched {
-					init.Range = res.init
-				}
-
-				// The init is listed even if the index below cannot be read:
-				// the AdaptationSet is decided from every representation.
-				asInits = append(asInits, queue.InitRef{
-					RepID: rep.ID, InitURL: init.URL, InitRangeStart: init.Range.Start, InitRangeEnd: init.Range.End,
-				})
 				if !fetched || res.err != nil {
 					continue
 				}
@@ -338,7 +340,10 @@ func planListed(in planInput) ([]*queue.SegmentTask, bool, InitLists) {
 			// Every entry of this AdaptationSet gets the init of every one of
 			// its representations, including those with no entry this pass.
 			asStart := len(entries)
-			var asInits []queue.InitRef
+			asInits := asInitRefs(p, mpdURL, period, as, func(a *imdp.Addressing) bool {
+				s := a.Scheme()
+				return s == imdp.SchemeTemplate || s == imdp.SchemeList
+			}, noKnownRange)
 
 			for _, rep := range as.Representations {
 				a := p.Addressing(mpdURL, period, as, rep)
@@ -346,13 +351,7 @@ func planListed(in planInput) ([]*queue.SegmentTask, bool, InitLists) {
 					continue // SegmentBase handled separately in watcher
 				}
 				repKey := repKey(channelID, period.ID, as.ID, rep.ID)
-
-				init, hasInit := a.Init()
-				if hasInit {
-					asInits = append(asInits, queue.InitRef{
-						RepID: rep.ID, InitURL: init.URL, InitRangeStart: init.Range.Start, InitRangeEnd: init.Range.End,
-					})
-				}
+				init := initOf(asInits, rep.ID)
 
 				segs, segsTruncated := a.Segments(now)
 				truncated = truncated || segsTruncated
