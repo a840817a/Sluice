@@ -96,11 +96,11 @@ var _ ExportCatalogue = (*export.Runner)(nil)
 // Starting one goes through StartExport, which holds the channel's lock.
 func (m *Manager) Exports() ExportCatalogue { return m.exports }
 
-// RecoverExports cleans up the Exports a crash or a stop left behind. It runs
+// recoverExports cleans up the Exports a crash or a stop left behind. It runs
 // before any channel starts. Recover files every Export under its channel
 // ID; those of a channel deleted before this start must not become the
 // latest of a new one.
-func (m *Manager) RecoverExports() error { return m.exports.Recover(m.hasChannel) }
+func (m *Manager) recoverExports() error { return m.exports.Recover(m.hasChannel) }
 
 // latestExport is the channel's newest Export in any state, read from memory.
 func (m *Manager) latestExport(id string) *export.Job {

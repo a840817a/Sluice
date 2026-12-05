@@ -601,7 +601,7 @@ func TestRecreatedChannelDoesNotInheritAfterARestart(t *testing.T) {
 	}
 	m2 := newTestManager(t, gocfgFor(dataDir))
 	t.Cleanup(m2.StopAll)
-	if err := m2.RecoverExports(); err != nil {
+	if err := m2.recoverExports(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := m2.startForTest(context.Background(), "c", Config{
@@ -637,7 +637,7 @@ func TestRecreatedChannelDoesNotInheritAfterRecreateAndRestart(t *testing.T) {
 	if err := m2.store.Put("c", cfg); err != nil {
 		t.Fatal(err)
 	}
-	if err := m2.RecoverExports(); err != nil {
+	if err := m2.recoverExports(); err != nil {
 		t.Fatal(err)
 	}
 	if !m2.hasChannel("c") {
@@ -684,7 +684,7 @@ func TestDeleteWhileExportRunningKeepsTheOrphanMarkAfterRestart(t *testing.T) {
 	if err := m2.store.Put("c", Config{SourceURL: "http://127.0.0.1:1/manifest.mpd", Enabled: true, IsVOD: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err := m2.RecoverExports(); err != nil {
+	if err := m2.recoverExports(); err != nil {
 		t.Fatal(err)
 	}
 	if info, _ := m2.Channel("c"); info.Status.Export != nil {

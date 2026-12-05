@@ -229,7 +229,7 @@ func TestExportRoutesRequireAuth(t *testing.T) {
 // middleware's writer if that writer unwraps.
 func TestExportDownloadOutlivesWriteTimeout(t *testing.T) {
 	f := newExportFixture(t)
-	// A finished export with a big file, put where RecoverExports finds it
+	// A finished export with a big file, put where Boot's recovery finds it
 	// when the gateway starts again.
 	const id = "00000000-0000-4000-8000-0000000000aa"
 	const size = 96 << 20
