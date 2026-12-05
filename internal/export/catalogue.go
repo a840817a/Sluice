@@ -4,9 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/a840817a/sluice/internal/store"
 )
@@ -29,6 +34,10 @@ type entry struct {
 // catalogue is a data directory's Exports: where each one's files are, the
 // durable copy of its metadata, which Export is each channel's latest, and
 // which Exports are orphaned.
+//
+// A channel's latest is the Export added last; once that one is orphaned or
+// removed, the newest one not orphaned (relatestLocked). An Export is
+// orphaned only through orphan.
 //
 // Lock order: persistMu, then mu. persistMu serializes metadata writes and
 // removals; mu guards jobs, latest and every entry (its Job and the Runner's
@@ -153,4 +162,189 @@ func (c *catalogue) orphanChannel(channelID string) []*entry {
 // detach orphans channelID's Exports and stores the marks.
 func (c *catalogue) detach(channelID string) error {
 	return c.persistAll(c.orphanChannel(channelID))
+}
+
+// relatestLocked makes channelID's latest its newest Export not orphaned,
+// or none. The caller holds mu.
+func (c *catalogue) relatestLocked(channelID string) {
+	var l *entry
+	for _, e := range c.jobs {
+		if e.job.ChannelID == channelID && !e.job.Orphaned && (l == nil || e.job.CreatedAt.After(l.job.CreatedAt)) {
+			l = e
+		}
+	}
+	if l == nil {
+		delete(c.latest, channelID)
+		return
+	}
+	c.latest[channelID] = l
+}
+
+// list returns the Exports of channelID (every channel when empty), newest
+// first.
+func (c *catalogue) list(channelID string) []Job {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := []Job{}
+	for _, e := range c.jobs {
+		if channelID == "" || e.job.ChannelID == channelID {
+			out = append(out, c.snapshot(e))
+		}
+	}
+	slices.SortFunc(out, func(a, b Job) int {
+		if n := b.CreatedAt.Compare(a.CreatedAt); n != 0 {
+			return n
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	return out
+}
+
+func (c *catalogue) get(id string) (Job, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.jobs[id]
+	if e == nil {
+		return Job{}, false
+	}
+	return c.snapshot(e), true
+}
+
+func (c *catalogue) latestOf(channelID string) (Job, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.latest[channelID]
+	if e == nil {
+		return Job{}, false
+	}
+	return c.snapshot(e), true
+}
+
+// remove unlists an ended Export and removes its files. It holds persistMu
+// throughout, so no metadata write of the Export lands after its removal.
+func (c *catalogue) remove(id string) error {
+	c.persistMu.Lock()
+	defer c.persistMu.Unlock()
+	c.mu.Lock()
+	e := c.jobs[id]
+	if e == nil {
+		c.mu.Unlock()
+		return ErrNotFound
+	}
+	if e.job.Active() {
+		c.mu.Unlock()
+		return ErrActive
+	}
+	j := e.job
+	delete(c.jobs, id)
+	if c.latest[j.ChannelID] == e {
+		c.relatestLocked(j.ChannelID)
+	}
+	c.mu.Unlock()
+	var errs []error
+	for _, p := range []string{c.filePath(j), c.tempPath(j), c.metaPath(j)} {
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// file returns the path of a completed Export's file.
+func (c *catalogue) file(id string) (string, Job, error) {
+	j, ok := c.get(id)
+	if !ok {
+		return "", Job{}, ErrNotFound
+	}
+	if j.State != StateCompleted {
+		return "", j, ErrNoFile
+	}
+	return c.filePath(j), j, nil
+}
+
+// recover sweeps what a crash or a stop left (see Runner.Recover) and lists
+// the Exports on disk in place of those listed.
+func (c *catalogue) recover(exists func(channelID string) bool) error {
+	entries, err := os.ReadDir(c.dataDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	loaded := map[string]*entry{}
+	var errs []error
+	for _, d := range entries {
+		if !d.IsDir() {
+			continue
+		}
+		dir := filepath.Join(c.dataDir, d.Name(), DirName)
+		files, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, f := range files {
+			if strings.HasSuffix(f.Name(), ".tmp") || strings.HasPrefix(f.Name(), ".tmp-") {
+				if err := os.Remove(filepath.Join(dir, f.Name())); err != nil && !os.IsNotExist(err) {
+					errs = append(errs, err)
+				}
+			}
+		}
+		for _, f := range files {
+			id, ok := strings.CutSuffix(f.Name(), ".json")
+			if !ok || !ValidID(id) {
+				continue
+			}
+			raw, err := os.ReadFile(filepath.Join(dir, f.Name()))
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			var j Job
+			if err := json.Unmarshal(raw, &j); err != nil || j.ID != id {
+				slog.Warn("export metadata unreadable", "file", filepath.Join(dir, f.Name()), "err", err)
+				continue
+			}
+			j.ChannelID = d.Name()
+			j.Progress = nil
+			changed := false
+			switch j.State {
+			case StateQueued, StateRunning:
+				os.Remove(c.filePath(j))
+				now := time.Now().UTC()
+				j.State, j.FinishedAt = StateFailed, &now
+				j.Error = &Failure{Code: CodeGatewayRestarted, Detail: "the gateway restarted before this export finished"}
+				changed = true
+			case StateCompleted:
+				if _, err := os.Stat(c.filePath(j)); err != nil {
+					now := time.Now().UTC()
+					j.State, j.FinishedAt = StateFailed, &now
+					j.Error = &Failure{Code: CodeFileMissing, Detail: "the export's file is gone"}
+					changed = true
+				}
+			}
+			if !j.Orphaned && exists != nil && !exists(j.ChannelID) {
+				orphan(&j)
+				changed = true
+			}
+			if changed {
+				if err := c.persist(j); err != nil {
+					errs = append(errs, err)
+				}
+			}
+			loaded[j.ID] = &entry{job: j}
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.jobs = loaded
+	c.latest = map[string]*entry{}
+	channels := map[string]bool{}
+	for _, e := range loaded {
+		channels[e.job.ChannelID] = true
+	}
+	for ch := range channels {
+		c.relatestLocked(ch)
+	}
+	return errors.Join(errs...)
 }

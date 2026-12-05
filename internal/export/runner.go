@@ -2,13 +2,11 @@ package export
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -460,27 +458,11 @@ func (r *Runner) CancelChannel(channelID string) {
 }
 
 // Get returns one Export.
-func (r *Runner) Get(id string) (Job, bool) {
-	r.cat.mu.Lock()
-	defer r.cat.mu.Unlock()
-	e := r.cat.jobs[id]
-	if e == nil {
-		return Job{}, false
-	}
-	return r.cat.snapshot(e), true
-}
+func (r *Runner) Get(id string) (Job, bool) { return r.cat.get(id) }
 
 // Latest returns the most recent Export of a channel in any state, which
 // stays until a newer one replaces it or it is deleted.
-func (r *Runner) Latest(channelID string) (Job, bool) {
-	r.cat.mu.Lock()
-	defer r.cat.mu.Unlock()
-	e := r.cat.latest[channelID]
-	if e == nil {
-		return Job{}, false
-	}
-	return r.cat.snapshot(e), true
-}
+func (r *Runner) Latest(channelID string) (Job, bool) { return r.cat.latestOf(channelID) }
 
 // Detach disowns the Exports of channelID, which was deleted: they stay
 // listed and downloadable, but no Export is its latest until a channel
@@ -490,70 +472,14 @@ func (r *Runner) Detach(channelID string) error { return r.cat.detach(channelID)
 
 // List returns the Exports of channelID (every channel when empty), newest
 // first.
-func (r *Runner) List(channelID string) []Job {
-	r.cat.mu.Lock()
-	defer r.cat.mu.Unlock()
-	out := []Job{}
-	for _, e := range r.cat.jobs {
-		if channelID == "" || e.job.ChannelID == channelID {
-			out = append(out, r.cat.snapshot(e))
-		}
-	}
-	slices.SortFunc(out, func(a, b Job) int {
-		if c := b.CreatedAt.Compare(a.CreatedAt); c != 0 {
-			return c
-		}
-		return strings.Compare(a.ID, b.ID)
-	})
-	return out
-}
+func (r *Runner) List(channelID string) []Job { return r.cat.list(channelID) }
 
-// Delete removes an ended Export and its file. It holds persistMu
-// throughout, so no metadata write of the Export lands after its removal.
-func (r *Runner) Delete(id string) error {
-	r.cat.persistMu.Lock()
-	defer r.cat.persistMu.Unlock()
-	r.cat.mu.Lock()
-	e := r.cat.jobs[id]
-	if e == nil {
-		r.cat.mu.Unlock()
-		return ErrNotFound
-	}
-	if e.job.Active() {
-		r.cat.mu.Unlock()
-		return ErrActive
-	}
-	j := e.job
-	delete(r.cat.jobs, id)
-	if r.cat.latest[j.ChannelID] == e {
-		delete(r.cat.latest, j.ChannelID)
-		for _, o := range r.cat.jobs {
-			if o.job.ChannelID == j.ChannelID && !o.job.Orphaned && (r.cat.latest[j.ChannelID] == nil || o.job.CreatedAt.After(r.cat.latest[j.ChannelID].job.CreatedAt)) {
-				r.cat.latest[j.ChannelID] = o
-			}
-		}
-	}
-	r.cat.mu.Unlock()
-	var errs []error
-	for _, p := range []string{r.cat.filePath(j), r.cat.tempPath(j), r.cat.metaPath(j)} {
-		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
-}
+// Delete removes an ended Export and its file. No metadata write of the
+// Export lands after its removal.
+func (r *Runner) Delete(id string) error { return r.cat.remove(id) }
 
 // File returns the path of a completed Export's file.
-func (r *Runner) File(id string) (string, Job, error) {
-	j, ok := r.Get(id)
-	if !ok {
-		return "", Job{}, ErrNotFound
-	}
-	if j.State != StateCompleted {
-		return "", j, ErrNoFile
-	}
-	return r.cat.filePath(j), j, nil
-}
+func (r *Runner) File(id string) (string, Job, error) { return r.cat.file(id) }
 
 // Close is the gateway shutdown: it refuses new Exports, fails the queued
 // ones and the running one with gateway_restarted (as Recover would after a
@@ -595,88 +521,9 @@ func (r *Runner) Shutdown() {
 // died before it stored the mark) is detached as Detach would; nil exists
 // means every channel exists.
 func (r *Runner) Recover(exists func(channelID string) bool) error {
-	entries, err := os.ReadDir(r.cat.dataDir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
-	loaded := map[string]*entry{}
-	var errs []error
-	for _, d := range entries {
-		if !d.IsDir() {
-			continue
-		}
-		dir := filepath.Join(r.cat.dataDir, d.Name(), DirName)
-		files, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
-		for _, f := range files {
-			if strings.HasSuffix(f.Name(), ".tmp") || strings.HasPrefix(f.Name(), ".tmp-") {
-				if err := os.Remove(filepath.Join(dir, f.Name())); err != nil && !os.IsNotExist(err) {
-					errs = append(errs, err)
-				}
-			}
-		}
-		for _, f := range files {
-			id, ok := strings.CutSuffix(f.Name(), ".json")
-			if !ok || !ValidID(id) {
-				continue
-			}
-			raw, err := os.ReadFile(filepath.Join(dir, f.Name()))
-			if err != nil {
-				errs = append(errs, err)
-				continue
-			}
-			var j Job
-			if err := json.Unmarshal(raw, &j); err != nil || j.ID != id {
-				slog.Warn("export metadata unreadable", "file", filepath.Join(dir, f.Name()), "err", err)
-				continue
-			}
-			j.ChannelID = d.Name()
-			j.Progress = nil
-			changed := false
-			switch j.State {
-			case StateQueued, StateRunning:
-				os.Remove(r.cat.filePath(j))
-				now := time.Now().UTC()
-				j.State, j.FinishedAt = StateFailed, &now
-				j.Error = &Failure{Code: CodeGatewayRestarted, Detail: "the gateway restarted before this export finished"}
-				changed = true
-			case StateCompleted:
-				if _, err := os.Stat(r.cat.filePath(j)); err != nil {
-					now := time.Now().UTC()
-					j.State, j.FinishedAt = StateFailed, &now
-					j.Error = &Failure{Code: CodeFileMissing, Detail: "the export's file is gone"}
-					changed = true
-				}
-			}
-			if !j.Orphaned && exists != nil && !exists(j.ChannelID) {
-				orphan(&j)
-				changed = true
-			}
-			if changed {
-				if err := r.cat.persist(j); err != nil {
-					errs = append(errs, err)
-				}
-			}
-			loaded[j.ID] = &entry{job: j}
-		}
-	}
+	err := r.cat.recover(exists)
 	r.cat.mu.Lock()
-	defer r.cat.mu.Unlock()
-	r.cat.jobs = loaded
 	r.queue = nil
-	r.cat.latest = map[string]*entry{}
-	for _, e := range loaded {
-		if e.job.Orphaned {
-			continue
-		}
-		if l := r.cat.latest[e.job.ChannelID]; l == nil || e.job.CreatedAt.After(l.job.CreatedAt) {
-			r.cat.latest[e.job.ChannelID] = e
-		}
-	}
-	return errors.Join(errs...)
+	r.cat.mu.Unlock()
+	return err
 }
