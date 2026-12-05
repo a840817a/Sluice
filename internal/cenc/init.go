@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"slices"
+
+	"github.com/a840817a/sluice/internal/mp4frag"
 )
 
 // Schemes this package decrypts.
@@ -241,25 +243,9 @@ func ReadInitProtection(init []byte) ([]TrackProtection, error) {
 	if err != nil {
 		return nil, err
 	}
-	trex := map[uint32][2]uint32{} // track id -> default sdi, default size
-	if mvex, ok := child(mk, "mvex"); ok {
-		xk, err := children(init, mvex, 0)
-		if err != nil {
-			return nil, err
-		}
-		for _, b := range xk {
-			if b.Type != "trex" {
-				continue
-			}
-			r := newReader(init, b.Body+4, b.End)
-			id, sdi := r.U32(), r.U32()
-			r.U32() // default_sample_duration
-			size := r.U32()
-			if r.Err != nil {
-				return nil, r.Err
-			}
-			trex[id] = [2]uint32{sdi, size}
-		}
+	trex, err := mp4frag.ReadTrex(init)
+	if err != nil {
+		return nil, err
 	}
 
 	var out []TrackProtection
@@ -300,14 +286,14 @@ func ReadInitProtection(init []byte) ([]TrackProtection, error) {
 		tp.TrackID = ti.trackID
 		tp.DefaultSampleDescriptionIndex, tp.DefaultSampleSize = 1, 0
 		if d, ok := trex[ti.trackID]; ok {
-			tp.DefaultSampleDescriptionIndex, tp.DefaultSampleSize = d[0], d[1]
+			tp.DefaultSampleDescriptionIndex, tp.DefaultSampleSize = d.SampleDescriptionIndex, d.Size
 		}
 		for id, d := range trex {
-			if id != ti.trackID && d[1] != 0 {
+			if id != ti.trackID && d.Size != 0 {
 				if tp.OtherSampleSizes == nil {
 					tp.OtherSampleSizes = map[uint32]uint32{}
 				}
-				tp.OtherSampleSizes[id] = d[1]
+				tp.OtherSampleSizes[id] = d.Size
 			}
 		}
 		out = append(out, *tp)
