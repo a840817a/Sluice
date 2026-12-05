@@ -5,7 +5,7 @@ import "testing"
 // DRM tools match the literal cenc: and mspr: prefixes, so a ContentProtection
 // element must come out of the parser spelled as the source spelled it — not
 // merely as namespace-equivalent XML.
-func TestRawCPsKeepTheSourceSpelling(t *testing.T) {
+func TestRawXMLKeepsTheSourceSpelling(t *testing.T) {
 	const cencCP = `<ContentProtection schemeIdUri="urn:mpeg:dash:mp4protection:2011" value="cenc" cenc:default_KID="11111111-2222-3333-4444-555555555555"/>`
 	const prCP = `<ContentProtection schemeIdUri="urn:uuid:9a04f079-9840-4286-ab92-e65be0885f95" value="MSPR 2.0">
         <cenc:pssh>AAAA</cenc:pssh>
