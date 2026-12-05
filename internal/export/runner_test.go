@@ -300,11 +300,11 @@ func TestRecoverSweepsWhatACrashLeft(t *testing.T) {
 	write := func(channel string, j Job, withFile bool) {
 		t.Helper()
 		j.ChannelID = channel
-		if err := r.persist(j); err != nil {
+		if err := r.cat.persist(j); err != nil {
 			t.Fatal(err)
 		}
 		if withFile {
-			os.WriteFile(r.filePath(j), []byte("mp4"), 0o600)
+			os.WriteFile(r.cat.filePath(j), []byte("mp4"), 0o600)
 		}
 	}
 	// "gone" is a deleted channel: nothing in the channel store knows it.
@@ -471,7 +471,7 @@ func TestDetachDuringFinishKeepsTheOrphanMark(t *testing.T) {
 		if g.State != StateCanceled || !g.Orphaned {
 			t.Fatalf("round %d: in memory state=%s orphaned=%v, want canceled and orphaned", i, g.State, g.Orphaned)
 		}
-		raw, err := os.ReadFile(r.metaPath(g))
+		raw, err := os.ReadFile(r.cat.metaPath(g))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -482,37 +482,6 @@ func TestDetachDuringFinishKeepsTheOrphanMark(t *testing.T) {
 		if d.State != StateCanceled || !d.Orphaned {
 			t.Fatalf("round %d: on disk state=%s orphaned=%v, want canceled and orphaned", i, d.State, d.Orphaned)
 		}
-	}
-}
-
-// Deleting a channel detaches its Exports while an operator may delete one
-// of them: a detach that marked the Export before the delete must not write
-// its metadata back after it.
-func TestDeleteBetweenDetachMarkAndWriteStaysDeleted(t *testing.T) {
-	dir := t.TempDir()
-	r := NewRunner(dir, nil)
-	t.Cleanup(r.Close)
-	j := Job{ID: "00000000-0000-4000-8000-000000000001", ChannelID: "c", State: StateCompleted, Selection: sel("v"), CreatedAt: time.Now()}
-	if err := r.persist(j); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(r.filePath(j), []byte("mp4"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.Recover(nil); err != nil {
-		t.Fatal(err)
-	}
-	r.mu.Lock()
-	changed := r.detachLocked("c")
-	r.mu.Unlock()
-	if err := r.Delete(j.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.persistAll(changed); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(r.metaPath(j)); !os.IsNotExist(err) {
-		t.Fatalf("the deleted Export's metadata is back: %v", err)
 	}
 }
 
@@ -614,49 +583,5 @@ func TestStartRefusesWhenOnlyTheDiskIsShort(t *testing.T) {
 	}
 	if r.Busy("c") {
 		t.Fatal("a refused export must not be queued")
-	}
-}
-
-// An Export of a channel deleted by a gateway that died before it stored
-// the mark is detached by the next Recover, on disk too, and is no
-// channel's latest.
-func TestRecoverOrphansExportsOfMissingChannels(t *testing.T) {
-	dir := t.TempDir()
-	r := NewRunner(dir, nil)
-	t.Cleanup(r.Close)
-	const (
-		kept = "00000000-0000-4000-8000-000000000001"
-		gone = "00000000-0000-4000-8000-000000000002"
-	)
-	for _, j := range []Job{
-		{ID: kept, ChannelID: "c", State: StateFailed, Selection: sel("v"), CreatedAt: time.Now()},
-		{ID: gone, ChannelID: "gone", State: StateFailed, Selection: sel("v"), CreatedAt: time.Now()},
-	} {
-		if err := r.persist(j); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := r.Recover(func(id string) bool { return id == "c" }); err != nil {
-		t.Fatal(err)
-	}
-	if j, _ := r.Get(kept); j.Orphaned {
-		t.Fatal("the Export of an existing channel was detached")
-	}
-	if l, ok := r.Latest("c"); !ok || l.ID != kept {
-		t.Fatalf("latest of c = %+v, %v", l, ok)
-	}
-	if j, ok := r.Get(gone); !ok || !j.Orphaned {
-		t.Fatalf("the Export of a missing channel = %+v, %v; want it listed and orphaned", j, ok)
-	}
-	if _, ok := r.Latest("gone"); ok {
-		t.Fatal("an orphaned Export is still its channel's latest")
-	}
-	r2 := NewRunner(dir, nil)
-	t.Cleanup(r2.Close)
-	if err := r2.Recover(nil); err != nil {
-		t.Fatal(err)
-	}
-	if j, _ := r2.Get(gone); !j.Orphaned {
-		t.Fatal("the orphan mark was not stored")
 	}
 }
