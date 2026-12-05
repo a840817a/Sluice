@@ -47,3 +47,28 @@ func initOf(asInits []queue.InitRef, repID string) imdp.Location {
 // noKnownRange is asInitRefs's known for a path whose ranges all come from
 // the MPD.
 func noKnownRange(string) (imdp.ByteRange, bool) { return imdp.ByteRange{}, false }
+
+// segmentTask is the task that fetches seg of rep, whose own init is init,
+// with the inits of every representation of its AdaptationSet. Priority and
+// Deadline are the caller's.
+func segmentTask(channelID string, period *imdp.ParsedPeriod, as *imdp.ParsedAdaptationSet,
+	rep *imdp.ParsedRepresentation, seg imdp.Segment, init imdp.Location, asInits []queue.InitRef) *queue.SegmentTask {
+	return &queue.SegmentTask{
+		ChannelID:      channelID,
+		PeriodID:       period.ID,
+		ASID:           as.ID,
+		RepID:          rep.ID,
+		MediaType:      string(as.MediaType),
+		SegNo:          seg.Number,
+		URL:            seg.Media.URL,
+		FallbackURLs:   seg.Media.Fallbacks,
+		RangeStart:     seg.Media.Range.Start,
+		RangeEnd:       seg.Media.Range.End,
+		InitURL:        init.URL,
+		InitRangeStart: init.Range.Start,
+		InitRangeEnd:   init.Range.End,
+		Duration:       seg.Duration,
+		Timescale:      seg.Timescale,
+		DASHFields:     queue.DASHFields{ASInits: asInits, Time: seg.Time},
+	}
+}

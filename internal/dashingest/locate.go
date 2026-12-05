@@ -106,23 +106,11 @@ func locateTask(p *imdp.ParsedMPD, mpdURL string, period *imdp.ParsedPeriod, t *
 	if !ok {
 		return nil, false
 	}
-	out := &queue.SegmentTask{
-		ChannelID:    t.ChannelID,
-		PeriodID:     t.PeriodID,
-		ASID:         t.ASID,
-		RepID:        t.RepID,
-		MediaType:    t.MediaType,
-		SegNo:        t.SegNo,
-		URL:          media.URL,
-		FallbackURLs: media.Fallbacks,
-		RangeStart:   media.Range.Start,
-		RangeEnd:     media.Range.End,
-		Duration:     t.Duration,
-		Timescale:    t.Timescale,
-		DASHFields:   queue.DASHFields{ASInits: inits, Time: t.Time},
-	}
-	if out.MediaType == "" {
-		out.MediaType = string(as.MediaType)
+	out := segmentTask(t.ChannelID, period, as, rep, imdp.Segment{
+		Number: t.SegNo, Time: t.Time, Duration: t.Duration, Timescale: t.Timescale, Media: media,
+	}, initOf(inits, rep.ID), inits)
+	if t.MediaType != "" {
+		out.MediaType = t.MediaType
 	}
 	// Duration is in the timescale the segment was planned with, which for
 	// a SegmentBase is its index's rather than the MPD's; the record keeps
@@ -132,11 +120,6 @@ func locateTask(p *imdp.ParsedMPD, mpdURL string, period *imdp.ParsedPeriod, t *
 	}
 	if out.Duration == 0 {
 		out.Duration = a.Timing().Duration
-	}
-	for _, init := range inits {
-		if init.RepID == rep.ID {
-			out.InitURL, out.InitRangeStart, out.InitRangeEnd = init.InitURL, init.InitRangeStart, init.InitRangeEnd
-		}
 	}
 	return out, true
 }
