@@ -202,6 +202,17 @@ func (p *ingestPipeline) attachSource(id string, cfg Config, chGwCfg gocfg.Confi
 	}
 }
 
+// withheldSafetyCap is how many withheld segments a bounded registry keeps
+// per representation at most (dashdecrypt.Registry.BoundWithheld). It is not
+// what bounds the record: the index's retention is. Withheld segments commit
+// nothing, so while every AdaptationSet of a period lacks its key, nothing
+// pushes the stored segments before the run out of the ring and nothing
+// expires by time; the VOD then holds those segments, and the record must
+// hold the whole run after them, however long it is, or the VOD has a hole.
+// The cap only stops decrypt.json from growing without bound in a stall
+// that never ends.
+const withheldSafetyCap = 10 * index.LiveRingCapacity
+
 // openDecryptRegistry opens a DASH decrypt channel's registry with its
 // stored content keys. It runs before the index is restored and before any
 // ingest, so the index sees whole AdaptationSet directories and no media is
@@ -220,7 +231,7 @@ func openDecryptRegistry(gwCfg gocfg.Config, id string, cfg Config) (*dashdecryp
 	// A channel whose index deletes what it ages out never holds those
 	// segments in its VOD, so its withheld record need not outlive them.
 	if ret := pipeline.Retention(channelGatewayConfig(gwCfg, cfg)); ret.Bounded && ret.DeleteExpired {
-		r.BoundWithheld(index.LiveRingCapacity)
+		r.BoundWithheld(withheldSafetyCap)
 	}
 	return r, nil
 }
