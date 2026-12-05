@@ -487,16 +487,32 @@ function fakeEl(tag = 'div') {
   return e;
 }
 
+// The inside of one <template id="..."> of index.html.
+function templateHTML(html, id) {
+  const m = html.match(new RegExp(`<template id="${id}">([\\s\\S]*?)</template>`));
+  assert.ok(m, `index.html has no ${id}`);
+  return m[1];
+}
+
 // exports.js on a fake document that holds the elements it looks up by id, with
 // the real export-drawer.mjs, cards.js and format.mjs. The api and the confirm
 // dialog are fakes the test answers.
 function exportsDom() {
   const nodes = new Map(), calls = [], messages = [];
-  const node = id => { if (!nodes.has(id)) nodes.set(id, fakeEl()); return nodes.get(id); };
+  // The page's markup: an id index.html does not declare is an error, and the
+  // row template's refs are the data-f names it declares.
+  const html = fs.readFileSync(`${__dirname}/static/admin/index.html`, 'utf8');
+  const declared = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]));
+  const rowFields = [...templateHTML(html, 'exportRowTpl').matchAll(/data-f="([^"]+)"/g)].map(m => m[1]);
+  const node = id => {
+    if (!declared.has(id)) throw new Error(`index.html declares no element with id ${id}`);
+    if (!nodes.has(id)) nodes.set(id, fakeEl());
+    return nodes.get(id);
+  };
   const request = name => (...args) => { const d = deferred(); calls.push({ name, args, ...d }); return d.promise; };
   // The row template: cloning it yields a fragment whose <li> holds the refs.
   const rowTpl = { content: { cloneNode() {
-    const li = fakeEl('li'), refs = ['state', 'name', 'channel', 'size', 'time', 'error', 'download', 'cancel', 'del']
+    const li = fakeEl('li'), refs = rowFields
       .map(f => Object.assign(fakeEl(), { dataset: { f } }));
     li.querySelectorAll = () => refs;
     return { querySelector: () => li };
@@ -518,7 +534,7 @@ function exportsDom() {
     document,
     imports: {
       './api.js': api,
-      './cards.js': { configFor: id => ({ title: `<b>${id}</b>` }), fillError: cards.fillError, patchHidden: cards.patchHidden, patchText: cards.patchText },
+      './cards.js': { configFor: id => ({ title: `<b>${id}</b>` }), applyRefs: cards.applyRefs, fillError: cards.fillError, patchText: cards.patchText },
       './dialog.js': dialog,
       './export-drawer.mjs': exportDrawer,
       './format.mjs': fmt,
@@ -896,19 +912,21 @@ test('Exports are grouped by their channel, and a row shows only what its state 
   assert.deepEqual(byChannel.get('ch').map(j => j.id), ['e3', 'e1']);
   assert.deepEqual(orphans.map(j => j.id), ['o1']);
 
-  const running = exportRowView(job('e3', 'running', { progress: { done_bytes: 1024, total_bytes: 4096 } }), false);
-  assert.deepEqual(plain(running.actions), { cancel: true, delete: false, download: false });
-  assert.equal(running.size, '1.0 KiB / 4.0 KiB');
-  assert.equal(running.channel, null, 'inside its own card the row names no channel');
-  assert.equal(running.tag.cls, 'tag ingesting');
-  const done = exportRowView(job('e1', 'completed'), true);
-  assert.deepEqual(plain(done.actions), { cancel: false, delete: true, download: true });
-  assert.equal(done.channel, 'ch');
-  assert.equal(done.size, '4.0 KiB');
-  const failed = exportRowView(job('e2', 'failed', { error: { code: 'disk_full', detail: '<script>' } }), false);
-  assert.equal(failed.error, '磁碟已滿：<script>');
-  assert.equal(failed.tag.cls, 'tag failed');
-  assert.equal(exportRowView(job('e4', 'queued'), false).size, '預估最多 4.9 KiB');
+  const running = exportRowView(job('e3', 'running', { progress: { done_bytes: 1024, total_bytes: 4096 } }), false).refs;
+  assert.deepEqual([running.cancel.hidden, running.del.hidden, running.download.hidden], [false, true, true]);
+  assert.equal(running.size.text, '1.0 KiB / 4.0 KiB');
+  assert.equal(running.channel.hidden, true, 'inside its own card the row names no channel');
+  assert.equal(running.state.cls, 'tag ingesting');
+  const done = exportRowView(job('e1', 'completed'), true).refs;
+  assert.deepEqual([done.cancel.hidden, done.del.hidden, done.download.hidden], [true, false, false]);
+  assert.deepEqual([done.channel.hidden, done.channel.text], [false, 'ch']);
+  assert.equal(done.size.text, '4.0 KiB');
+  assert.equal(done.name.attrs.title, '<img src=x e1>.mp4');
+  const failed = exportRowView(job('e2', 'failed', { error: { code: 'disk_full', detail: '<script>' } }), false).refs;
+  assert.deepEqual([failed.error.hidden, failed.error.text], [false, '磁碟已滿：<script>']);
+  assert.equal(failed.state.cls, 'tag failed');
+  assert.equal(exportRowView(job('e4', 'queued'), false).refs.size.text, '預估最多 4.9 KiB');
+  assert.equal(exportRowView(job('e4', 'queued'), false).refs.error.hidden, true);
 });
 
 test('the size line is marked over exactly when the server refuses for disk space', () => {
@@ -981,12 +999,19 @@ test('each state shows at most one headline action and keeps every other action 
   }
 });
 
-test('every ref cardView writes exists in the card template', () => {
+test('every ref a view writes exists in its template: card, export row and track row', () => {
   const html = fs.readFileSync(`${__dirname}/static/admin/index.html`, 'utf8');
-  const tpl = html.match(/<template id="channelCardTpl">([\s\S]*?)<\/template>/);
-  assert.ok(tpl, 'index.html has no channelCardTpl');
-  const inTemplate = new Set([...tpl[1].matchAll(/data-f="([^"]+)"/g)].map(m => m[1]));
+  const fieldsOf = id => new Set([...templateHTML(html, id).matchAll(/data-f="([^"]+)"/g)].map(m => m[1]));
+  const check = (tpl, minRefs, views) => {
+    const inTemplate = fieldsOf(tpl);
+    const written = new Set(views.flatMap(v => Object.keys(v)));
+    assert.ok(written.size >= minRefs, `views of ${tpl} wrote only ${written.size} refs`);
+    for (const name of written) assert.ok(inTemplate.has(name), `a view writes ${name}, which ${tpl} lacks`);
+  };
+
   const all = ['restart', 'transition_to_vod', 'restore_to_live', 'export', 'add_keys'];
+  const track = { period_id: '0', as_id: '1', rep_id: 'v1', media_type: 'video', width: 160, height: 90, codecs: 'avc1',
+    published: 5, committed: 4, expired: 1, max_seg_no: 9 };
   const progress = {
     segments_stored: 5, total_segments: 10, total_known: true, bytes_stored: 2048, segments_per_sec: 2,
     bytes_per_sec: 100, eta_seconds: 60, queue_depth: 3, started_at: '2026-11-01T10:00:00Z',
@@ -1006,11 +1031,73 @@ test('every ref cardView writes exists in the card template', () => {
     { running: true, mode: 'vod', progress, actions: all, export: { state: 'running' } },
     { running: true, mode: 'vod', progress, actions: all, export: { state: 'queued' } },
     { running: true, mode: 'vod_failed', progress, actions: all, vod_warnings: ['w'] },
+    { running: true, mode: 'vod', progress, actions: all, tracks: [track] },
   ];
-  const written = new Set(statuses.flatMap(status =>
-    Object.keys(cardView('c', { title: 'T', source_url: 'u', content_key_ids: ['k'] }, status).refs)));
-  assert.ok(written.size >= 40, `cardView wrote only ${written.size} refs`);
-  for (const name of written) assert.ok(inTemplate.has(name), `cardView writes ${name}, which the card template lacks`);
+  check('channelCardTpl', 40, statuses.map(status =>
+    cardView('c', { title: 'T', source_url: 'u', content_key_ids: ['k'] }, status).refs));
+
+  const { exportRowView } = exportDrawer;
+  const jobs = ['queued', 'running', 'completed', 'failed', 'canceled'].map(state =>
+    job('e', state, state === 'failed' ? { error: { code: 'disk_full', detail: 'd' } } : { progress: { done_bytes: 1, total_bytes: 2 } }));
+  check('exportRowTpl', 9, jobs.flatMap(j => [true, false].map(showChannel => exportRowView(j, showChannel).refs)));
+
+  const { trackRowView } = cardViewModule;
+  check('trackRowTpl', 8, [trackRowView(track).refs, trackRowView({ ...track, language: 'en', media_type: 'audio' }).refs]);
+});
+
+test('a track row shows its identity and counts as text; a card hides its track box without tracks', () => {
+  const { trackRowView } = cardViewModule;
+  const t = { period_id: '0', as_id: '1', rep_id: 'v<b>', media_type: 'video', width: 160, height: 90, codecs: 'avc1',
+    published: 1500, committed: 4, expired: 1, max_seg_no: 9 };
+  const r = trackRowView(t).refs;
+  assert.equal(r.repId.text, 'v<b>');
+  assert.equal(r.mediaType.text, fmt.mediaLabel('video'));
+  assert.equal(r.spec.text, fmt.trackSpec(t));
+  assert.equal(r.published.text, fmt.int(1500));
+  assert.equal(r.maxSegNo.text, fmt.int(9));
+  assert.equal(r.language.text, '—', 'no language and no name');
+  assert.equal(trackRowView({ ...t, name: 'Main' }).refs.language.text, 'Main');
+  assert.equal(trackRowView({ ...t, name: 'Main', language: 'en' }).refs.language.text, 'en');
+
+  const none = view({ running: true, mode: 'vod', actions: [] });
+  assert.equal(none.tracksBox.hidden, true);
+  const two = view({ running: true, mode: 'vod', actions: [], tracks: [t, { ...t, rep_id: 'v2' }] });
+  assert.equal(two.tracksBox.hidden, false);
+  assert.equal(two.tracksSummary.text, '每軌明細（2）');
+});
+
+test('a channel is degraded only while running, in a failed VOD build or with a source error', () => {
+  const { isDegraded, summarize } = cardViewModule;
+  const err = { source_error: { stage: 's', message: 'm' } };
+  const cases = [
+    [{ running: true, mode: 'live' }, false],
+    [{ running: true }, false],
+    [{ running: true, mode: 'live', progress: err }, true],
+    [{ running: true, mode: 'vod', progress: err }, true],
+    [{ running: true, mode: 'vod_failed' }, true],
+    [{ running: true, mode: 'vod_failed', progress: err }, true],
+    [{ running: false, mode: 'live' }, false],
+    [{ running: false, mode: 'live', progress: err }, false],
+    [{ running: false, mode: 'vod_failed' }, false],
+  ];
+  for (const [status, want] of cases) {
+    assert.equal(isDegraded(status), want, JSON.stringify(status));
+    assert.equal(summarize({ c: { config: {}, status } }).degraded, want ? 1 : 0, `summary: ${JSON.stringify(status)}`);
+    assert.equal(cardView('c', {}, status).root.degraded, want ? '1' : '', `card: ${JSON.stringify(status)}`);
+  }
+});
+
+test('the allow-holes row shows when holes can be overridden, and stays while allowed holes remain', () => {
+  const { allowHolesRowVisible } = exportDrawer;
+  const holes = [{ rep_id: 'v', count: 1 }];
+  assert.equal(allowHolesRowVisible(null, true), false, 'no answer');
+  assert.equal(allowHolesRowVisible(undefined, false), false);
+  assert.equal(allowHolesRowVisible({ overridable: true, holes }, false), true);
+  assert.equal(allowHolesRowVisible({ overridable: true }, false), true);
+  assert.equal(allowHolesRowVisible({ overridable: false, holes }, true), true, 'allowed holes are still holes');
+  assert.equal(allowHolesRowVisible({ overridable: false, holes }, false), false);
+  assert.equal(allowHolesRowVisible({ overridable: false, holes: [] }, true), false);
+  assert.equal(allowHolesRowVisible({ overridable: false }, true), false);
 });
 
 test('the content keys box follows the add_keys action', () => {

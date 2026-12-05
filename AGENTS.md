@@ -40,7 +40,7 @@ covers. The repository directory is still named `mpd` (the project's old name);
   test that hashes the whole channel directory right after VOD races them.
 - Admin UI logic is tested in `internal/web/admin_test.cjs` (`node --test`),
   which imports the `.mjs` modules. Only its ref contract test checks the refs
-  `cardView` writes against the card template: extend it for a new state.
+  each view writes against the card, export row and track row templates.
 - Longer procedures (refactor checks, admin UI checks, reproducing a Stop race)
   are in `docs/agents/testing.md`.
 

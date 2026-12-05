@@ -267,11 +267,23 @@ export function sizeView(p) {
   };
 }
 
+/**
+ * Whether the drawer's "export anyway" row is shown for preflight answer p.
+ * Once the box is ticked, holes are no longer a reason, so `overridable`
+ * turns false; the row stays for as long as there are holes to accept.
+ * `allowed` is whether the box is ticked now.
+ */
+export function allowHolesRowVisible(p, allowed) {
+  if (!p) return false;
+  return !!p.overridable || (allowed && (p.holes || []).length > 0);
+}
+
 export const STATE_TAG = { queued: 'stopped', running: 'ingesting', completed: 'ok', failed: 'failed', canceled: 'stopped' };
 
 /**
- * What one row of an Exports list shows. `channel` is the channel ID, or null
- * where the row sits inside its channel's own card.
+ * What one row of an Exports list shows, as { refs } over the data-f names of
+ * the row template. `showChannel` is false where the row sits inside its
+ * channel's own card, which then names no channel.
  */
 export function exportRowView(job, showChannel) {
   let size = '';
@@ -281,13 +293,18 @@ export function exportRowView(job, showChannel) {
   } else if (job.state === 'queued' || job.state === 'running') size = `預估最多 ${fmt.bytes(job.estimated_bytes)}`;
 
   const active = fmt.exportActive(job);
+  const error = job.state === 'failed' ? fmt.exportErrorText(job.error) : '';
   return {
-    tag: { cls: `tag ${STATE_TAG[job.state] || ''}`, text: fmt.exportStateLabel(job.state) },
-    name: job.filename,
-    channel: showChannel ? job.channel_id : null,
-    size,
-    time: fmt.shortTime(job.created_at),
-    error: job.state === 'failed' ? fmt.exportErrorText(job.error) : '',
-    actions: { cancel: active, delete: !active, download: job.state === 'completed' },
+    refs: {
+      state: { cls: `tag ${STATE_TAG[job.state] || ''}`, text: fmt.exportStateLabel(job.state) },
+      name: { text: job.filename, attrs: { title: job.filename || '' } },
+      channel: { hidden: !showChannel, text: showChannel ? job.channel_id : '' },
+      size: { text: size },
+      time: { text: fmt.shortTime(job.created_at) },
+      error: { hidden: !error, text: error },
+      download: { hidden: job.state !== 'completed' },
+      cancel: { hidden: !active },
+      del: { hidden: active },
+    },
   };
 }

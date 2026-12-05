@@ -10,7 +10,7 @@
 // markup. Channel titles and URLs are operator-supplied strings that reach this
 // page unescaped, so they are written exclusively via textContent.
 
-import { cardView } from './card-view.mjs';
+import { cardView, trackRowView } from './card-view.mjs';
 import * as fmt from './format.mjs';
 
 /** id → { root, refs, trackRows } for every card currently in the DOM. */
@@ -92,15 +92,6 @@ const trackRowTpl = () => document.getElementById('trackRowTpl');
  */
 function renderTracks(card, tracks) {
   const list = tracks || [];
-  patchHidden(card.refs.tracksBox, list.length === 0);
-  if (!list.length) {
-    card.trackRows.forEach(row => row.root.remove());
-    card.trackRows.clear();
-    return;
-  }
-
-  patchText(card.refs.tracksSummary, `每軌明細（${list.length}）`);
-
   const seen = new Set();
   list.forEach(t => {
     const key = `${t.period_id}/${t.as_id}/${t.rep_id}`;
@@ -115,14 +106,7 @@ function renderTracks(card, tracks) {
       card.refs.tracksBody.appendChild(root);
     }
 
-    patchText(row.refs.repId, t.rep_id);
-    patchText(row.refs.mediaType, fmt.mediaLabel(t.media_type));
-    patchText(row.refs.spec, fmt.trackSpec(t));
-    patchText(row.refs.language, t.language || t.name || '—');
-    patchText(row.refs.published, fmt.int(t.published));
-    patchText(row.refs.committed, fmt.int(t.committed));
-    patchText(row.refs.expired, fmt.int(t.expired));
-    patchText(row.refs.maxSegNo, fmt.int(t.max_seg_no));
+    applyRefs(row.refs, trackRowView(t).refs, 'track row');
   });
 
   card.trackRows.forEach((row, key) => {
@@ -136,13 +120,14 @@ function renderTracks(card, tracks) {
 // ── card rendering ──────────────────────────────────────────────────────────
 
 /**
- * Writes a cardView into a card. Every ref the view names must be in the card
- * template: a missing one is a bug, not a value to skip.
+ * Writes a view's refs into the elements of one template instance. Every ref
+ * the view names must be in the template: a missing one is a bug, not a value
+ * to skip. `what` names the template in that error.
  */
-function applyView(card, view) {
-  Object.entries(view.refs).forEach(([name, v]) => {
-    const el = card.refs[name];
-    if (!el) throw new Error('card ref missing: ' + name);
+export function applyRefs(refs, viewRefs, what) {
+  Object.entries(viewRefs).forEach(([name, v]) => {
+    const el = refs[name];
+    if (!el) throw new Error(`${what} ref missing: ${name}`);
     if ('text' in v) patchText(el, v.text);
     if ('hidden' in v) patchHidden(el, v.hidden);
     Object.entries(v.attrs || {}).forEach(([k, value]) => {
@@ -152,6 +137,11 @@ function applyView(card, view) {
     if (v.variant) patchVariantClass(el, v.variant.fixed, v.variant.cls);
     if ('cls' in v && el.className !== v.cls) el.className = v.cls;
   });
+}
+
+/** Writes a cardView into a card: its refs, then the card element's own keys. */
+function applyView(card, view) {
+  applyRefs(card.refs, view.refs, 'card');
 
   const root = card.root;
   if (root.dataset.mode !== view.root.mode) root.dataset.mode = view.root.mode;
