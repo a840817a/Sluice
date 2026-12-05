@@ -19,7 +19,7 @@ import (
 // again (dashdecrypt.Registry.AddKeys, Watcher.Rediscover). A live origin's
 // next poll does so; a static one is enumerated once more while the channel
 // still ingests. A VOD fetches once each segment it withheld whose keys are
-// now all held and publishes them (refetchIntoVOD), and so does one that is
+// now all held and publishes them (fetchBack), and so does one that is
 // still to finish its VOD transition, once it has. A stopped channel is not
 // started: its next start fetches them, by ingesting again or, in VOD, as
 // above.
@@ -90,7 +90,14 @@ func (m *Manager) AddContentKeys(ctx context.Context, id string, keys []string) 
 	if rt != nil {
 		rt.setConfig(merged)
 		if rt.decrypt != nil {
-			rt.decrypt.AddKeys(parsed, m.reofferer(rt))
+			// A channel that still ingests offers its watcher the
+			// representations the keys unblock; a VOD fetches them back
+			// through the registry's refetch (launchDecrypt).
+			var reoffer func(repKeys []string)
+			if rt.watcher != nil {
+				reoffer = rt.watcher.Rediscover
+			}
+			rt.decrypt.AddKeys(parsed, reoffer)
 		}
 	}
 	return added, nil

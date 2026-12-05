@@ -64,8 +64,8 @@ func TestUnreadableWithheldEntryIsDropped(t *testing.T) {
 	if w, ok := warningOf(loaded.Warnings(nil, true), KindMissingKey); ok {
 		t.Errorf("missing_key warning %+v from a dropped entry", w)
 	}
-	if got := loaded.PlanRefetch(nil); len(got) != 0 {
-		t.Errorf("PlanRefetch = %v, want none", segNos(got))
+	if got := loaded.planRefetch(nil); len(got) != 0 {
+		t.Errorf("planRefetch = %v, want none", segNos(got))
 	}
 	seg := readFixture(t, "cenc", "video", "avc1", "seg-1.m4s")
 	if err := loaded.DecryptSegment(segTask(1), seg); err != nil {
@@ -395,9 +395,9 @@ func TestRefusedRepKeepsItsTimescaleWhenItsRecordEmpties(t *testing.T) {
 	}
 	tk := task("r1")
 	tk.SegNo = 5
-	r.Refetched([]*queue.SegmentTask{tk})
+	r.refetched([]*queue.SegmentTask{tk})
 	if rec := recordedOf(r, ASKey{"p0", "0"}, "r1"); len(rec) != 0 {
-		t.Fatalf("r1 still records %v after Refetched", rec)
+		t.Fatalf("r1 still records %v after refetched", rec)
 	}
 	abandonR1(r, 6, seg, refusal)
 	if got := startTimescaleOf(t, r, 6); got != want {
@@ -465,7 +465,7 @@ func planned(tasks []*queue.SegmentTask) []string {
 // forgotten. Time decides, not segment numbers, which AdaptationSets count
 // differently, so an AdaptationSet the VOD publishes nothing of is judged
 // by the period's other ones.
-func TestPlanRefetchBoundedByVODStart(t *testing.T) {
+func TestRefetchPlanBoundedByVODStart(t *testing.T) {
 	r := bounded(decryptedVideo(t, t.TempDir(), videoKey), 1000)
 	video, audio, gone := ASKey{"p", "0"}, ASKey{"p", "1"}, ASKey{"gone", "0"}
 	// Video: 30 is an old block; 48 and 49 lead up to 50, 47 of unknown
@@ -484,7 +484,7 @@ func TestPlanRefetchBoundedByVODStart(t *testing.T) {
 
 	// The VOD publishes video 50 to 55 of p, from 100 s, and nothing of
 	// "gone".
-	got := r.PlanRefetch(map[string]float64{"p": 100})
+	got := r.planRefetch(map[string]float64{"p": 100})
 	if want := []string{"p/0/47", "p/0/48", "p/0/49", "p/0/60", "p/0/61", "p/1/49", "p/1/50", "p/1/54"}; !slices.Equal(planned(got), want) {
 		t.Errorf("planned %v, want %v", planned(got), want)
 	}
@@ -507,7 +507,7 @@ func TestPlanRefetchBoundedByVODStart(t *testing.T) {
 
 // An unbounded registry plans every withheld segment whose keys are held,
 // whatever the VOD starts say: its VOD holds all that the channel stored.
-func TestPlanRefetchUnboundedIgnoresVODStarts(t *testing.T) {
+func TestRefetchPlanUnboundedIgnoresVODStarts(t *testing.T) {
 	r := decryptedVideo(t, t.TempDir(), videoKey)
 	putSpan(t, r, ASKey{"p", "0"}, "r0", 30, 60, 62)
 	putSpan(t, r, ASKey{"p", "0"}, "r0", 60, 120, 122)
@@ -516,7 +516,7 @@ func TestPlanRefetchUnboundedIgnoresVODStarts(t *testing.T) {
 	r.recordOf(ASKey{"p", "0"}, "r0", true).put(withheldSegment{Number: 70, KIDs: []cenc.KID{mustKey(t, missingKey).KID}})
 	r.mu.Unlock()
 
-	got := r.PlanRefetch(map[string]float64{"p": 100})
+	got := r.planRefetch(map[string]float64{"p": 100})
 	if want := []string{"gone/0/5", "p/0/30", "p/0/60"}; !slices.Equal(planned(got), want) {
 		t.Errorf("planned %v, want %v: segment 70 still lacks its key", planned(got), want)
 	}

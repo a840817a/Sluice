@@ -377,7 +377,7 @@ func (r *Registry) withhold(task *queue.SegmentTask, data []byte, kids []cenc.KI
 // has let the whole period go, and false when it cannot tell. It is not
 // called unless there are records to trim. A VOD's refetch does not call
 // SegmentStored: its segments leave the record only once republished
-// (Refetched).
+// (refetched).
 func (r *Registry) SegmentStored(task *queue.SegmentTask, retainedSince func(periodID string) (float64, bool)) {
 	as := asKeyOf(task)
 	r.mu.RLock()
@@ -451,7 +451,7 @@ func (r *Registry) trimLocked(p string, cutoff float64) {
 }
 
 // refetchable returns, as tasks, the withheld segments whose every KID now
-// has a key: what a VOD is to fetch again (PlanRefetch). Each task names
+// has a key: what a VOD is to fetch again (planRefetch). Each task names
 // its period, AdaptationSet, representation, media type and segment, and
 // carries what the record kept of its MPD addressing (its MPD time,
 // duration, timescale and byte ranges); where to fetch it from is for the
@@ -488,7 +488,7 @@ func byRepThenSegment(a, b *queue.SegmentTask) int {
 	return cmp.Compare(a.SegNo, b.SegNo)
 }
 
-// PlanRefetch returns the withheld segments a VOD is to fetch now: the
+// planRefetch returns the withheld segments a VOD is to fetch now: the
 // withheld segments whose every KID now has a key, in representation and
 // segment order, less what the registry's own
 // retention says the VOD cannot hold. vodStarts maps a period to the
@@ -504,7 +504,7 @@ func byRepThenSegment(a, b *queue.SegmentTask) int {
 // other withheld segments of the period: one withheld before the first
 // stored, up to the end, or in a gap. A segment that ends before that run
 // starts is a block the channel had already let go of, which would come
-// back alone before a gap, and is dropped from the record as Refetched
+// back alone before a gap, and is dropped from the record as refetched
 // drops it, which is written at once. A segment whose time was not
 // recorded is kept, and so is one whose duration was not (it ends where it
 // starts): its end is unknown, so it cannot be judged to adjoin, and
@@ -513,7 +513,7 @@ func byRepThenSegment(a, b *queue.SegmentTask) int {
 // they would come back as a period of withheld segments alone, but stay
 // recorded: only the index letting the period go ends them
 // (SegmentStored).
-func (r *Registry) PlanRefetch(vodStarts map[string]float64) []*queue.SegmentTask {
+func (r *Registry) planRefetch(vodStarts map[string]float64) []*queue.SegmentTask {
 	r.mu.Lock()
 	withheld := r.refetchable()
 	if r.bound == 0 {
@@ -546,7 +546,7 @@ func (r *Registry) PlanRefetch(vodStarts map[string]float64) []*queue.SegmentTas
 }
 
 // beforeVOD splits withheld into the segments a VOD can hold, those it
-// cannot, and those of a period it publishes nothing of (PlanRefetch), by
+// cannot, and those of a period it publishes nothing of (planRefetch), by
 // media time as span reports it, given the earliest start the VOD
 // publishes of each period.
 func beforeVOD(withheld []*queue.SegmentTask, first map[string]float64, span func(*queue.SegmentTask) (start, end float64, ok bool)) (inside, outside, skipped []*queue.SegmentTask) {
@@ -591,12 +591,12 @@ func beforeVOD(withheld []*queue.SegmentTask, first map[string]float64, span fun
 	return inside, outside, skipped
 }
 
-// Refetched reports that the segments of done, as PlanRefetch named them,
+// refetched reports that the segments of done, as planRefetch named them,
 // are stored and named by the VOD's manifests, so need fetching no more.
 // They leave decrypt.json, which is written at once, and so do their KIDs
 // once no withheld segment of the representation needs them. A failure
 // to write is logged and retried by the next Flush.
-func (r *Registry) Refetched(done []*queue.SegmentTask) {
+func (r *Registry) refetched(done []*queue.SegmentTask) {
 	r.mu.Lock()
 	r.dropLocked(done)
 	r.mu.Unlock()

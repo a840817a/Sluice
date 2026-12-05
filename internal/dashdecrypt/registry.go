@@ -76,7 +76,7 @@ type asState struct {
 	// want of a key: one whose samples rotate to KIDs with no key held
 	// (DecryptSegment), or one of a representation whose init was refused
 	// for want of one (SegmentAbandoned). A segment leaves it only once a
-	// VOD stores it and has republished its manifests (Refetched); while
+	// VOD stores it and has republished its manifests (refetched); while
 	// its keys are held it is no warning, only what to fetch again. It is
 	// kept on disk so a restart still reports the missing_key warning and
 	// knows what to fetch when the key arrives. In memory it is in
@@ -149,6 +149,8 @@ type Registry struct {
 	flushedBytes atomic.Int64
 	// wake holds a pending wake-up of the converter (nudge).
 	wake chan struct{}
+	// refetchWake holds a pending wake-up of the refetch (wakeRefetch).
+	refetchWake chan struct{}
 	// wakeOnStore holds the representations whose init prepareInit found
 	// may complete a conversion; initStored wakes the converter once it is
 	// written.
@@ -196,6 +198,7 @@ func newRegistry(dataDir, channelID string, keys cenc.KeySet) *Registry {
 		trackTS:     make(map[repKey]uint32),
 		trimmedAt:   make(map[string]float64),
 		wake:        make(chan struct{}, 1),
+		refetchWake: make(chan struct{}, 1),
 		wakeOnStore: make(map[repKey]bool),
 		locks:       make(map[ASKey]*sync.Mutex),
 		initLocks:   make(map[ASKey]*sync.RWMutex),
@@ -242,9 +245,10 @@ func Open(dataDir, channelID string, keys cenc.KeySet, bound int) (*Registry, er
 // AddKeys gives the registry more keys. AdaptationSets decided from now on
 // can use them, and one already stored as ciphertext can be converted
 // (convertible), including one whose conversion failed before for want of
-// one of them, or for a reason no KID names; the converter is woken. A KID
-// they cover leaves the missing_key warnings at once, though the segments
-// withheld for it are stored only when fetched again.
+// one of them, or for a reason no KID names; the converter is woken, and so
+// is the refetch, which hands a VOD the withheld segments now fetchable
+// (Run). A KID they cover leaves the missing_key warnings at once, though
+// the segments withheld for it are stored only when fetched again.
 //
 // reoffer, when not nil, is called with the queue.RepKey of each
 // representation worth fetching again now that these keys are held, unless
@@ -271,6 +275,7 @@ func (r *Registry) AddKeys(keys []cenc.Key, reoffer func(repKeys []string)) {
 	r.mu.Unlock()
 	r.keyEpoch.Add(1)
 	r.nudge()
+	r.wakeRefetch()
 	if reoffer == nil || len(retriable) == 0 {
 		return
 	}
@@ -436,7 +441,7 @@ func (r *Registry) loadAS(key ASKey, as store.ASDir) {
 		}
 		r.mu.Lock()
 		// A segment whose keys arrived while the channel was stopped stays
-		// recorded until a VOD has stored it (PlanRefetch, Refetched).
+		// recorded until a VOD has stored it (planRefetch, refetched).
 		// Warnings leave its KIDs out.
 		r.loadWithheld(key, st)
 		st.Withheld = nil
@@ -872,7 +877,7 @@ func (r *Registry) segmentFailed(task *queue.SegmentTask, seg []byte, err error)
 // segmentDecrypted reports that a segment was decrypted with the keys of
 // kids, which a fragment's own seig sample group can name though no init
 // does: they count as used (key_unmatched). A withheld segment stays
-// recorded though it decrypted: only Refetched, once a VOD names it, ends
+// recorded though it decrypted: only refetched, once a VOD names it, ends
 // that.
 func (r *Registry) segmentDecrypted(kids []cenc.KID) {
 	r.mu.RLock()

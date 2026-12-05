@@ -154,7 +154,7 @@ const (
 	// source, commits the VOD configuration and moves the mode to VOD.
 	publishFirst vodPublication = iota
 	// publishRefetched publishes a VOD again once withheld segments were
-	// fetched into it (refetchIntoVOD): it swaps in the index rebuilt with
+	// fetched into it (fetchBack): it swaps in the index rebuilt with
 	// them.
 	publishRefetched
 	// publishConverted saves a VOD's manifests again once a conversion made

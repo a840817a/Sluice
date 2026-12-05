@@ -85,9 +85,6 @@ type channelRuntime struct {
 	// which runs no ingest. Its origin MPD comes from the file the transition
 	// saved, read at start and again by a retried transition.
 	restored bool
-	// refetch coalesces the requests to fetch a DASH decrypt channel's
-	// withheld segments into its VOD (launchRefetch).
-	refetch refetchQueue
 
 	// Written by the watcher goroutine while HTTP handlers read it
 	// concurrently, so it is an atomic rather than a plain field.
@@ -386,13 +383,6 @@ func (m *Manager) start(parentCtx context.Context, id string, cfg Config) (*chan
 	m.mu.Lock()
 	m.runtimes[id] = rt
 	m.launchDecrypt(lifecycleCtx, rt)
-
-	// Segments withheld for keys that are held now, added while the channel
-	// was stopped or not yet fetched into its VOD, are fetched once it
-	// serves its VOD: at once for a VOD, after its transition otherwise.
-	if decrypt != nil {
-		m.launchRefetch(rt)
-	}
 
 	// VOD channels are fully served from disk; no ingest goroutines needed.
 	if cfg.IsVOD {
