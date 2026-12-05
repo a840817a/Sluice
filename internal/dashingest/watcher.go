@@ -42,6 +42,11 @@ type Watcher struct {
 	mu sync.Mutex
 	// lastKnown tracks the highest seen segment number per representation key.
 	lastKnown map[string]uint64
+	// resets counts, per representation key, the times Rediscover lowered
+	// or cleared its lastKnown. A poll that planned from a copy taken before
+	// such a reset must not raise lastKnown again: its plan did not offer
+	// what the reset is for, and the next poll's must.
+	resets map[string]uint64
 	// firstMPD is called once the first MPD is processed (OnFirstMPD).
 	firstMPD func()
 	// runCtx is the context of the latest Run. It outlives a Run that
@@ -80,6 +85,7 @@ func NewWatcher(cfg config.Config, channelID string, origin *fetch.Origin, ci *i
 		origin:    origin,
 		desc:      NewDescription(cfg.Store.DataDir, channelID, ci),
 		lastKnown: lk,
+		resets:    make(map[string]uint64),
 		client:    &http.Client{Timeout: 10 * time.Second},
 	}
 }
@@ -168,9 +174,10 @@ func (w *Watcher) Run(ctx context.Context) error {
 //
 // For a dynamic MPD it makes the next poll enqueue every segment the origin
 // lists for them above the highest one the index tracks, as for a
-// representation seen for the first time when it tracks none. A dropped
-// segment below the highest tracked one needs nothing: every poll offers it
-// again, as long as the MPD still lists it (holdings.wants).
+// representation seen for the first time when it tracks none, even if a
+// poll is under way when it is called (resets). A dropped segment below
+// the highest tracked one needs nothing: every poll offers it again, as
+// long as the MPD still lists it (holdings.wants).
 //
 // A static MPD is not polled again, so Rediscover enumerates the last one
 // once more for those representations, in the background, while the Run
@@ -190,8 +197,10 @@ func (w *Watcher) Rediscover(repKeys []string) {
 	for _, k := range repKeys {
 		if held := stored[k].storedMax; held > 0 && held < w.lastKnown[k] {
 			w.lastKnown[k] = held
+			w.resets[k]++
 		} else if held == 0 {
 			delete(w.lastKnown, k)
+			w.resets[k]++
 		}
 	}
 	p, ctx := w.desc.Live(), w.runCtx
@@ -266,6 +275,10 @@ func (w *Watcher) processMPD(ctx context.Context, origin *imdp.ParsedMPD, raw []
 	for k, v := range w.lastKnown {
 		enqueued[k] = v
 	}
+	resets := make(map[string]uint64, len(w.resets))
+	for k, v := range w.resets {
+		resets[k] = v
+	}
 	w.mu.Unlock()
 	// What the gateway holds or has queued for a representation, from which
 	// Accept starts a restart period (ADR-0007). It reads only copies:
@@ -300,10 +313,12 @@ func (w *Watcher) processMPD(ctx context.Context, origin *imdp.ParsedMPD, raw []
 		} else {
 			w.broker.Push(t)
 		}
-		// Update lastKnown using the same rep-level key format as planMPD.
+		// Update lastKnown using the same rep-level key format as planMPD,
+		// unless Rediscover reset it since enqueued was copied: this plan
+		// did not offer what the reset is for, so the next one must.
 		rk := t.RepKey()
 		w.mu.Lock()
-		if t.SegNo > w.lastKnown[rk] {
+		if t.SegNo > w.lastKnown[rk] && w.resets[rk] == resets[rk] {
 			w.lastKnown[rk] = t.SegNo
 		}
 		w.mu.Unlock()
