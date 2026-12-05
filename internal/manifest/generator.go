@@ -2,12 +2,8 @@ package manifest
 
 import (
 	"bytes"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/xml"
 	"errors"
-	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -186,10 +182,7 @@ func Generate(
 		layout, layoutEnd = vodPeriodLayout(orig, snap)
 	}
 
-	// emitted is the origin AdaptationSets that made it into the output; a
-	// dropped one must not lend its ContentProtection to a later one.
-	emitted := map[*imdp.ParsedAdaptationSet]bool{}
-	slots, err := newCPSlots(cfg)
+	slots, err := newPassthrough(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -217,7 +210,6 @@ func Generate(
 			if as == nil {
 				continue
 			}
-			emitted[origAS] = true
 			period.AdaptationSets = append(period.AdaptationSets, as)
 		}
 
@@ -241,13 +233,13 @@ func Generate(
 
 	// Go's encoding/xml silently drops namespace-prefixed element names
 	// (mspr:pro, cenc:pssh, cenc:default_KID) inside Descriptor, so fill the
-	// ContentProtection slots with the source elements, with the PlayReady
-	// LA_URL rewritten on the way.
+	// source elements go-mpd cannot write (ContentProtection, Accessibility)
+	// are written as slots and filled here, with the PlayReady LA_URL
+	// rewritten on the way.
 	encoded, err = slots.fill(encoded)
 	if err != nil {
 		return nil, err
 	}
-	encoded = injectAccessibility(encoded, orig, emitted)
 	return encoded, nil
 }
 
@@ -275,30 +267,11 @@ func buildAdaptationSet(
 	origPeriod *imdp.ParsedPeriod,
 	snap index.Snapshot,
 	cfg GeneratorConfig,
-	slots *cpSlots,
+	slots *passthrough,
 ) (*gompeg.AdaptationSet, error) {
 	as := &gompeg.AdaptationSet{
 		MimeType: adaptationSetMimeType(origAS),
 		Role:     origAS.Roles,
-	}
-	// go-mpd has no Accessibility element. Stubs ahead of the Roles hold its
-	// place in the schema order; injectAccessibility fills them in.
-	// A source Role that uses the placeholder scheme would be mistaken for
-	// one, so such Roles are dropped.
-	as.Role = nil
-	for _, r := range origAS.Roles {
-		if r != nil && r.SchemeIDURI != nil && *r.SchemeIDURI == accessibilityStubScheme {
-			continue
-		}
-		as.Role = append(as.Role, r)
-	}
-	if len(origAS.Accessibility) > 0 {
-		stubs := make([]*gompeg.Descriptor, len(origAS.Accessibility), len(origAS.Accessibility)+len(as.Role))
-		for i := range stubs {
-			scheme := accessibilityStubScheme
-			stubs[i] = &gompeg.Descriptor{SchemeIDURI: &scheme}
-		}
-		as.Role = append(stubs, as.Role...)
 	}
 	if origAS.MediaType != imdp.MediaUnknown && origAS.MediaType != "" {
 		ct := string(origAS.MediaType)
@@ -318,14 +291,17 @@ func buildAdaptationSet(
 		}
 		// Attach SegmentTemplate at rep level
 		rep.SegmentTemplate = segTmpl
-		rep.ContentProtections = slots.add(origRep.ParsedContentProtections)
+		rep.ContentProtections = slots.contentProtections(origRep.ParsedContentProtections)
 		as.Representations = append(as.Representations, *rep)
 	}
 
 	if len(as.Representations) == 0 {
 		return nil, nil
 	}
-	as.ContentProtections = slots.add(origAS.ParsedContentProtections)
+	as.ContentProtections = slots.contentProtections(origAS.ParsedContentProtections)
+	// go-mpd has no Accessibility element: its slots sit in the Role list,
+	// ahead of the source Roles, where the schema puts Accessibility.
+	as.Role = append(slots.accessibility(origAS.Accessibility), as.Role...)
 	return as, nil
 }
 
@@ -544,128 +520,6 @@ func nextTimelinePTS(s *gompeg.SegmentTimelineS) uint64 {
 		repeats += uint64(*s.R)
 	}
 	return *s.T + repeats*s.D
-}
-
-// cpSlotScheme starts the schemeIdUri of the placeholder ContentProtection
-// elements cpSlots writes; the rest of it names the slot.
-const cpSlotScheme = "urn:sluice:cp-slot"
-
-// cpSlots carries the source's ContentProtection elements through go-mpd,
-// which cannot write their prefixed attributes and children. add puts a
-// placeholder where each element goes, and fill swaps every placeholder for
-// the source bytes of its own element (ParsedContentProtection.RawXML).
-//
-// A placeholder names its element by number, after a nonce drawn per
-// manifest, so it is found by identity: never by matching attributes, which
-// two elements may share, and never confused with text the source wrote.
-type cpSlots struct {
-	cfg    GeneratorConfig
-	prefix string // every slot's schemeIdUri, up to its number
-	raws   []string
-}
-
-func newCPSlots(cfg GeneratorConfig) (*cpSlots, error) {
-	var nonce [8]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
-		return nil, err
-	}
-	return &cpSlots{cfg: cfg, prefix: cpSlotScheme + ":" + hex.EncodeToString(nonce[:]) + ":"}, nil
-}
-
-// add returns a slot for each element of cps the config serves, holding the
-// element with its PlayReady LA_URL already rewritten. Call it only for an
-// element that will be written: fill fails on a slot it does not find.
-func (c *cpSlots) add(cps []imdp.ParsedContentProtection) []gompeg.Descriptor {
-	var out []gompeg.Descriptor
-	rewriteLAURL := !c.cfg.DisablePlayReady && c.cfg.LicenseURL != ""
-	for _, cp := range cps {
-		if cp.SchemeIDURI == "" || !contentProtectionAllowed(cp.SchemeIDURI, c.cfg) {
-			continue
-		}
-		raw := cp.RawXML
-		if rewriteLAURL {
-			raw = rewriteProElements(raw, c.cfg.LicenseURL)
-		}
-		scheme := c.prefix + strconv.Itoa(len(c.raws))
-		c.raws = append(c.raws, raw)
-		out = append(out, gompeg.Descriptor{SchemeIDURI: &scheme})
-	}
-	return out
-}
-
-// fill replaces each slot in encoded with its element. Every slot handed out
-// must appear exactly once; anything else is an error, not a manifest that
-// hands a player another track's keys.
-func (c *cpSlots) fill(encoded []byte) ([]byte, error) {
-	if len(c.raws) == 0 {
-		return encoded, nil
-	}
-	open := `<ContentProtection schemeIdUri="` + c.prefix
-	s := string(encoded)
-	var b strings.Builder
-	used := make([]bool, len(c.raws))
-	for {
-		i := strings.Index(s, open)
-		if i < 0 {
-			break
-		}
-		rest := s[i+len(open):]
-		q := strings.IndexByte(rest, '"')
-		if q < 0 {
-			return nil, errors.New("manifest: unterminated ContentProtection slot")
-		}
-		n, err := strconv.Atoi(rest[:q])
-		if err != nil || n < 0 || n >= len(c.raws) || used[n] {
-			return nil, fmt.Errorf("manifest: unknown or repeated ContentProtection slot %q", rest[:q])
-		}
-		rest = rest[q+1:]
-		var tail int
-		switch {
-		case strings.HasPrefix(rest, "/>"):
-			tail = len("/>")
-		case strings.HasPrefix(rest, "></ContentProtection>"):
-			tail = len("></ContentProtection>")
-		default:
-			return nil, fmt.Errorf("manifest: ContentProtection slot %d is not empty", n)
-		}
-		used[n] = true
-		b.WriteString(s[:i])
-		b.WriteString(c.raws[n])
-		s = rest[tail:]
-	}
-	b.WriteString(s)
-	for n, ok := range used {
-		if !ok {
-			return nil, fmt.Errorf("manifest: ContentProtection slot %d was not written", n)
-		}
-	}
-	return []byte(b.String()), nil
-}
-
-// accessibilityStubScheme marks the placeholder Role elements that
-// injectAccessibility replaces with Accessibility elements.
-const accessibilityStubScheme = "urn:sluice:accessibility-stub"
-
-// injectAccessibility replaces the placeholder Role elements buildAdaptationSet
-// wrote with the source's Accessibility elements, in document order.
-func injectAccessibility(encoded []byte, orig *imdp.ParsedMPD, emitted map[*imdp.ParsedAdaptationSet]bool) []byte {
-	const stub = `<Role schemeIdUri="` + accessibilityStubScheme + `"/>`
-	s := string(encoded)
-	for _, period := range orig.Periods {
-		for _, as := range period.AdaptationSets {
-			if !emitted[as] {
-				continue
-			}
-			for _, a := range as.Accessibility {
-				idx := strings.Index(s, stub)
-				if idx < 0 {
-					continue
-				}
-				s = s[:idx] + accessibilityElement(a) + s[idx+len(stub):]
-			}
-		}
-	}
-	return []byte(s)
 }
 
 // accessibilityElement spells a as an Accessibility element, attributes

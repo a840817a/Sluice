@@ -123,7 +123,7 @@ func generateTwoAS(t *testing.T, src string, edit func(*imdp.ParsedMPD)) []byte 
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	if strings.Contains(string(served), cpSlotScheme) {
+	if strings.Contains(string(served), slotScheme) {
 		t.Errorf("served manifest leaks a ContentProtection slot:\n%s", served)
 	}
 	return served
