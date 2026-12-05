@@ -76,7 +76,7 @@ func TestLocalMPDReferencesOnlyFilesThatExist(t *testing.T) {
 		t.Fatalf("parse source MPD: %v", err)
 	}
 
-	data, err := GenerateLocalMPD(p, ci.Snapshot(), channelDir)
+	data, err := GenerateLocalMPD(p, ci.Snapshot(), channelDir, LocalDRM{PlayReady: true, Widevine: true})
 	if err != nil {
 		t.Fatalf("GenerateLocalMPD: %v", err)
 	}

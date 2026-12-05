@@ -202,15 +202,15 @@ func TestAdaptationSetsCarryAccessibility(t *testing.T) {
 	}
 }
 
-// A source Role that spells the generator's placeholder scheme is not an
-// Accessibility placeholder: it is dropped, and a later AdaptationSet's
+// A source Role that spells a slot scheme cannot guess the per-manifest
+// nonce, so it is written as the Role it is, and a later AdaptationSet's
 // Accessibility stays on that AdaptationSet.
 func TestSourceRoleCannotImpersonateAccessibilityPlaceholder(t *testing.T) {
 	raw := `<?xml version="1.0" encoding="utf-8"?>
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT6S" minBufferTime="PT2S" profiles="urn:mpeg:dash:profile:isoff-live:2011">
   <Period id="p0">
     <AdaptationSet mimeType="video/mp4" contentType="video">
-      <Role schemeIdUri="urn:sluice:accessibility-stub"/>
+      <Role schemeIdUri="urn:sluice:slot:0000000000000000:0"/>
       <Representation id="v0" codecs="avc1.64001e" bandwidth="790142" width="640" height="360">
         <SegmentTemplate timescale="1000" duration="2000" initialization="v/init.mp4" media="v/$Number$.m4s" startNumber="1"/>
       </Representation>
@@ -240,8 +240,8 @@ func TestSourceRoleCannotImpersonateAccessibilityPlaceholder(t *testing.T) {
 	indextest.Publish(t, ci, segs...)
 
 	xml := generateOrFail(t, raw, ci.Snapshot())
-	if strings.Contains(xml, "accessibility-stub") {
-		t.Errorf("served MPD carries the placeholder:\n%s", xml)
+	if !strings.Contains(xml, `<Role schemeIdUri="urn:sluice:slot:0000000000000000:0"`) {
+		t.Errorf("source Role was not written as a Role:\n%s", xml)
 	}
 	re := regexp.MustCompile(`(?s)<AdaptationSet[^>]*contentType="audio"[^>]*>\s*<Accessibility schemeIdUri="urn:later" value="later"\s*/>\s*<Representation id="a0"`)
 	if !re.MatchString(xml) {

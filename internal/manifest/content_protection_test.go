@@ -85,7 +85,7 @@ func generateBoth(t *testing.T, src string, cfg GeneratorConfig) (served, local 
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	local, err = GenerateLocalMPD(p, ci.Snapshot(), channelDir)
+	local, err = GenerateLocalMPD(p, ci.Snapshot(), channelDir, LocalDRM{PlayReady: !cfg.DisablePlayReady, Widevine: !cfg.DisableWidevine})
 	if err != nil {
 		t.Fatalf("GenerateLocalMPD: %v", err)
 	}

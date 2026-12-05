@@ -75,8 +75,8 @@ func TestTracksFromMPDRejectsEncrypted(t *testing.T) {
 	// HLS DRM signalling is out of scope: it must not be serveable as HLS.
 	p := &imdp.ParsedMPD{Periods: []*imdp.ParsedPeriod{{
 		AdaptationSets: []*imdp.ParsedAdaptationSet{{
-			MediaType: imdp.MediaVideo,
-			RawCPs:    []string{`<ContentProtection schemeIdUri="urn:uuid:..."/>`},
+			MediaType:                imdp.MediaVideo,
+			ParsedContentProtections: []imdp.ParsedContentProtection{{RawXML: `<ContentProtection schemeIdUri="urn:uuid:..."/>`}},
 			Representations: []*imdp.ParsedRepresentation{
 				mpdRep("v0", 3000000, 1280, 720, "avc1.4d401f"),
 			},
@@ -124,9 +124,9 @@ func TestTracksFromMPDRejectsRealDRMManifest(t *testing.T) {
 // is not ready.
 func TestTracksFromMPDEncrypted(t *testing.T) {
 	enc := &imdp.ParsedMPD{Periods: []*imdp.ParsedPeriod{{AdaptationSets: []*imdp.ParsedAdaptationSet{{
-		MediaType:       imdp.MediaVideo,
-		RawCPs:          []string{`<ContentProtection schemeIdUri="urn:uuid:..."/>`},
-		Representations: []*imdp.ParsedRepresentation{mpdRep("v0", 1, 1, 1, "avc1")},
+		MediaType:                imdp.MediaVideo,
+		ParsedContentProtections: []imdp.ParsedContentProtection{{RawXML: `<ContentProtection schemeIdUri="urn:uuid:..."/>`}},
+		Representations:          []*imdp.ParsedRepresentation{mpdRep("v0", 1, 1, 1, "avc1")},
 	}}}}}
 	if p := TracksFromMPD(enc); p.ServesHLS || !p.ServesDASH || p.Ready {
 		t.Errorf("encrypted DASH: ServesHLS %v ServesDASH %v Ready %v, want false true false", p.ServesHLS, p.ServesDASH, p.Ready)

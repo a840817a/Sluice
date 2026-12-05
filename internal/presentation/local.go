@@ -27,7 +27,7 @@ type LocalFile struct {
 // keys already acquired by the VOD checkpoint.
 func (g *Generator) Local(ch Channel, snap index.Snapshot, dir string, keys *hlskey.Cache) ([]LocalFile, error) {
 	if !ch.IsHLSSource {
-		data, err := manifest.GenerateLocalMPD(ch.ParsedMPD, snap, dir)
+		data, err := manifest.GenerateLocalMPD(ch.ParsedMPD, snap, dir, manifest.LocalDRM{PlayReady: ch.PlayReady, Widevine: ch.Widevine})
 		if err != nil {
 			return nil, err
 		}

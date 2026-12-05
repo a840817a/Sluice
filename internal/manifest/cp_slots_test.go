@@ -123,7 +123,7 @@ func generateTwoAS(t *testing.T, src string, edit func(*imdp.ParsedMPD)) []byte 
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	if strings.Contains(string(served), cpSlotScheme) {
+	if strings.Contains(string(served), slotScheme) {
 		t.Errorf("served manifest leaks a ContentProtection slot:\n%s", served)
 	}
 	return served
@@ -191,11 +191,11 @@ func TestDecryptedAdaptationSetLendsNoContentProtection(t *testing.T) {
 	served := generateTwoAS(t, src, func(p *imdp.ParsedMPD) {
 		// What dashdecrypt.Serve does to an AdaptationSet it stores clear.
 		as := *p.Periods[0].AdaptationSets[0]
-		as.ContentProtections, as.RawCPs, as.ParsedContentProtections = nil, nil, nil
+		as.ParsedContentProtections = nil
 		as.Representations = nil
 		for _, r := range p.Periods[0].AdaptationSets[0].Representations {
 			rep := *r
-			rep.RawCPs, rep.ParsedContentProtections = nil, nil
+			rep.ParsedContentProtections = nil
 			as.Representations = append(as.Representations, &rep)
 		}
 		p.Periods[0].AdaptationSets[0] = &as

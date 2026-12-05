@@ -16,8 +16,8 @@ type servedView struct {
 	out        *imdp.ParsedMPD
 }
 
-// Serve returns p as the channel serves it: with ContentProtections, RawCPs
-// and ParsedContentProtections cleared on every AdaptationSet the registry
+// Serve returns p as the channel serves it: with ParsedContentProtections
+// cleared on every AdaptationSet the registry
 // decrypted and on its Representations, and without the representations of
 // those it refused: their init was never stored, so a player switching to
 // one would find nothing. An AdaptationSet left with no representation is
@@ -59,13 +59,11 @@ func (r *Registry) strip(p *imdp.ParsedMPD) *imdp.ParsedMPD {
 				continue
 			}
 			clearAS := *as
-			clearAS.ContentProtections = nil
-			clearAS.RawCPs = nil
 			clearAS.ParsedContentProtections = nil
 			for i, rep := range reps {
-				if len(rep.RawCPs) > 0 || len(rep.ParsedContentProtections) > 0 {
+				if len(rep.ParsedContentProtections) > 0 {
 					clearRep := *rep
-					clearRep.RawCPs, clearRep.ParsedContentProtections = nil, nil
+					clearRep.ParsedContentProtections = nil
 					reps[i] = &clearRep
 				}
 			}

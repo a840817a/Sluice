@@ -5,7 +5,7 @@ import "testing"
 // DRM tools match the literal cenc: and mspr: prefixes, so a ContentProtection
 // element must come out of the parser spelled as the source spelled it — not
 // merely as namespace-equivalent XML.
-func TestRawCPsKeepTheSourceSpelling(t *testing.T) {
+func TestRawXMLKeepsTheSourceSpelling(t *testing.T) {
 	const cencCP = `<ContentProtection schemeIdUri="urn:mpeg:dash:mp4protection:2011" value="cenc" cenc:default_KID="11111111-2222-3333-4444-555555555555"/>`
 	const prCP = `<ContentProtection schemeIdUri="urn:uuid:9a04f079-9840-4286-ab92-e65be0885f95" value="MSPR 2.0">
         <cenc:pssh>AAAA</cenc:pssh>
@@ -83,12 +83,12 @@ func TestRawCPsKeepTheSourceSpelling(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse: %v", err)
 			}
-			raws := p.Periods[0].AdaptationSets[0].RawCPs
-			if len(raws) != 1 {
-				t.Fatalf("got %d RawCPs, want 1: %q", len(raws), raws)
+			cps := p.Periods[0].AdaptationSets[0].ParsedContentProtections
+			if len(cps) != 1 {
+				t.Fatalf("got %d ContentProtections, want 1: %+v", len(cps), cps)
 			}
-			if raws[0] != tc.wantRaw {
-				t.Errorf("RawCPs[0]:\n got  %s\n want %s", raws[0], tc.wantRaw)
+			if cps[0].RawXML != tc.wantRaw {
+				t.Errorf("RawXML:\n got  %s\n want %s", cps[0].RawXML, tc.wantRaw)
 			}
 		})
 	}

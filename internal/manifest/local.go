@@ -23,6 +23,10 @@ import (
 	"github.com/a840817a/sluice/internal/store"
 )
 
+// LocalDRM says which DRM systems the channel signals, as the enabled flags
+// presentation.Channel carries them.
+type LocalDRM struct{ PlayReady, Widevine bool }
+
 // LocalManifestName is the on-disk name of the DASH local manifest, a sibling
 // of manifest.mpd in the channel directory.
 const LocalManifestName = "local.mpd"
@@ -46,18 +50,19 @@ type localPeriod struct {
 	AdaptationSets []localAS `xml:"AdaptationSet"`
 }
 
-// RawCPs carries the ContentProtection elements verbatim, the
-// AdaptationSet's here and each Representation's on its localRep.
-// encoding/xml drops namespace-prefixed attributes and children
-// (cenc:default_KID, cenc:pssh, mspr:pro), which is the same reason the
-// served manifest re-injects them, so the parser's preserved source text is
+// Descriptors is the innerxml of an AdaptationSet or Representation: the
+// source descriptors as raw elements, from descriptorsOf, which the served
+// manifest uses too. encoding/xml drops namespace-prefixed attributes and
+// children (cenc:default_KID, cenc:pssh, mspr:pro), which is the same reason
+// the served manifest re-injects them, so the parser's preserved source text is
 // written through untouched. It relies on the root declaring cenc and mspr,
-// as imdp.ParsedAdaptationSet.RawCPs requires.
+// as imdp.ParsedContentProtection.RawXML requires.
 type localAS struct {
-	MimeType string     `xml:"mimeType,attr,omitempty"`
-	Lang     string     `xml:"lang,attr,omitempty"`
-	RawCPs   string     `xml:",innerxml"`
-	Reps     []localRep `xml:"Representation"`
+	ContentType string     `xml:"contentType,attr,omitempty"`
+	MimeType    string     `xml:"mimeType,attr,omitempty"`
+	Lang        string     `xml:"lang,attr,omitempty"`
+	Descriptors string     `xml:",innerxml"`
+	Reps        []localRep `xml:"Representation"`
 }
 
 type localRep struct {
@@ -67,7 +72,7 @@ type localRep struct {
 	Height      uint64           `xml:"height,attr,omitempty"`
 	Bandwidth   uint64           `xml:"bandwidth,attr,omitempty"`
 	Codecs      string           `xml:"codecs,attr,omitempty"`
-	RawCPs      string           `xml:",innerxml"`
+	Descriptors string           `xml:",innerxml"`
 	SegmentList localSegmentList `xml:"SegmentList"`
 }
 
@@ -105,7 +110,12 @@ type localSegURL struct {
 // Every path comes from the index's own record of where it put the file, not
 // from re-deriving the store's layout, so the manifest cannot name a file the
 // gateway does not have.
-func GenerateLocalMPD(orig *imdp.ParsedMPD, snap index.Snapshot, channelDir string) ([]byte, error) {
+//
+// local.mpd carries the same source descriptors as the served manifest
+// (contentType, Role, Accessibility, ContentProtection) and the same
+// ContentProtection choice, made from drm; the PlayReady LA_URL is left as the
+// origin wrote it.
+func GenerateLocalMPD(orig *imdp.ParsedMPD, snap index.Snapshot, channelDir string, drm LocalDRM) ([]byte, error) {
 	if orig == nil {
 		return nil, fmt.Errorf("local manifest: no parsed MPD")
 	}
@@ -121,6 +131,10 @@ func GenerateLocalMPD(orig *imdp.ParsedMPD, snap index.Snapshot, channelDir stri
 	if orig.Raw != nil && orig.Raw.Profiles != "" {
 		doc.Profiles = orig.Raw.Profiles
 	}
+
+	// The ContentProtection choice is the served manifest's, made by the same
+	// check from the same two switches.
+	drmCfg := GeneratorConfig{DisablePlayReady: !drm.PlayReady, DisableWidevine: !drm.Widevine}
 
 	var maxEndSec float64
 	for _, origPeriod := range orig.Periods {
@@ -147,9 +161,12 @@ func GenerateLocalMPD(orig *imdp.ParsedMPD, snap index.Snapshot, channelDir stri
 		lp := localPeriod{ID: origPeriod.ID, Start: fmt.Sprintf("PT%.6fS", maxEndSec), Duration: fmt.Sprintf("PT%.6fS", span)}
 		for _, origAS := range origPeriod.AdaptationSets {
 			las := localAS{
-				MimeType: origAS.MimeType,
-				Lang:     origAS.Lang,
-				RawCPs:   strings.Join(origAS.RawCPs, "\n"),
+				MimeType:    origAS.MimeType,
+				Lang:        origAS.Lang,
+				Descriptors: joinDescriptors(descriptorsOf(origAS.ParsedContentProtections, origAS.Accessibility, origAS.Roles, drmCfg, false)),
+			}
+			if origAS.MediaType != imdp.MediaUnknown && origAS.MediaType != "" {
+				las.ContentType = string(origAS.MediaType)
 			}
 			for _, origRep := range origAS.Representations {
 				segs := snap.Published(origPeriod.ID, origAS.ID, origRep.ID)
@@ -175,7 +192,7 @@ func GenerateLocalMPD(orig *imdp.ParsedMPD, snap index.Snapshot, channelDir stri
 					Height:      origRep.Height,
 					Bandwidth:   origRep.Bandwidth,
 					Codecs:      origRep.Codecs,
-					RawCPs:      strings.Join(origRep.RawCPs, "\n"),
+					Descriptors: joinDescriptors(descriptorsOf(origRep.ParsedContentProtections, nil, nil, drmCfg, false)),
 					SegmentList: sl,
 				})
 			}
@@ -256,4 +273,9 @@ func relativeToChannel(p, channelDir string) (string, error) {
 		return "", fmt.Errorf("local manifest: %w", err)
 	}
 	return rel, nil
+}
+
+// joinDescriptors joins d's elements, in schema order, one per line.
+func joinDescriptors(d sourceDescriptors) string {
+	return strings.Join(d.InSchemaOrder(), "\n")
 }
