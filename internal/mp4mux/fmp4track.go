@@ -32,7 +32,8 @@ type fmp4Source struct {
 }
 
 // pick returns the Init of every role in the init: the first trak with the
-// role's handler, and for a repeated role the next one.
+// role's handler, and for a repeated role the next one. A role the init
+// lacks is a codec_params_differ error.
 func pick(data []byte, roles []string) ([]*Init, error) {
 	all, err := ParseInits(data)
 	if err != nil {
@@ -57,7 +58,7 @@ func pick(data []byte, roles []string) ([]*Init, error) {
 			nth--
 		}
 		if out[r] == nil {
-			return nil, malformed("init has no %q track (it has %d tracks)", role, len(all))
+			return nil, newError(CodeCodecParamsDiffer, "init has no %q track (it has %d tracks)", role, len(all))
 		}
 	}
 	return out, nil
@@ -94,6 +95,32 @@ func newFMP4Source(init []byte, segs []FMP4Segment, roles []string) (*fmp4Source
 		}
 	}
 	return s, nil
+}
+
+// CheckInits reports, from the inits alone, every refusal Plan would make
+// about the inits of the tracks NewFMP4Tracks(init, segs, roles) returns:
+// a role that init, or a later init, lacks; a later init whose sample
+// entries cannot share the first one's stsd; and a later init that changes
+// the timescale or the edit list inside a stretch. Those refusals are
+// *Error values with CodeCodecParamsDiffer; an init that cannot be parsed
+// is malformed. It reads only the Stretch and Init of each segment and
+// never calls Load. Nil segs checks only that init has every role.
+func CheckInits(init []byte, segs []FMP4Segment, roles []string) error {
+	src, err := newFMP4Source(init, segs, roles)
+	if err != nil {
+		return err
+	}
+	for r, role := range roles {
+		first := &src.inits[0][r].Spec
+		cur := first
+		refs := src.refs[r]
+		for pos := range refs {
+			if cur, err = nextSpec(first, cur, refs, pos); err != nil {
+				return fmt.Errorf("%s track: segment %d: %w", role, pos, err)
+			}
+		}
+	}
+	return nil
 }
 
 func (s *fmp4Source) Specs() []TrackSpec {

@@ -1,9 +1,7 @@
 package export
 
 import (
-	"bytes"
 	"cmp"
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -136,8 +134,6 @@ type initInfo struct {
 	// audio is the first audio trak of an init whose primary track is video:
 	// the embedded audio of a muxed Representation. Nil when there is none.
 	audio *embeddedAudio
-	// handlers lists the handler type of every trak, in trak order.
-	handlers []string
 }
 
 // encrypted is whether the init carries protection, whether or not it can be
@@ -430,23 +426,24 @@ func (in *inspection) readInit(path string) *initInfo {
 	if ins, err := mp4mux.ParseInits(x.clear); err == nil && len(ins) > 0 {
 		x.parsed = true
 		primary := ins[0]
-		for _, c := range ins {
-			x.handlers = append(x.handlers, c.Spec.Handler)
+		handlers := make([]string, len(ins))
+		for i, c := range ins {
+			handlers[i] = c.Spec.Handler
 		}
 		for _, h := range []string{"vide", "soun"} {
-			if i := slices.Index(x.handlers, h); i >= 0 {
+			if i := slices.Index(handlers, h); i >= 0 {
 				primary = ins[i]
 				break
 			}
 		}
 		x.spec = primary.Spec
-		x.codec = x.originalFormat(primary.TrackID, sampleEntryType(primary.Spec.Stsd))
+		x.codec = x.originalFormat(primary.TrackID, primary.Spec.SampleEntry())
 		switch primary.Spec.Handler {
 		case "vide":
 			x.kind = "video"
-			if i := slices.Index(x.handlers, "soun"); i >= 0 {
+			if i := slices.Index(handlers, "soun"); i >= 0 {
 				x.audio = &embeddedAudio{
-					codec:    x.originalFormat(ins[i].TrackID, sampleEntryType(ins[i].Spec.Stsd)),
+					codec:    x.originalFormat(ins[i].TrackID, ins[i].Spec.SampleEntry()),
 					language: ins[i].Spec.Language,
 				}
 			}
@@ -466,14 +463,6 @@ func (x *initInfo) originalFormat(trackID uint32, clear string) string {
 		return tp.OriginalFormat
 	}
 	return clear
-}
-
-// sampleEntryType returns the fourcc of an stsd box's first entry.
-func sampleEntryType(stsd []byte) string {
-	if len(stsd) < 24 {
-		return ""
-	}
-	return string(stsd[20:24])
 }
 
 // encryptionProblem is why an encrypted init cannot be exported, or nil when
@@ -795,29 +784,6 @@ func (in *inspection) evaluate(p *Preflight, sel Selection) {
 	p.plan = &buildPlan{tracks: tracks, readFile: in.v.read}
 }
 
-// missingTrack says which of roles the init lacks, or "" when it has them
-// all. Roles repeat when a Representation takes several tracks of a handler.
-func missingTrack(info *initInfo, roles []string) string {
-	for _, role := range roles {
-		need := 0
-		for _, r := range roles {
-			if r == role {
-				need++
-			}
-		}
-		have := 0
-		for _, h := range info.handlers {
-			if h == role {
-				have++
-			}
-		}
-		if have < need {
-			return fmt.Sprintf("an init segment of this Representation has no %s track, but the first one has", map[string]string{"vide": "video", "soun": "audio"}[role])
-		}
-	}
-	return ""
-}
-
 // included lists the tracks the chosen Representations put in the file.
 func (in *inspection) included(chosen []*repData, roles [][]string) []IncludedTrack {
 	out := []IncludedTrack{}
@@ -832,37 +798,6 @@ func (in *inspection) included(chosen []*repData, roles [][]string) []IncludedTr
 		}
 	}
 	return out
-}
-
-// probeParams plans the first segment of every distinct init of a Representation and
-// reports a sample entry change one stsd cannot describe.
-func (in *inspection) probeParams(segs []fmp4Seg, first *initInfo, roles []string) error {
-	var pick []fmp4Seg
-	var cur []byte
-	for _, s := range segs {
-		if cur == nil || !bytes.Equal(s.init.raw, cur) {
-			cur = s.init.raw
-			pick = append(pick, s)
-		}
-	}
-	if len(pick) < 2 {
-		return nil
-	}
-	var ms []mp4mux.FMP4Segment
-	for i, s := range pick {
-		path := s.path
-		ms = append(ms, mp4mux.FMP4Segment{Stretch: i, Init: s.init.clear, Load: func(context.Context, bool) ([]byte, error) { return in.v.read(path) }})
-	}
-	trs, err := mp4mux.NewFMP4Tracks(first.clear, ms, roles)
-	if err != nil {
-		return nil
-	}
-	_, err = mp4mux.Plan(context.Background(), trs)
-	var me *mp4mux.Error
-	if errors.As(err, &me) && me.Code == mp4mux.CodeCodecParamsDiffer {
-		return err
-	}
-	return nil
 }
 
 // Tracks builds the mp4mux tracks of an eligible Preflight, video first.

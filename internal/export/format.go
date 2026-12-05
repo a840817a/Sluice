@@ -1,6 +1,7 @@
 package export
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 
@@ -126,12 +127,21 @@ func (f *fmp4Rep) problem(rp *repPeriod, roles []string) *Reason {
 			return r(CodeUnsupportedCodec, "its init segment cannot be read as an fMP4 init")
 		}
 		if len(roles) > 0 {
-			if detail := missingTrack(x, roles); detail != "" {
-				return r(CodeCodecParamsDiffer, detail)
+			if err := mp4mux.CheckInits(x.clear, nil, roles); err != nil {
+				return r(initCode(err), "an init segment of this Representation cannot be exported: "+err.Error())
 			}
 		}
 	}
 	return nil
+}
+
+// initCode is the Reason code of an error mp4mux.CheckInits returns.
+func initCode(err error) string {
+	var me *mp4mux.Error
+	if errors.As(err, &me) {
+		return muxCode(me.Code)
+	}
+	return CodeUnsupportedCodec
 }
 
 func (f *fmp4Rep) source(segs []stretchSeg, roles []string) (TrackSource, *Reason) {
@@ -140,15 +150,19 @@ func (f *fmp4Rep) source(segs []stretchSeg, roles []string) (TrackSource, *Reaso
 		first = f.in.readInit(segs[0].rp.initPath)
 	}
 	fs := make([]fmp4Seg, len(segs))
+	ms := make([]mp4mux.FMP4Segment, len(segs))
 	for i, s := range segs {
 		init := s.initPath
 		if init == "" {
 			init = s.rp.initPath
 		}
 		fs[i] = fmp4Seg{stretch: s.stretch, init: f.in.readInit(init), path: s.path}
+		ms[i] = mp4mux.FMP4Segment{Stretch: s.stretch, Init: fs[i].init.clear}
 	}
-	if err := f.in.probeParams(fs, first, roles); err != nil {
-		return nil, &Reason{Code: CodeCodecParamsDiffer, RepID: f.rd.id, Detail: err.Error()}
+	// The inits alone say whether one track can carry them all: no segment
+	// file is read.
+	if err := mp4mux.CheckInits(first.clear, ms, roles); err != nil {
+		return nil, &Reason{Code: initCode(err), RepID: f.rd.id, Detail: err.Error()}
 	}
 	return &fmp4Source{first: first, segs: fs, roles: roles, keys: f.in.v.Keys}, nil
 }

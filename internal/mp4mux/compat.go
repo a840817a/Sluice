@@ -34,6 +34,16 @@ func stsdEntries(stsd []byte) ([]entry, error) {
 	return out, nil
 }
 
+// SampleEntry is the fourcc of the first sample entry in s.Stsd ("avc1",
+// "mp4a", "encv", ...), or "" when Stsd does not parse.
+func (s TrackSpec) SampleEntry() string {
+	ents, err := stsdEntries(s.Stsd)
+	if err != nil {
+		return ""
+	}
+	return ents[0].fourcc
+}
+
 // visualFixed and the audio sizes are the fixed fields before an entry's
 // child boxes.
 const visualFixed = 78
