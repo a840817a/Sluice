@@ -41,24 +41,9 @@ func ParseInits(data []byte) ([]*Init, error) {
 	if err != nil {
 		return nil, err
 	}
-	trex := map[uint32]Trex{}
-	if mvex, ok := child(kids, "mvex"); ok {
-		mx, err := children(data, mvex, 0)
-		if err != nil {
-			return nil, err
-		}
-		for _, b := range mx {
-			if b.Type != "trex" {
-				continue
-			}
-			r := newReader(data, b.Body+4, b.End)
-			id := r.U32()
-			t := Trex{SampleDescriptionIndex: r.U32(), Duration: r.U32(), Size: r.U32(), Flags: r.U32()}
-			if r.Err != nil {
-				return nil, r.Err
-			}
-			trex[id] = t
-		}
+	trex, err := mp4frag.ReadTrex(data)
+	if err != nil {
+		return nil, err
 	}
 	var out []*Init
 	for _, k := range kids {
