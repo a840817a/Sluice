@@ -1,7 +1,9 @@
 # Local (filesystem-relative) manifest
 
 **Status:** implemented 2026-09-21. Two details below changed during
-implementation and are recorded as built, not as first sketched.
+implementation and are recorded as built, not as first sketched. Superseded in
+part by ADR-0012: a restart no longer reads `manifest.mpd`, and helpers named
+here (`SaveVODManifest`, `savedVODManifestPath`) are gone.
 
 ## Problem
 

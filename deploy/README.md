@@ -1,11 +1,11 @@
 # Deploying Sluice
 
-Three launchers, one image and one `.env` between them:
+Three launchers share one image and one `.env`; the last row is the config baked into the image:
 
 | File | Engine | Notes |
 |---|---|---|
 | `../compose.yaml` | Docker | Verified working |
-| `sluice.container` | Podman + systemd (Quadlet) | Container behaviour verified; the unit itself is parsed, not yet started |
+| `sluice.container` | Podman + systemd (Quadlet) | Verified: the unit runs rootless under systemd (see below) |
 | `bootstrap.sh` | Podman + systemd (Quadlet) | Same install on a host with no checkout; carries the unit inline |
 | `config.container.yaml` | both | Baked into the image; not deployed by hand |
 
@@ -64,9 +64,8 @@ Does everything below and starts the service. It refuses to continue until
 data directory for rootful, the `UserNS=keep-id` line dropped there because
 rootful Podman rejects it, and `:Z` removed where SELinux is off.
 
-**Not yet run.** Written from the steps that were performed by hand on a
-verified host, but the script itself has not been executed — see the note at the
-top of this file about what that is worth.
+**Not yet run end to end.** Written from the steps that were performed by hand
+on a verified host, but the script itself has not been executed as a whole.
 
 ### On a host with no checkout
 

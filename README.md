@@ -13,7 +13,7 @@ A DASH and HLS live stream gateway that ingests from an origin, caches segments 
 - **CENC DASH** — Per-channel passthrough, or decrypt-on-ingest with operator-supplied content keys (see [DASH decrypt mode](#dash-decrypt-mode))
 - **A/V barrier** — Holds DASH segments until audio and video are temporally aligned before publishing
 - **Sliding window** — Configurable `timeShiftBufferDepth` with safe-edge buffer
-- **Multi-CDN fallback** — Rotates through `<BaseURL>` elements on fetch failure with exponential backoff
+- **Multi-CDN fallback (DASH)** — Rotates through `<BaseURL>` elements on fetch failure with exponential backoff
 - **DRM proxying** — Transparent reverse proxy for PlayReady and Widevine license requests
 - **Admin API** — REST API + embedded SPA for channel CRUD and real-time health
 - **Prometheus metrics** — Segment throughput, queue depth, write latency
@@ -27,7 +27,7 @@ A DASH and HLS live stream gateway that ingests from an origin, caches segments 
 Origin (DASH MPD  |  HLS playlist)
         │
    [Watcher]  ← polls the manifest/playlist; DASH and HLS have
-        │        separate watchers behind one ingest.Source seam
+        │        separate watchers behind one channel.Source seam
         │ discovers new segments
    [Broker]   ← priority task queue (dedup + deadline)
         │
@@ -82,7 +82,7 @@ docker run -d --name sluice \
 `SLUICE_ADMIN_PASSWORD` is required: the gateway refuses to start with its
 built-in password on any address that is not loopback, because the admin API it
 guards can create and delete channels. Rolling back is a tag, not a rebuild —
-pin `:0.1.0` rather than `:latest` when that matters.
+pin a release tag rather than `:latest` when that matters.
 
 The image ships its own `/etc/sluice/config.yaml`, so no config file has to be
 prepared. Everything below is optional tuning.
@@ -200,11 +200,6 @@ podman run -d --name sluice -p 8080:8080 \
   ghcr.io/a840817a/sluice:latest
 ```
 
-`--health-cmd` is needed because **Podman does not read the image's
-`HEALTHCHECK`**, and it must be a JSON array: a plain string is passed to
-`/bin/sh -c`, which this image does not have. Rootless also needs
-`--userns=keep-id:uid=65532,gid=65532`; rootful needs `chmod 0775 ./data`.
-
 Verified on Podman 5.8.2, rootful and rootless, with SELinux enforcing.
 
 - Rootless needs `UserNS=keep-id:uid=65532,gid=65532` for the bind mount. The
@@ -303,6 +298,7 @@ credentials instead (`curl -u`), as in the examples below.
 | `PUT` | `/admin/api/channels/{channelID}` | Update channel config |
 | `DELETE` | `/admin/api/channels/{channelID}` | Stop and remove channel. Its data stays in `{data_dir}/{channelID}/` (a channel later created with the same explicit `id` resumes from it); `?purge=true` removes that data too, except Exports |
 | `GET` | `/admin/api/channels/{channelID}/status` | Real-time ingest progress, per-track breakdown, and representation status |
+| `POST` | `/admin/api/channels/{channelID}/restart` | Stop and start a channel with its stored config (forces a re-scan and reconnect) |
 | `POST` | `/admin/api/channels/{channelID}/transition-to-vod` | Trigger live→VOD transition |
 | `POST` | `/admin/api/channels/{channelID}/restore-to-live` | Bring a VOD channel back to live ingest |
 | `POST` | `/admin/api/channels/{channelID}/keys` | Add content keys for new KIDs to a DASH decrypt channel |
@@ -401,12 +397,16 @@ Files live in `{data_dir}/{channelID}/exports/` next to their metadata (`{id}.js
 {data_dir}/
 ├── channels.json                              # Persistent channel configs
 └── {channelID}/
-    ├── manifest.mpd                           # Saved VOD manifest (after transition)
+    ├── origin.mpd                             # Last origin MPD (DASH); a VOD restarts from it
+    ├── manifest.mpd                           # VOD manifest written at transition (never read back)
+    ├── local.mpd | local.m3u8, local_N.m3u8   # VOD playlists with relative URLs (+ local_key_*.key)
     ├── hls-source.json                        # HLS variants + key registry (HLS only)
     ├── keys.json                              # Cached AES-128 keys (HLS, 0600)
     └── periods/
         └── {periodID}/
+            ├── origin.mpd                     # The origin MPD that described this period (DASH)
             └── {mediaType}_{asID}/            # e.g. video_0, audio_1, text_2
+                ├── decrypt.json               # Decrypt state and withheld segments (DASH decrypt only)
                 └── {repID}/
                     ├── init.mp4               # Init segment (fMP4 only)
                     ├── segments.jsonl         # Per-segment timing/key sidecar
@@ -487,7 +487,7 @@ curl -u admin:changeme -X POST \
 ## Development
 
 ```bash
-# The four checks CI runs: build, vet, gofmt, and the race-enabled tests
+# What CI runs: the Node front-end tests, build, vet, gofmt, and the race-enabled Go tests
 make verify
 
 # Images (ENGINE=podman for Podman)
@@ -508,8 +508,9 @@ go test ./internal/queue/...
 | Package | Purpose |
 |---------|---------|
 | `github.com/go-chi/chi/v5` | HTTP router |
-| `github.com/unki2aut/go-mpd` | MPD XML parsing and marshaling |
+| `github.com/unki2aut/go-mpd`, `github.com/unki2aut/go-xsd-types` | MPD XML parsing and marshaling |
 | `github.com/abema/go-mp4` | MP4 box parsing (PTS extraction, validation) |
+| `github.com/asticode/go-astits`, `github.com/bluenviron/mediacommon/v2` | MPEG-TS demuxing and codec parsing, for Export only (`internal/tsdemux`, ADR-0011) |
 | `github.com/prometheus/client_golang` | Prometheus metrics |
 | `github.com/google/uuid` | Channel and period identifiers |
 | `go.yaml.in/yaml/v4` | Configuration file parsing |

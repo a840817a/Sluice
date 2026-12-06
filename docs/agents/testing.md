@@ -108,6 +108,26 @@ browser pane never enters fullscreen, and the PiP window's own ✕ is outside
 the page, so fake a close as `video.pause()` next to
 `document.exitPictureInPicture()`.
 
+## Checking a built gateway end to end
+
+Run the gateway on its own port with a scratch `data_dir`; restarting it on
+the same `data_dir` exercises the rebuild path. It serves `/player/{id}`
+itself, so no stub is needed here.
+
+- DASH origins: ffmpeg's DASH muxer (SegmentTemplate; add `-use_timeline 0`
+  or `-single_file 1` for the other addressing forms) and Bento4 `mp4dash`
+  (on-demand profile for SegmentBase). Serve them with a Go `http.FileServer`:
+  python's `http.server` ignores Range, which SegmentBase needs.
+- HLS AES-128 sources: ffmpeg `-hls_key_info_file`. Decrypt sources: the
+  `testdata/cenc` fixtures.
+- Only an fMP4 HLS source gets DASH output; a TS HLS channel answers 404 for
+  `manifest.mpd`. To check cross output, make the origin with
+  `-hls_segment_type fmp4` and point a `shaka.Player` on `/player/<id>` at
+  `/v1/channels/<id>/manifest.mpd`.
+- Subtitles: `mp4dash` writes only a sidecar `.vtt`, so a segmented `wvtt`
+  track has to be built by hand. Shaka 5 has no `setTextTrackVisibility`;
+  check `video.textTracks[i].activeCues` instead.
+
 ## Reproducing a race in channel Stop
 
 "Stop mid-ingest, then assert no segment file appears" passes even when Stop

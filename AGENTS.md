@@ -7,8 +7,8 @@ covers. The repository directory is still named `mpd` (the project's old name);
 
 ## Verifying a change
 
-- `make verify` runs what CI runs: build, vet, gofmt, and `go test -race`. All
-  four must pass; a file listed by `gofmt -l .` is a failure. The race suite
+- `make verify` runs what CI runs: the Node front-end tests, build, vet, gofmt
+  and `go test -race`. All must pass; a file listed by `gofmt -l .` is a failure. The race suite
   takes about a minute, mostly `internal/httpapi`'s end-to-end tests. Repeated
   race runs need `-timeout`: `internal/channel` takes ~45 s a pass under `-race`.
 - Measure coverage with `-coverpkg=./...`. Plain `go test -cover` credits each
