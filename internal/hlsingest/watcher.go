@@ -157,6 +157,20 @@ type Watcher struct {
 	// Rather than trying to reconcile rewound segment numbers against what is
 	// already indexed, a reset starts a fresh period with fresh state.
 	period int
+
+	// srcErrs holds each variant's current source error, keyed by RepID, so one
+	// variant's healthy poll cannot clear another's failure. The channel's
+	// source error is shown while any entry exists.
+	errMu   sync.Mutex
+	srcErrs map[string]variantErr
+	errSeq  uint64
+}
+
+// variantErr is one variant's source error; seq orders them so the most
+// recent one is the one the channel shows.
+type variantErr struct {
+	msg string
+	seq uint64
 }
 
 // NewWatcher creates a Watcher for the given channel. sourceURL may be either a
@@ -587,12 +601,12 @@ func (w *Watcher) pollVariant(ctx context.Context, v variant) {
 				"url", v.url,
 				"err", err,
 			)
-			w.prog.SetSourceError("playlist", err.Error())
+			w.setVariantError(v.RepID, err.Error())
 			// RFC 8216 §6.3.4: on failure, retry sooner than the target
 			// duration rather than falling further behind the live edge.
 			interval = halve(interval)
 		} else {
-			w.prog.ClearSourceError()
+			w.clearVariantError(v.RepID)
 			// Whether this is the variant's first poll decides if its length can
 			// be trusted as a total. Not !seen: a variant resumed from the index
 			// starts out seen.
@@ -648,6 +662,42 @@ func (w *Watcher) pollVariant(ctx context.Context, v variant) {
 		case <-time.After(interval):
 		}
 	}
+}
+
+// setVariantError records variant repID's source error and shows it as the
+// channel's, being the most recent one.
+func (w *Watcher) setVariantError(repID, msg string) {
+	w.errMu.Lock()
+	defer w.errMu.Unlock()
+	if w.srcErrs == nil {
+		w.srcErrs = make(map[string]variantErr)
+	}
+	w.errSeq++
+	w.srcErrs[repID] = variantErr{msg: msg, seq: w.errSeq}
+	w.prog.SetSourceError("playlist", msg)
+}
+
+// clearVariantError drops variant repID's source error. The channel's error is
+// cleared only when no variant is failing; otherwise it shows the most recent
+// of the errors that remain.
+func (w *Watcher) clearVariantError(repID string) {
+	w.errMu.Lock()
+	defer w.errMu.Unlock()
+	if _, ok := w.srcErrs[repID]; !ok {
+		return
+	}
+	delete(w.srcErrs, repID)
+	var latest variantErr
+	for _, e := range w.srcErrs {
+		if e.seq > latest.seq {
+			latest = e
+		}
+	}
+	if latest.seq == 0 {
+		w.prog.ClearSourceError()
+		return
+	}
+	w.prog.SetSourceError("playlist", latest.msg)
 }
 
 // enqueueNew pushes every segment the playlist advertises that has not been
