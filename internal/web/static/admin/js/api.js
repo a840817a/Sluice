@@ -9,7 +9,7 @@ const BASE = '/admin/api/channels';
  * stable error name; field and item name the form field and 1-based list
  * position at fault, when the server said.
  */
-export class ApiError extends Error {
+class ApiError extends Error {
   constructor(message, status, body) {
     super(message);
     this.name = 'ApiError';

@@ -126,7 +126,7 @@ func (d *Description) Persist() error {
 // still on disk and in the VOD index, and without a description of its
 // AdaptationSets and representations no DASH manifest can name its segments.
 // Each such period is described by the origin MPD saved in its directory
-// while it was listed. A period stored before those copies existed borrows
+// while it was listed. A period whose copy is missing or unreadable borrows
 // the description of the period in Live that has the same origin Period ID,
 // which holds for a restarted stream; one with neither is left out and
 // reported as a warning, as ADR-0004 has the VOD complete regardless.

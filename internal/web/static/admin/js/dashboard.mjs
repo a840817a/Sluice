@@ -6,13 +6,13 @@
 import * as fmt from './format.mjs';
 
 /** How often the channel list is refreshed while the tab is visible. */
-export const POLL_INTERVAL = 2000;
+const POLL_INTERVAL = 2000;
 
 /** Bound a stalled response, including a body that never finishes arriving. */
-export const POLL_TIMEOUT = 10000;
+const POLL_TIMEOUT = 10000;
 
 /** Delay after the first failed poll, before backoff starts widening it. */
-export const POLL_ERROR_INTERVAL = 5000;
+const POLL_ERROR_INTERVAL = 5000;
 
 /**
  * Ceiling for the retry backoff. It also bounds how long a recovered gateway
@@ -21,7 +21,7 @@ export const POLL_ERROR_INTERVAL = 5000;
  * would leave a stale error on screen well after everything was working again.
  * Returning to the tab retries immediately regardless.
  */
-export const POLL_ERROR_MAX = 15000;
+const POLL_ERROR_MAX = 15000;
 
 /** Retry delay after n consecutive failures: 5s, 10s, then 15s forever. */
 export function retryDelay(n) {
@@ -29,7 +29,7 @@ export function retryDelay(n) {
 }
 
 /** Why a poll failed, in a few words: the cause, without what happens next. */
-export function pollReason(err, timedOut) {
+function pollReason(err, timedOut) {
   if (timedOut) return '取得頻道狀態逾時';
   if (err instanceof TypeError) return '無法連線到 gateway（可能正在重啟或已停止）';
   if (err.status === 401) return '登入已失效，正在前往登入頁…';
@@ -140,7 +140,7 @@ export function createPoller({ fetch, render, onOutage, onRecover, onHealth, isH
 }
 
 /** A chip's name → the card mode it shows. 'all' and 'degraded' are not modes. */
-export const FILTER_MODE = {
+const FILTER_MODE = {
   live: 'live',
   ingesting: 'static_ingesting',
   vod: 'vod',

@@ -135,7 +135,7 @@ type Registry struct {
 	// last written (Flush), and failing those whose last write failed.
 	dirty, failing map[ASKey]bool
 	// trackTS holds the track timescale of representations a withheld
-	// segment may need to be timed in (mediaSpan).
+	// segment may need to be timed in (timing).
 	trackTS map[repKey]uint32
 	// bound, when not 0, bounds withheld records by the channel's
 	// retention, with that many per representation as a safety cap

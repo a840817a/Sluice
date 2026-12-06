@@ -31,8 +31,9 @@ import (
 // Per ADR-0004 a failed required artifact is a warning, not a failure: the
 // warnings of one attempt accumulate and are recorded by group
 // (vodWarningGroup), replacing those of any earlier attempt. Only a failed
-// rebuild or capture fails the attempt, which leaves the channel in VOD
-// failed for an operator to retry. A retry is a new attempt.
+// rebuild or capture, or a retry of a restored DASH VOD that cannot read its
+// saved origin MPD (ADR-0012), fails the attempt, which leaves the channel
+// in VOD failed for an operator to retry. A retry is a new attempt.
 type vodTransition struct {
 	m  *Manager
 	rt *channelRuntime
@@ -49,7 +50,8 @@ const (
 	// vodAbandoned: ctx ended before publication; nothing was written and the
 	// mode is left as claimed, because the runtime is being stopped.
 	vodAbandoned vodOutcome = iota
-	// vodFailed: the rebuild or the capture failed. After the first
+	// vodFailed: the rebuild or the capture failed, or a restored DASH VOD's
+	// retry could not read its saved origin MPD. After the first
 	// publication the channel is VOD failed; after a refetched or converted
 	// one the VOD served before stays in place.
 	vodFailed

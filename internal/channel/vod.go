@@ -174,7 +174,8 @@ const (
 // checkpoint is bounded on its own (vodAsset.checkpointSource).
 //
 // The first publication reports its outcome as vodTransition does; a
-// failed rebuild or capture leaves the channel VOD failed. A refetched or
+// failed rebuild or capture, or a restored DASH VOD whose origin MPD cannot
+// be read, leaves the channel VOD failed. A refetched or
 // converted publication that fails leaves the VOD served before in place.
 // whole reports that the VOD now serves what was published and its saved
 // DASH manifests were all written, which is what lets the refetch drop the
