@@ -130,6 +130,10 @@ func (w *Watcher) Run(ctx context.Context) error {
 		case <-ticker.C:
 			p, raw, err := w.fetchMPD(ctx)
 			if err != nil {
+				// A poll cut short by Stop says nothing about the origin.
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				slog.Warn("MPD poll failed",
 					"channel", w.channelID,
 					"url", w.cfg.Origin.SourceURL,
