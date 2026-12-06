@@ -14,6 +14,7 @@ import (
 	"github.com/a840817a/sluice/internal/config"
 	"github.com/a840817a/sluice/internal/fetch"
 	"github.com/a840817a/sluice/internal/index"
+	"github.com/a840817a/sluice/internal/mp4box"
 	"github.com/a840817a/sluice/internal/progress"
 	"github.com/a840817a/sluice/internal/queue"
 	"github.com/a840817a/sluice/internal/store"
@@ -165,7 +166,7 @@ func TestInitRetriesWithoutRefetchingMedia(t *testing.T) {
 						w.WriteHeader(503)
 						return
 					case "invalid":
-						_, _ = w.Write(mp4box("moov"))
+						_, _ = w.Write(mp4box.Make("moov"))
 						return
 					case "zero timescale":
 						_, _ = w.Write(fmp4Init(0))
@@ -247,7 +248,7 @@ func TestInitFailureAndDeadlineDoNotBlockOtherRepresentations(t *testing.T) {
 					if deadline {
 						<-r.Context().Done()
 					} else {
-						_, _ = w.Write(mp4box("moov"))
+						_, _ = w.Write(mp4box.Make("moov"))
 					}
 					return
 				}
@@ -344,7 +345,7 @@ func TestInitReadinessIsScopedToPeriod(t *testing.T) {
 }
 
 func TestIntakeRefusesUnreadyInitBeforeWritingMedia(t *testing.T) {
-	for _, data := range [][]byte{nil, mp4box("moov"), fmp4Init(0)} {
+	for _, data := range [][]byte{nil, mp4box.Make("moov"), fmp4Init(0)} {
 		in, ci, dir := newTestIntake(t)
 		task := videoTask(1, queue.FormatFMP4)
 		if data != nil {

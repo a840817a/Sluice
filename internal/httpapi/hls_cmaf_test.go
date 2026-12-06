@@ -7,19 +7,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-)
 
-// mp4box wraps payload in an ISO-BMFF box header (size + fourcc).
-func mp4box(typ string, payload ...[]byte) []byte {
-	var body []byte
-	for _, p := range payload {
-		body = append(body, p...)
-	}
-	out := make([]byte, 4)
-	binary.BigEndian.PutUint32(out, uint32(8+len(body)))
-	out = append(out, []byte(typ)...)
-	return append(out, body...)
-}
+	"github.com/a840817a/sluice/internal/mp4box"
+)
 
 // fmp4Init builds a minimal but valid CMAF initialization segment carrying the
 // given media timescale — enough for ValidateInit and the mdhd timescale reader.
@@ -32,7 +22,7 @@ func fmp4Init(timescale uint32) []byte {
 	mdhd = append(mdhd, 0, 0, 0, 0) // duration
 	mdhd = append(mdhd, 0x55, 0xc4) // language "und"
 	mdhd = append(mdhd, 0, 0)       // pre_defined
-	return mp4box("moov", mp4box("trak", mp4box("mdia", mp4box("mdhd", mdhd))))
+	return mp4box.Make("moov", mp4box.Make("trak", mp4box.Make("mdia", mp4box.Make("mdhd", mdhd))))
 }
 
 // fmp4Segment builds a minimal media segment with the given decode time, so it
@@ -41,8 +31,8 @@ func fmp4Segment(baseMediaDecodeTime uint64) []byte {
 	bmdt := make([]byte, 8)
 	binary.BigEndian.PutUint64(bmdt, baseMediaDecodeTime)
 	tfdt := append([]byte{1, 0, 0, 0}, bmdt...) // version 1
-	moof := mp4box("moof", mp4box("traf", mp4box("tfdt", tfdt)))
-	mdat := mp4box("mdat", []byte{0, 0, 0, 0})
+	moof := mp4box.Make("moof", mp4box.Make("traf", mp4box.Make("tfdt", tfdt)))
+	mdat := mp4box.Make("mdat", []byte{0, 0, 0, 0})
 	return append(moof, mdat...)
 }
 

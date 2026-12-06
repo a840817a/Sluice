@@ -17,21 +17,11 @@ import (
 	"github.com/a840817a/sluice/internal/config"
 	"github.com/a840817a/sluice/internal/fetch"
 	"github.com/a840817a/sluice/internal/index"
+	"github.com/a840817a/sluice/internal/mp4box"
 	"github.com/a840817a/sluice/internal/progress"
 	"github.com/a840817a/sluice/internal/queue"
 	"github.com/a840817a/sluice/internal/store"
 )
-
-func mp4box(typ string, payload ...[]byte) []byte {
-	var body []byte
-	for _, p := range payload {
-		body = append(body, p...)
-	}
-	out := make([]byte, 4)
-	binary.BigEndian.PutUint32(out, uint32(8+len(body)))
-	out = append(out, []byte(typ)...)
-	return append(out, body...)
-}
 
 // fmp4Init is a minimal init segment whose mdhd box carries timescale.
 func fmp4Init(timescale uint32) []byte {
@@ -40,15 +30,15 @@ func fmp4Init(timescale uint32) []byte {
 	mdhd := []byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
 	mdhd = append(mdhd, ts...)
 	mdhd = append(mdhd, 0, 0, 0, 0, 0x55, 0xc4, 0, 0)
-	return mp4box("moov", mp4box("trak", mp4box("mdia", mp4box("mdhd", mdhd))))
+	return mp4box.Make("moov", mp4box.Make("trak", mp4box.Make("mdia", mp4box.Make("mdhd", mdhd))))
 }
 
 // fmp4Segment is a minimal media segment whose tfdt box carries bmdt.
 func fmp4Segment(bmdt uint64) []byte {
 	b := make([]byte, 8)
 	binary.BigEndian.PutUint64(b, bmdt)
-	moof := mp4box("moof", mp4box("traf", mp4box("tfdt", append([]byte{1, 0, 0, 0}, b...))))
-	return append(moof, mp4box("mdat", []byte{0, 0, 0, 0})...)
+	moof := mp4box.Make("moof", mp4box.Make("traf", mp4box.Make("tfdt", append([]byte{1, 0, 0, 0}, b...))))
+	return append(moof, mp4box.Make("mdat", []byte{0, 0, 0, 0})...)
 }
 
 // tsSegment is three MPEG-TS packets.
