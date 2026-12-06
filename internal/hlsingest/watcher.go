@@ -62,8 +62,9 @@ const (
 	hlsASID = VideoASID
 
 	// methodAES128 is the only EXT-X-KEY method this gateway handles. SAMPLE-AES
-	// (and therefore FairPlay) is deliberately out of scope; segments carrying it
-	// are passed through untouched and left for the player to deal with.
+	// (and therefore FairPlay) is deliberately out of scope: a segment under any
+	// other method is not stored, and its variant reports a source error naming
+	// the method (see unsupportedKeyMethod).
 	methodAES128 = "AES-128"
 )
 
@@ -157,6 +158,20 @@ type Watcher struct {
 	// Rather than trying to reconcile rewound segment numbers against what is
 	// already indexed, a reset starts a fresh period with fresh state.
 	period int
+
+	// srcErrs holds each variant's current source error, keyed by RepID, so one
+	// variant's healthy poll cannot clear another's failure. The channel's
+	// source error is shown while any entry exists.
+	errMu   sync.Mutex
+	srcErrs map[string]variantErr
+	errSeq  uint64
+}
+
+// variantErr is one variant's source error; seq orders them so the most
+// recent one is the one the channel shows.
+type variantErr struct {
+	msg string
+	seq uint64
 }
 
 // NewWatcher creates a Watcher for the given channel. sourceURL may be either a
@@ -587,12 +602,16 @@ func (w *Watcher) pollVariant(ctx context.Context, v variant) {
 				"url", v.url,
 				"err", err,
 			)
-			w.prog.SetSourceError("playlist", err.Error())
+			w.setVariantError(v.RepID, err.Error())
 			// RFC 8216 §6.3.4: on failure, retry sooner than the target
 			// duration rather than falling further behind the live edge.
 			interval = halve(interval)
 		} else {
-			w.prog.ClearSourceError()
+			if method := unsupportedKeyMethod(media); method != "" {
+				w.setVariantError(v.RepID, "unsupported EXT-X-KEY method "+method)
+			} else {
+				w.clearVariantError(v.RepID)
+			}
 			// Whether this is the variant's first poll decides if its length can
 			// be trusted as a total. Not !seen: a variant resumed from the index
 			// starts out seen.
@@ -648,6 +667,57 @@ func (w *Watcher) pollVariant(ctx context.Context, v variant) {
 		case <-time.After(interval):
 		}
 	}
+}
+
+// setVariantError records variant repID's source error and shows it as the
+// channel's, being the most recent one.
+func (w *Watcher) setVariantError(repID, msg string) {
+	w.errMu.Lock()
+	defer w.errMu.Unlock()
+	if w.srcErrs == nil {
+		w.srcErrs = make(map[string]variantErr)
+	}
+	w.errSeq++
+	w.srcErrs[repID] = variantErr{msg: msg, seq: w.errSeq}
+	w.prog.SetSourceError("playlist", msg)
+}
+
+// clearVariantError drops variant repID's source error. The channel's error is
+// cleared only when no variant is failing; otherwise it shows the most recent
+// of the errors that remain.
+func (w *Watcher) clearVariantError(repID string) {
+	w.errMu.Lock()
+	defer w.errMu.Unlock()
+	if _, ok := w.srcErrs[repID]; !ok {
+		return
+	}
+	delete(w.srcErrs, repID)
+	var latest variantErr
+	for _, e := range w.srcErrs {
+		if e.seq > latest.seq {
+			latest = e
+		}
+	}
+	if latest.seq == 0 {
+		w.prog.ClearSourceError()
+		return
+	}
+	w.prog.SetSourceError("playlist", latest.msg)
+}
+
+// supportedKey reports whether the gateway can carry a segment under key: no
+// key (METHOD=NONE parses to nil) or AES-128.
+func supportedKey(k *hlssrc.Key) bool { return k == nil || k.Method == methodAES128 }
+
+// unsupportedKeyMethod returns the first EXT-X-KEY method in the playlist that
+// is neither NONE nor AES-128, or "" when every segment can be carried.
+func unsupportedKeyMethod(m *hlssrc.Media) string {
+	for _, seg := range m.Segments {
+		if !supportedKey(seg.Key) {
+			return seg.Key.Method
+		}
+	}
+	return ""
 }
 
 // enqueueNew pushes every segment the playlist advertises that has not been
@@ -708,6 +778,13 @@ func (w *Watcher) enqueueNew(ctx context.Context, v variant, st *variantState, m
 
 	var advanced, pushed int
 	for _, seg := range m.Segments {
+		// Refused, not stored: serving SAMPLE-AES and the like as clear hands the
+		// player ciphertext under a playlist with no EXT-X-KEY. pollVariant
+		// reports the error. Skipped before the live edge advances, so the
+		// segment is still queued if the playlist later stops carrying the method.
+		if !supportedKey(seg.Key) {
+			continue
+		}
 		durTicks := int64(math.Round(seg.Duration * TSTimescale))
 
 		var startPTS int64

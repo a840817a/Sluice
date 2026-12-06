@@ -395,17 +395,28 @@ func TestEnqueueNewDerivesIVFromSequenceWhenAbsent(t *testing.T) {
 	}
 }
 
-func TestEnqueueNewIgnoresSampleAES(t *testing.T) {
-	// SAMPLE-AES (FairPlay) is out of scope: the segment is passed through and
-	// must not be treated as something we can decrypt.
+func TestEnqueueNewRefusesSampleAES(t *testing.T) {
+	// SAMPLE-AES (FairPlay) is out of scope: its segments must not be stored and
+	// served as clear, and the playlist is named as unsupported.
 	w := newTestWatcher()
 	st := &variantState{}
-	m := mediaPlaylist(0, 1, 4.0)
+	m := mediaPlaylist(0, 2, 4.0)
 	m.Segments[0].Key = &hlssrc.Key{Method: "SAMPLE-AES", URI: "https://drm.example.com/fp"}
+	m.Segments[1].Key = &hlssrc.Key{Method: "SAMPLE-AES", URI: "https://drm.example.com/fp"}
 
 	w.enqueueNew(context.Background(), testVariant(), st, m)
-	if task := drain(w.broker)[0]; task.Encrypted {
-		t.Error("SAMPLE-AES segment marked as AES-128 encrypted")
+	if tasks := drain(w.broker); len(tasks) != 0 {
+		t.Errorf("SAMPLE-AES segments enqueued: %d tasks, want none", len(tasks))
+	}
+	if got := unsupportedKeyMethod(m); got != "SAMPLE-AES" {
+		t.Errorf("unsupportedKeyMethod = %q, want SAMPLE-AES", got)
+	}
+
+	// AES-128 and no key are carried.
+	m.Segments[0].Key = &hlssrc.Key{Method: "AES-128", URI: "https://drm.example.com/k"}
+	m.Segments[1].Key = nil
+	if got := unsupportedKeyMethod(m); got != "" {
+		t.Errorf("unsupportedKeyMethod = %q for AES-128/none, want empty", got)
 	}
 }
 
