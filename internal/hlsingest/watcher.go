@@ -62,8 +62,9 @@ const (
 	hlsASID = VideoASID
 
 	// methodAES128 is the only EXT-X-KEY method this gateway handles. SAMPLE-AES
-	// (and therefore FairPlay) is deliberately out of scope; segments carrying it
-	// are passed through untouched and left for the player to deal with.
+	// (and therefore FairPlay) is deliberately out of scope: a segment under any
+	// other method is not stored, and its variant reports a source error naming
+	// the method (see unsupportedKeyMethod).
 	methodAES128 = "AES-128"
 )
 
@@ -606,7 +607,11 @@ func (w *Watcher) pollVariant(ctx context.Context, v variant) {
 			// duration rather than falling further behind the live edge.
 			interval = halve(interval)
 		} else {
-			w.clearVariantError(v.RepID)
+			if method := unsupportedKeyMethod(media); method != "" {
+				w.setVariantError(v.RepID, "unsupported EXT-X-KEY method "+method)
+			} else {
+				w.clearVariantError(v.RepID)
+			}
 			// Whether this is the variant's first poll decides if its length can
 			// be trusted as a total. Not !seen: a variant resumed from the index
 			// starts out seen.
@@ -700,6 +705,21 @@ func (w *Watcher) clearVariantError(repID string) {
 	w.prog.SetSourceError("playlist", latest.msg)
 }
 
+// supportedKey reports whether the gateway can carry a segment under key: no
+// key (METHOD=NONE parses to nil) or AES-128.
+func supportedKey(k *hlssrc.Key) bool { return k == nil || k.Method == methodAES128 }
+
+// unsupportedKeyMethod returns the first EXT-X-KEY method in the playlist that
+// is neither NONE nor AES-128, or "" when every segment can be carried.
+func unsupportedKeyMethod(m *hlssrc.Media) string {
+	for _, seg := range m.Segments {
+		if !supportedKey(seg.Key) {
+			return seg.Key.Method
+		}
+	}
+	return ""
+}
+
 // enqueueNew pushes every segment the playlist advertises that has not been
 // enqueued yet, and returns how many of them are new at the live edge: what
 // the playlist advanced by since the last poll. Holes queued again behind the
@@ -758,6 +778,13 @@ func (w *Watcher) enqueueNew(ctx context.Context, v variant, st *variantState, m
 
 	var advanced, pushed int
 	for _, seg := range m.Segments {
+		// Refused, not stored: serving SAMPLE-AES and the like as clear hands the
+		// player ciphertext under a playlist with no EXT-X-KEY. pollVariant
+		// reports the error. Skipped before the live edge advances, so the
+		// segment is still queued if the playlist later stops carrying the method.
+		if !supportedKey(seg.Key) {
+			continue
+		}
 		durTicks := int64(math.Round(seg.Duration * TSTimescale))
 
 		var startPTS int64

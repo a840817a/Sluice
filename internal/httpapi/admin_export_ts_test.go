@@ -302,10 +302,12 @@ func TestExportMPEGTSAES128Passthrough(t *testing.T) {
 	}
 }
 
-// A SAMPLE-AES stream is passed through at ingest and refused for export.
+// A TS stream whose programme map lists SAMPLE-AES stream types is refused for export.
 func TestExportMPEGTSSampleAESIsRefused(t *testing.T) {
-	key := `#EXT-X-KEY:METHOD=SAMPLE-AES,URI="key.bin",IV=0xD0751EDFB003EA35C389ADD87958526F`
-	o := startTSOrigin(t, tsMasterMuxed, map[string][]string{"media.m3u8": segList("seg-", 2)}, "sample_aes", key)
+	// The playlist carries no EXT-X-KEY: ingest refuses a SAMPLE-AES playlist
+	// outright, so what the Export judges here is stored TS whose programme map
+	// lists encrypted stream types.
+	o := startTSOrigin(t, tsMasterMuxed, map[string][]string{"media.m3u8": segList("seg-", 2)}, "sample_aes", "")
 	f := newTSFixture(t, o, ch.KeyModeDecrypt)
 	p := f.preflight(nil)
 	if p.Eligible {

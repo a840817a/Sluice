@@ -20,13 +20,19 @@ func TestHLSSampleAESIsNotServedAsClear(t *testing.T) {
 			o := startTSOrigin(t, tsMasterMuxed, map[string][]string{"media.m3u8": segList("seg-", 2)}, "sample_aes", key)
 			f := newTSFixture(t, o, mode)
 
+			// The refusal is visible to the operator and names the method.
+			st := f.status("c")
+			if st.Progress == nil || st.Progress.SourceError == nil ||
+				!strings.Contains(st.Progress.SourceError.Message, "SAMPLE-AES") {
+				t.Errorf("status source error does not name SAMPLE-AES (progress=%+v)", st.Progress)
+			}
+
 			const playlist = "/v1/channels/c/media/v0.m3u8"
 			code, body := f.get(playlist)
 			pl := string(body)
 			if code != http.StatusOK || !strings.Contains(pl, "#EXTINF") {
 				return // refused: nothing is served as clear
 			}
-			st := f.status("c")
 			flagged := st.Progress != nil && (st.Progress.SourceError != nil || st.Progress.SegmentsFailed > 0)
 			if !strings.Contains(pl, "#EXT-X-KEY") && !flagged {
 				t.Errorf("SAMPLE-AES source served as clear: playlist has segments but no EXT-X-KEY, and status shows no error (progress=%+v)\nplaylist:\n%s", st.Progress, pl)
