@@ -37,7 +37,8 @@ test:
 	node --test internal/web/*_test.cjs
 	go test -race ./...
 
-# The Go checks and front-end regressions. gofmt is checked, not applied: a
+# The Go checks, front-end regressions and the deploy scripts' settings
+# resolution (scripts/test-deploy-settings.sh). gofmt is checked, not applied: a
 # target that rewrites files cannot also be the thing CI fails on.
 verify:
 	node --test internal/web/*_test.cjs
@@ -46,6 +47,7 @@ verify:
 	@out=`gofmt -l .`; \
 	if [ -n "$$out" ]; then echo "gofmt needs to run on:"; echo "$$out"; exit 1; fi
 	go test -race -count=1 ./...
+	bash scripts/test-deploy-settings.sh
 
 # --- Images ---------------------------------------------------------------
 

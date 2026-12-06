@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"time"
@@ -89,7 +90,7 @@ type StoreConfig struct {
 	// {data_dir}/{channel}/periods/{period}/{type}_{as}/{rep}/{segNo}{ext}
 	// (store.RepLocation).
 	DataDir string      `yaml:"data_dir"`
-	Cleanup CleanupMode `yaml:"cleanup"` // default: "disabled"
+	Cleanup CleanupMode `yaml:"cleanup"` // default: "disabled"; any other value fails Load
 	// KeepAllSegments is per-channel only; populated by the channel manager from
 	// the channel config. Keeps every fetched segment available in live DVR,
 	// which also means Cleanup is ignored: no segments are deleted.
@@ -124,7 +125,22 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	cfg.applyDefaults()
+	if err := cfg.validate(); err != nil {
+		return nil, err
+	}
 	return cfg, nil
+}
+
+// validate rejects values that would otherwise load as something else. A
+// misspelt cleanup mode compared unequal to every mode and so meant disabled.
+func (c *Config) validate() error {
+	switch c.Store.Cleanup {
+	case CleanupDisabled, CleanupOnExpire:
+	default:
+		return fmt.Errorf("store.cleanup: unknown value %q (want %q or %q)",
+			c.Store.Cleanup, CleanupDisabled, CleanupOnExpire)
+	}
+	return nil
 }
 
 func (c *Config) applyDefaults() {
@@ -157,5 +173,8 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Store.DataDir == "" {
 		c.Store.DataDir = "./data"
+	}
+	if c.Store.Cleanup == "" {
+		c.Store.Cleanup = CleanupDisabled
 	}
 }

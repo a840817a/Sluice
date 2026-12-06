@@ -14,6 +14,7 @@ import (
 
 	ch "github.com/a840817a/sluice/internal/channel"
 	"github.com/a840817a/sluice/internal/config"
+	"github.com/a840817a/sluice/internal/mp4box"
 )
 
 // restartSegment is an fMP4 segment starting at bmdt whose mdat names the
@@ -21,8 +22,8 @@ import (
 func restartSegment(bmdt uint64, stream byte) []byte {
 	b := make([]byte, 8)
 	binary.BigEndian.PutUint64(b, bmdt)
-	moof := mp4box("moof", mp4box("traf", mp4box("tfdt", append([]byte{1, 0, 0, 0}, b...))))
-	return append(moof, mp4box("mdat", []byte{'S', stream})...)
+	moof := mp4box.Make("moof", mp4box.Make("traf", mp4box.Make("tfdt", append([]byte{1, 0, 0, 0}, b...))))
+	return append(moof, mp4box.Make("mdat", []byte{'S', stream})...)
 }
 
 // A live DASH origin that restarts its numbering inside its Period must not
