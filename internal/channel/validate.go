@@ -93,8 +93,7 @@ func parseContentKeys(keys []string) ([]cenc.Key, error) {
 }
 
 // validateSourceType ensures the channel's source protocol is one we support.
-// An empty value keeps the historical DASH default so configs written before
-// HLS support remain valid.
+// An empty value means DASH.
 func validateSourceType(s string) error {
 	switch s {
 	case "", SourceDASH, SourceHLS:

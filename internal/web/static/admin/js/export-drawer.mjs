@@ -278,7 +278,7 @@ export function allowHolesRowVisible(p, allowed) {
   return !!p.overridable || (allowed && (p.holes || []).length > 0);
 }
 
-export const STATE_TAG = { queued: 'stopped', running: 'ingesting', completed: 'ok', failed: 'failed', canceled: 'stopped' };
+const STATE_TAG = { queued: 'stopped', running: 'ingesting', completed: 'ok', failed: 'failed', canceled: 'stopped' };
 
 /**
  * What one row of an Exports list shows, as { refs } over the data-f names of

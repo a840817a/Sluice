@@ -13,8 +13,8 @@ import (
 )
 
 // Segment file extensions. DASH and fMP4 HLS segments are stored as .m4s;
-// MPEG-TS HLS segments keep their native .ts so they can be served back
-// byte-for-byte without any remuxing.
+// MPEG-TS HLS segments keep their native .ts, because a segment keeps its
+// container and is never remuxed (ADR-0001).
 const (
 	ExtFMP4 = ".m4s"
 	ExtTS   = ".ts"

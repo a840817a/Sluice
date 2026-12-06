@@ -1,8 +1,8 @@
 // Package tsdemux reads one MPEG-TS segment into the samples of its first
 // video and first audio stream, as mp4mux fragments, without re-encoding.
 //
-// It is used by Export only (ADR 0011): nothing on the ingest or playback
-// path parses MPEG-TS. The transport layer is mediacommon's mpegts.Reader;
+// It is used by Export only (ADR-0011); ingest and playback never change a
+// segment's encoding or container (ADR-0001). The transport layer is mediacommon's mpegts.Reader;
 // this package adds what it lacks: the programme map is read first (with
 // go-astits) to name each stream, detect SAMPLE-AES and say which codec is
 // unsupported; the map is then rewritten to list only the wanted streams that

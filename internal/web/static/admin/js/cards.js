@@ -48,7 +48,7 @@ function patchAttr(el, name, value) {
   if (el.getAttribute(name) !== s) el.setAttribute(name, s);
 }
 
-export function patchHidden(el, hidden) {
+function patchHidden(el, hidden) {
   if (!el) return;
   if (el.hidden !== hidden) el.hidden = hidden;
 }

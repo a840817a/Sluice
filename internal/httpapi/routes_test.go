@@ -19,7 +19,7 @@ const (
 )
 
 // TestAdminRoutesRequireAuth pins that every admin route sits behind the admin auth.
-// Without this, deleting r.Use(authMw) from the admin group leaves the whole
+// Without this, deleting r.Use(auth.middleware) from the admin group leaves the whole
 // admin API — including channel creation and deletion — open, and no other test
 // in the repo notices.
 func TestAdminRoutesRequireAuth(t *testing.T) {

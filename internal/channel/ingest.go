@@ -69,7 +69,8 @@ type fetchStore struct {
 func newFetchStore(chGwCfg gocfg.Config, id string, ci *index.ChannelIndex, headers *fetch.AtomicHeaders) fetchStore {
 	broker := queue.NewBroker(4096)
 	// Every request for the channel's video carries its headers and the
-	// gateway auth header, whatever host it goes to (ADR-0009).
+	// gateway auth header, whatever host it goes to, except the sensitive
+	// headers Go's client drops on a cross-domain redirect (ADR-0009).
 	origin := fetch.NewOrigin(headers, chGwCfg.Origin.AuthHeader, chGwCfg.Origin.AuthValue)
 	fetcher := fetch.NewFetcher(nil, origin, chGwCfg.Worker.MaxSegmentBytes, chGwCfg.Worker.SegmentTimeout)
 	return fetchStore{

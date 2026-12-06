@@ -68,7 +68,7 @@ export function since(iso) {
   return duration((Date.now() - t) / 1000);
 }
 
-export const MODE_LABEL = {
+const MODE_LABEL = {
   live: 'LIVE',
   vod: 'VOD',
   static_ingesting: 'INGEST',
@@ -78,7 +78,7 @@ export const MODE_LABEL = {
   stopped: 'STOPPED',
 };
 
-export const MODE_CLASS = {
+const MODE_CLASS = {
   live: 'live',
   vod: 'vod',
   static_ingesting: 'ingesting',

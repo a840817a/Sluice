@@ -52,7 +52,7 @@ func Base(baseURL string) string { return strings.TrimRight(baseURL, "/") }
 // $Number$ template with nine-digit zero padding.
 //
 // The padding is deliberate and must not be unified with SegmentURL below. The
-// files on disk are not zero-padded — store.SegmentPathExt writes %d — and a
+// files on disk are not zero-padded — store.RepLocation.SegmentPath writes %d — and a
 // padded request still resolves because store.ParseSegmentFile parses with
 // ParseUint. Collapsing the two forms into one builder would still pass every
 // test while changing every HLS segment URI that players and CDNs have cached.

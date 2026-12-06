@@ -8,9 +8,8 @@ type Header struct {
 
 // Source protocols a channel can ingest from.
 const (
-	// SourceDASH ingests an origin MPD. It is the historical behavior and the
-	// meaning of an empty SourceType, so channels.json files written before
-	// HLS support keep working unchanged.
+	// SourceDASH ingests an origin MPD. It is the meaning of an empty
+	// SourceType.
 	SourceDASH = "dash"
 	// SourceHLS ingests an origin HLS master or media playlist.
 	SourceHLS = "hls"
@@ -64,9 +63,9 @@ type Config struct {
 	IsVOD bool `json:"is_vod,omitempty"`
 	// KeepAllSegments keeps every fetched segment available in the live DVR
 	// window for the lifetime of the channel: no time-based expiration, and an
-	// unbounded ring buffer. It is a pointer because nil — the value a config
-	// stored before this became the default decodes to — means "keep", not
-	// "window": only an explicit false selects the sliding window.
+	// unbounded ring buffer. It is a pointer because nil (the field left out)
+	// means "keep", not "window": only an explicit false selects the sliding
+	// window.
 	//
 	// It does not decide whether the channel transitions to VOD when the
 	// origin ends; that happens either way. It decides how much history the
@@ -136,8 +135,7 @@ func (c Config) Public() PublicConfig {
 }
 
 // PlayReadyEnabled returns true unless the channel explicitly disables
-// PlayReady. This preserves behavior for configs created before the flag
-// existed.
+// PlayReady; a config that leaves the flag out enables it.
 func (c Config) PlayReadyEnabled() bool {
 	return c.EnablePlayReady == nil || *c.EnablePlayReady
 }

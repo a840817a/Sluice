@@ -28,8 +28,8 @@ func (m *Manager) info(id string, cfg Config, rt *channelRuntime) ChannelInfo {
 	}
 	st.Export = m.latestExport(id)
 	st.Actions = allowedActions(cfg, rt, m.exports.Busy(id))
-	// The defaults are filled in for the reader only: a config stored before
-	// intake filled them in stays as it is in the store.
+	// The defaults are filled in for the reader only: a stored config that
+	// leaves them out stays as it is in the store.
 	info := ChannelInfo{Config: cfg.withDefaults().Public(), Status: st}
 	if rt != nil {
 		info.RestartFields = restartFields(rt.Mode())

@@ -60,8 +60,8 @@ func liveDeadline(p *imdp.ParsedMPD, now time.Time) time.Time {
 	return now.Add(p.WindowDepth())
 }
 
-// repKey delegates to queue.RepKey so this package's lastKnown/presentMax maps
-// and the processor's per-representation maps cannot drift apart on formatting.
+// repKey delegates to queue.RepKey so this package's per-representation maps
+// and the processor's cannot drift apart on formatting.
 func repKey(channelID, periodID, asID, repID string) string {
 	return queue.RepKey(channelID, periodID, asID, repID)
 }

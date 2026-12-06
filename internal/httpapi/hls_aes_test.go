@@ -254,8 +254,8 @@ func TestKeyFetchedOnceAcrossManySegments(t *testing.T) {
 	}
 }
 
-// startEncryptedOriginWithData is like startEncryptedOrigin but takes a shared
-// dataDir so a channel's segments/keys persist across a simulated restart.
+// encChannelConfig is a passthrough HLS channel on the master playlist of an
+// origin from startEncryptedOrigin.
 func encChannelConfig(originURL string) ch.Config {
 	return ch.Config{
 		SourceType: ch.SourceHLS,

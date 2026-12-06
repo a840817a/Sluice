@@ -20,7 +20,7 @@ export function configure({ message, changed }) {
 
 // ── header rows ─────────────────────────────────────────────────────────────
 
-export function addHeaderRow(containerId, name = '', value = '') {
+function addHeaderRow(containerId, name = '', value = '') {
   const tpl = document.getElementById('headerRowTpl');
   const frag = tpl.content.cloneNode(true);
   const row = frag.querySelector('.header-row');
@@ -241,7 +241,7 @@ export function openAdd() {
   openDrawer('addOverlay');
 }
 
-export function closeAdd() {
+function closeAdd() {
   addSession.close();
   closeDrawer('addOverlay');
 }
@@ -347,7 +347,7 @@ export function openEdit(id) {
   openDrawer('editOverlay');
 }
 
-export function closeEdit() {
+function closeEdit() {
   editSession.close();
   editingID = null;
   editingCfg = null;

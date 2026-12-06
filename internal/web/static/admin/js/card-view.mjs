@@ -7,12 +7,12 @@
 import * as fmt from './format.mjs';
 
 /** Public player URL for a channel. */
-export function playerURL(id) {
+function playerURL(id) {
   return `/player/${encodeURIComponent(id)}`;
 }
 
 /** One decrypt warning as text: kind, where, message, and the KIDs it names. */
-export function describeDecryptWarning(w) {
+function describeDecryptWarning(w) {
   const where = w.adaptation_set ? ` (Period ${w.period || '—'}, AdaptationSet ${w.adaptation_set})` : '';
   const kids = w.kids && w.kids.length ? ` [${w.kids.join(', ')}]` : '';
   return `${w.kind}${where}: ${w.message}${kids}`;
@@ -48,7 +48,7 @@ export function isDegraded(status) {
  * with the same stopped ingest and recorded files; only a running VOD channel
  * has stored segments to export. Every action must be one the server offers.
  */
-export function primaryAction(status, degraded) {
+function primaryAction(status, degraded) {
   if (!status.running) return canDo(status, 'restart') ? { action: 'restart', label: '啟動' } : null;
   if (status.mode === 'vod_failed' && canDo(status, 'transition_to_vod')) return { action: 'vod', label: '重試 VOD' };
   if (degraded && canDo(status, 'restart')) return { action: 'restart', label: '重啟' };

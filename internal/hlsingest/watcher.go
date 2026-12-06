@@ -1,8 +1,9 @@
 // Package hlsingest polls a channel's HLS origin and feeds its segments into
 // the same download queue, store, and index the DASH ingest path uses.
 //
-// It is the HLS counterpart of internal/dashingest.Watcher. Segments are never
-// transformed: a .ts segment is queued, stored, and later served byte for byte.
+// It is the HLS counterpart of internal/dashingest.Watcher. A segment keeps its
+// encoding and container (ADR-0001): a .ts segment is queued, stored, and
+// served as MPEG-TS, never transmuxed.
 // Because MPEG-TS carries no container-level timing this package derives each
 // segment's presentation time by accumulating EXTINF durations, and hands the
 // result to the processor on the task.
@@ -773,7 +774,7 @@ func (w *Watcher) enqueueNew(ctx context.Context, v variant, st *variantState, m
 
 	// Segments already committed for this rep in the current period. Used to
 	// tell a genuine hole (still in the origin's window, worth backfilling) from
-	// a segment we already hold, mirroring the DASH watcher's knownSegs.
+	// a segment we already hold.
 	known := w.knownSpans(v, periodID)
 
 	var advanced, pushed int
