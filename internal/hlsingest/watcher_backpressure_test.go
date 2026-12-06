@@ -176,3 +176,61 @@ func TestFinishedRenditionsSurviveConcurrentAdmissionAndRetries(t *testing.T) {
 		t.Fatalf("stored=%v dropped=%d, want one segment from each rendition and no drops", stored, broker.Dropped())
 	}
 }
+
+// livePlaylist renders a live (no EXT-X-ENDLIST) media playlist of segCount
+// one-second segments.
+func livePlaylist(segCount int) string {
+	var b strings.Builder
+	b.WriteString("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n")
+	for i := range segCount {
+		fmt.Fprintf(&b, "#EXTINF:1.0,\ns%d.ts\n", i)
+	}
+	return b.String()
+}
+
+// The other half of the rule: a live playlist is offered again on the next
+// reload, so its segments may be shed when the queue is full, and the reload
+// loop must never wait for room. Nothing drains the broker here; a live
+// enqueue that waited like a VOD one would hold the variant in its first
+// pass, and the origin would never see a second reload.
+func TestLivePlaylistNeverWaitsForBrokerCapacity(t *testing.T) {
+	const segCount = 300
+	const brokerCap = 8
+
+	reloads := make(chan struct{}, 16)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/master.m3u8", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1280000\nlive.m3u8\n"))
+	})
+	mux.HandleFunc("/live.m3u8", func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case reloads <- struct{}{}:
+		default:
+		}
+		w.Write([]byte(livePlaylist(segCount)))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	broker := queue.NewBroker(brokerCap)
+	w := NewWatcher(config.Config{Store: config.StoreConfig{DataDir: t.TempDir()}},
+		"live-bp", srv.URL+"/master.m3u8", nil, "",
+		index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), broker)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- w.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+
+	deadline := time.After(10 * time.Second)
+	for n := 0; n < 2; n++ {
+		select {
+		case <-reloads:
+		case <-deadline:
+			t.Fatalf("origin saw %d playlist loads, want 2: the live enqueue waited for a full broker", n)
+		}
+	}
+	if broker.Dropped() == 0 {
+		t.Errorf("broker dropped nothing; the playlist (%d segments) should overflow capacity %d", segCount, brokerCap)
+	}
+}
