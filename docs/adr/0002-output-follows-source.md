@@ -4,6 +4,11 @@ A channel serves the protocol its source uses: an HLS source is served as HLS pl
 
 ## Out of scope
 
-- FairPlay, and HLS DRM signalling for encrypted DASH sources (a DASH channel with an AdaptationSet still encrypted does not serve HLS).
-- Remuxing MPEG-TS sources to DASH.
-- Multi-CDN failover for HLS sources: multi-CDN origins are rare for the deployments this serves.
+- Remuxing MPEG-TS sources to DASH (ADR-0001, reconfirmed 2026-12-06).
+
+## Possible later
+
+Not built, but technically open; recorded 2026-12-06 so they are not mistaken for decisions against.
+
+- FairPlay, and HLS DRM signalling for encrypted DASH sources (today a DASH channel with an AdaptationSet still encrypted does not serve HLS). The stored ciphertext fMP4 could be served as HLS with a `SAMPLE-AES` `EXT-X-KEY` per key and a FairPlay license proxy beside the PlayReady and Widevine ones. Limits: only `cbcs` sources qualify, the `skd://` URI is provider-specific and rarely in the MPD (so it would come from channel config), and it cannot be verified without FairPlay credentials and Apple devices. HLS sources encrypted with `SAMPLE-AES` belong to the same piece of work: with an `skd://` key they are FairPlay, which the gateway can only pass through behind the same license proxy; with a plain key URI they could be passed through like AES-128 (ADR-0003), or decrypted in place on ingest (ADR-0001 allows parsing TS but not changing its encoding).
+- Multi-CDN failover for HLS sources, as DASH already rotates `<BaseURL>`s: extra source URLs per channel, tried in turn on fetch failure. Needs media sequence numbers that agree across CDNs, and possibly different key URIs per CDN. Not built because multi-CDN HLS origins have been rare for the deployments this serves.

@@ -6,3 +6,4 @@ In passthrough key mode, the gateway captures each content key during ingest, wh
 
 - Keys must be captured during ingest, not on a player's first request, which may come after the origin is gone.
 - The data volume holds key material and must be treated as sensitive, not as a disposable cache.
+- DASH differs (noted 2026-12-06): a passthrough DASH channel never holds a key, because PlayReady and Widevine licenses are encrypted for the player's CDM and the gateway only forwards them. A DASH decrypt channel's `content_keys`, supplied by an operator, are stored in `channels.json` (created 0600); the admin API returns only their KIDs.

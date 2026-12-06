@@ -8,7 +8,7 @@ In a multi-period VOD each period starts at the start its origin gave it, or whe
 
 ## Consequences
 
-- A period stored before these copies existed borrows the description of the last MPD's period with the same origin Period ID, which covers a restarted stream. A period with neither is left out of the DASH manifests and named in `vod_warnings` (ADR-0004).
+- A period whose copy is missing or unreadable (stored before the copies existed, or its copy failed to write or was damaged) borrows the description of the last MPD's period with the same origin Period ID, which covers a restarted stream. The withheld-segment refetch describes a period the same way. A period with neither is left out of the DASH manifests and named in `vod_warnings` (ADR-0004). Amended 2026-12-06: this was first written as compatibility with periods stored before the copies existed; it is a general fallback, so ADR-0012 does not withdraw it.
 - A live DASH manifest still lists only the periods of the origin's current MPD (ADR-0007).
 - A single-period VOD keeps its origin start and its index-scanned duration.
-- `origin.mpd` stays the raw last MPD; the periods are rebuilt from the copies on every restore.
+- The channel directory's `origin.mpd` stays the raw last MPD; the periods are rebuilt from the per-period copies on every restore.
