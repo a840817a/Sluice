@@ -87,8 +87,8 @@ To check the player by hand, serve a stub rather than a gateway: answer
 `/player-assets/*` from `internal/web/static/`, and
 `/v1/channels/{id}/health` with `{"manifest_url": ..., "drm": {"playready":
 false, "widevine": false}}` pointing at an HLS stream from ffmpeg (`-f lavfi
--i testsrc2` plus `sine`; add `-re` and `-hls_flags delete_segments` for a
-live one). The player imports its lifecycle module from
+-i testsrc2` plus `anullsrc`, since a browser plays a `sine` tone out loud; add
+`-re` and `-hls_flags delete_segments` for a live one). The player imports its lifecycle module from
 `/player-assets/player/playback.mjs`; serve that path with a JavaScript MIME type.
 Use the controls to check pause/play, seek, Live position and quality selection.
 The page uses an ES module, so its lifecycle functions are not window globals.
@@ -98,6 +98,15 @@ critical Shaka error. Use a VOD fixture with two qualities to verify that positi
 paused state and the selected quality survive the real unload/load path.
 For cleanup, navigate away during a pending load and check that no later load or
 retry appears. The deterministic tests cover disposal at each async stage.
+
+Taps, held keys and picture-in-picture need real input events. Drive a headless
+Chrome over `--remote-debugging-port`: `Emulation.setTouchEmulationEnabled` with
+`Input.dispatchTouchEvent` gives the tap, click and double-click sequence a
+phone sends, and `Input.dispatchKeyEvent` takes `modifiers` and `autoRepeat`.
+Tap two to five times at 120 to 300 ms apart, with the controls shown and
+hidden, in the middle of the screen and low enough to land on the bars. The
+iOS Simulator's Safari opens the stub at `127.0.0.1` and shows what an iPhone
+does differently, such as its native fullscreen.
 
 To time a start, poll until `video.currentTime` advances. `playing` is no
 measure: Shaka buffers by setting the playback rate to 0, so `playing` fires

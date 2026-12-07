@@ -42,6 +42,10 @@ button { font-family: inherit; }
   transition: opacity .25s;
 }
 #overlay.hidden { opacity: 0; pointer-events: none; }
+/* A finger's run of taps often starts by revealing the bars; the taps that
+   follow belong to the run, not to whatever control appeared under them. */
+#overlay.tap-run #top-bar,
+#overlay.tap-run #bottom-bar { pointer-events: none; }
 
 /* ── Top bar ── */
 #top-bar {
@@ -286,6 +290,20 @@ button { font-family: inherit; }
   transform: translateX(-50%);
   border: 5px solid transparent;
   border-top-color: rgba(0,0,0,.78);
+}
+
+/* A finger needs more than a 20px strip. The extra height reaches up over the
+   video and leaves the track where it was; it is positioned so that it sits
+   above #center, which is. */
+@media (pointer: coarse) {
+  #prog-wrap {
+    position: relative;
+    height: 44px;
+    margin-top: -24px;
+    box-sizing: border-box;
+    padding-bottom: 8px;
+    align-items: flex-end;
+  }
 }
 
 /* Controls row */
@@ -611,6 +629,7 @@ button { font-family: inherit; }
 
 <script type="module">
 import { createPlayback, LIVE_BEHIND_THRESHOLD } from "/player-assets/player/playback.mjs";
+import { createSurfaceTaps } from "/player-assets/player/taps.mjs";
 const channelID   = location.pathname.split('/').filter(Boolean).pop();
 const prLicURL    = `/v1/channels/${channelID}/license/playready`;
 const wvLicURL    = `/v1/channels/${channelID}/license/widevine`;
@@ -662,7 +681,6 @@ let abrEnabled     = true;
 let pinnedHeight   = null;  // null = ABR; persists across reconnects, and visits via saveQuality
 let hideTimer      = null;
 let toastTimer     = null;
-let clickTimer     = null;
 let dragging       = false;
 let activePointerId  = null;
 let progressHoverX = null;
@@ -828,11 +846,26 @@ for (const bar of [document.getElementById('top-bar'), document.getElementById('
 }
 
 // A tap on a touch screen while the controls are hidden only reveals them;
-// set on pointerdown, before touchstart shows the controls.
+// set on pointerdown, before touchstart shows the controls. The bars it is
+// about to reveal are not what it was aimed at, so they stay out of the way of
+// that tap and of the run it may start.
 let tapRevealsControls = false;
-wrap.addEventListener('pointerdown', e => {
-  tapRevealsControls = e.pointerType !== 'mouse' && overlay.classList.contains('hidden');
-});
+let tapIsTouch = false;
+let tapRunOpen = false;
+function noteSurfacePointerDown(pointerType) {
+  tapIsTouch = pointerType !== 'mouse';
+  tapRevealsControls = tapIsTouch && overlay.classList.contains('hidden');
+  if (tapRevealsControls) overlay.classList.add('tap-run');
+}
+// A touch that never becomes a click (a drag, a long press) must not leave the
+// bars dead; a click hands them to the tap run, which gives them back itself.
+function releaseBarsAfterTouch() {
+  if (!tapRunOpen) overlay.classList.remove('tap-run');
+}
+wrap.addEventListener('pointerdown', e => noteSurfacePointerDown(e.pointerType));
+for (const type of ['pointerup', 'pointercancel']) {
+  window.addEventListener(type, () => setTimeout(releaseBarsAfterTouch, 300));
+}
 
 // Tabbing into hidden controls reveals them, and they stay while the keyboard
 // is on them. Not :focus-visible: Chrome grants it to a clicked button as soon
@@ -871,6 +904,17 @@ function isInteractiveTarget(target) {
   return !!(target && target.closest('#top-bar, #bottom-bar, #error-box, button, input, select, textarea, a'));
 }
 
+const surfaceTaps = createSurfaceTaps({
+  setTimeout: (callback, delay) => setTimeout(callback, delay),
+  clearTimeout: id => clearTimeout(id),
+  onToggle() { togglePlay(); showControls(false); },
+  onSkip(side, count) { seek(side * 10, side * 10 * count); },
+  onBusy(busy, touch) {
+    tapRunOpen = busy && touch;
+    overlay.classList.toggle('tap-run', tapRunOpen);
+  },
+});
+
 function handleSurfaceClick(e) {
   const target = e.target instanceof Element ? e.target : null;
   if (isInteractiveTarget(target)) return;
@@ -889,31 +933,19 @@ function handleSurfaceClick(e) {
   if (unmuting) setMuted(false);
   const skipToggle = unmuting ? !video.paused : tapRevealsControls;
   tapRevealsControls = false;
-  if (clickTimer) {
-    clearTimeout(clickTimer);
-    clickTimer = null;
-    // Double-click: seek based on which half
-    seek(e.clientX < wrap.clientWidth / 2 ? -10 : 10);
-  } else if (skipToggle) {
-    // Still arm the timer so a double tap seeks.
-    clickTimer = setTimeout(() => { clickTimer = null; }, 250);
-  } else {
-    clickTimer = setTimeout(() => {
-      clickTimer = null;
-      togglePlay();
-      showControls(false);
-    }, 250);
-  }
+  // The half of the surface under the tap decides which way a run skips.
+  surfaceTaps.tap({ side: e.clientX < wrap.clientWidth / 2 ? -1 : 1, touch: tapIsTouch, toggles: !skipToggle });
 }
 
 wrap.addEventListener('click', handleSurfaceClick);
 
 // ── Seek ──────────────────────────────────────────────────────────────────
-function seek(delta) {
+// total is what the toast reports: a run of taps adds its skips up.
+function seek(delta, total = delta) {
   if (!playback) return;
   try {
     playback.seek(video.currentTime + delta);
-    showToast(delta < 0 ? `◀ ${Math.abs(delta)}s` : `${delta}s ▶`);
+    showToast(total < 0 ? `倒退 ${-total} 秒` : `快轉 ${total} 秒`);
   } catch (err) {
     console.warn('[seek failed]', err);
     refreshProgress();
