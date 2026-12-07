@@ -3,7 +3,7 @@
 研究基準：`00c572b`，2026-10-11。此輪只研究，沒有修改 runtime 行為。
 
 > 狀態（2026-12-06）：結論已實作（`queue.Attempt`、`Broker.inFlight`），前兩節描述的 API 已移除；
-> 文中的 `/tmp/sluice-retry-study/` 與 `ingestControl` 已不存在。保留作為研究紀錄。
+> 文中的 `/tmp/sluice-retry-study/` 已不存在；`ingestControl` 仍在（`internal/channel/ingest.go`）。保留作為研究紀錄。
 
 結論：優先深化 queue 與 pipeline 交接時的「工作完成」責任，保留 Channel
 現有的 VOD 三階段流程。尚未找到正常 VOD 路徑提早完成或死鎖的可重現案例。

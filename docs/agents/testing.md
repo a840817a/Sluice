@@ -74,7 +74,8 @@ and throws for an id the page does not declare.
 
 ## Looking at the player
 
-`make verify` runs the Node front-end tests as well as the Go checks. For a
+`make verify` runs the Node front-end tests as well as the Go checks and the
+deploy settings test. For a
 focused run, use `node --test internal/web/player_test.cjs`. Playback tests
 import `static/player/playback.mjs` and exercise its complete lifecycle through
 `createPlayback`, with controllable media and clock adapters. They must not

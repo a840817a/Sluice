@@ -9,7 +9,7 @@ A DASH and HLS live stream gateway that ingests from an origin, caches segments 
 - **Multi-format ingestion** — DASH `SegmentTemplate`, `SegmentList`, and `SegmentBase`; HLS MPEG-TS, fMP4/CMAF, and WebVTT
 - **No remuxing** — HLS segments are passed through byte-for-byte; `.ts` in, `.ts` out
 - **Cross-protocol output** — Any clear fMP4 channel serves both `manifest.mpd` and `master.m3u8` from the same files on disk (see [Output formats](#output-formats))
-- **AES-128 HLS** — Per-channel passthrough (ciphertext on disk, keys brokered by the gateway) or decrypt-on-ingest
+- **AES-128 HLS** — Per-channel passthrough (ciphertext on disk, keys brokered by the gateway) or decrypt-on-ingest. Any other `EXT-X-KEY` method, such as `SAMPLE-AES`, is refused: the variant's segments are not stored and it reports a source error naming the method
 - **CENC DASH** — Per-channel passthrough, or decrypt-on-ingest with operator-supplied content keys (see [DASH decrypt mode](#dash-decrypt-mode))
 - **A/V barrier** — Holds DASH segments until audio and video are temporally aligned before publishing
 - **Sliding window** — Configurable `timeShiftBufferDepth` with safe-edge buffer
@@ -226,6 +226,11 @@ maps ownership and does not need this.
 server:
   addr: ":8080"                    # Listening address
   base_url: ""                     # Empty (default) = relative URLs; see note below
+  tls:                             # Optional; omit for plain HTTP
+    cert_file: ""                  # Certificate and key files, or:
+    key_file: ""
+    self_signed: false             # Generate a self-signed certificate at start
+    ip: ""                         # Extra SAN entries for it, comma-separated (IPs or DNS names)
 
 admin:
   username: "admin"                # Admin login (login page or HTTP Basic Auth)
@@ -240,10 +245,11 @@ worker:
   fetch_workers: 4                 # Parallel download workers per channel
   max_retries_static: 5            # Max fetch retries (live and static alike)
   max_segment_bytes: 134217728     # Per-segment memory ceiling; 0 = 128 MiB default
+  segment_timeout: "30s"           # Whole-download limit per segment, body included
 
 store:
   data_dir: "./data"               # Segment cache root directory
-  cleanup: "disabled"              # disabled | on_expire
+  cleanup: "disabled"              # disabled | on_expire; any other value fails at start
 
 window:
   depth: "120s"                    # Sliding window size (timeShiftBufferDepth)
@@ -322,8 +328,10 @@ per running channel. Four of its fields have semantics that are easy to misread:
 | `segments_failed` | Failed **attempts**. Most are retried and succeed, so a segment that needed three tries adds three here and still arrives. |
 | `segments_dropped` | Work genuinely abandoned — expired, evicted under queue pressure, or out of retries. This, not `segments_failed`, is what explains a gap between `segments_stored` and `total_segments`. |
 
-`source_error` is a live condition and clears on the next successful poll;
-`last_segment_error` is sticky so a polling UI cannot miss it.
+`source_error` is a live condition and clears on the next successful poll. An
+HLS channel keeps one per variant: it shows the most recent, and clears only
+when no variant is failing.
+`last_segment_error` is sticky, so a polling UI cannot miss it.
 
 `tracks` gives the per-representation breakdown (codec, bitrate, resolution,
 language, and segment counts). It is driven by the index rather than the manifest,
@@ -487,7 +495,8 @@ curl -u admin:changeme -X POST \
 ## Development
 
 ```bash
-# What CI runs: the Node front-end tests, build, vet, gofmt, and the race-enabled Go tests
+# What CI runs: the Node front-end tests, build, vet, gofmt, the race-enabled Go tests,
+# and the deploy settings test
 make verify
 
 # Images (ENGINE=podman for Podman)
