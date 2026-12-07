@@ -517,6 +517,186 @@ test('a touch that reveals the controls keeps the bars out of its way until it t
   assert.match(script, /for \(const type of \['pointerup', 'pointercancel'\]\) \{\n  window\.addEventListener\(type, \(\) => setTimeout\(releaseBarsAfterTouch, 300\)\);/);
 });
 
+const keysModule = import('./static/player/keys.mjs');
+const noFocus = { tag: '', type: '', editable: false, tabbed: false, menuItem: false };
+const keydown = (key, more = {}) => ({ key, repeat: false, ctrlKey: false, metaKey: false, altKey: false, ...more });
+
+test('a held key: seeks pace themselves, the volume keeps stepping, the rest act once', async () => {
+  const { createShortcuts, HELD_SEEK_INTERVAL } = await keysModule;
+  let now = 1000;
+  const shortcuts = createShortcuts({ now: () => now });
+  const runs = (key, repeat) => shortcuts.read(keydown(key, { repeat }), noFocus).run;
+  // The press seeks; its repeats seek again only once the interval has passed
+  // since the last seek, and a held J or L is paced like the arrows.
+  for (const key of ['ArrowRight', 'ArrowLeft', 'j', 'L']) {
+    assert.equal(runs(key, false), true);
+    now += HELD_SEEK_INTERVAL - 1; assert.equal(runs(key, true), false, key);
+    now += 1; assert.equal(runs(key, true), true, key);
+    now += HELD_SEEK_INTERVAL - 1; assert.equal(runs(key, true), false, key);
+    now += HELD_SEEK_INTERVAL;
+  }
+  // Separate presses are never dropped, however fast.
+  assert.equal(runs('ArrowRight', false), true); assert.equal(runs('ArrowRight', false), true);
+  for (const key of [' ', 'k', 'm', 'f', 'i', 'Escape', '5']) {
+    assert.equal(runs(key, false), true, key); assert.equal(runs(key, true), false, key);
+  }
+  for (const key of ['ArrowUp', 'ArrowDown']) assert.equal(runs(key, true), true, key);
+});
+
+test('the shortcuts name their action, and leave keys with Ctrl, Meta or Alt to the browser', async () => {
+  const { createShortcuts } = await keysModule;
+  const shortcuts = createShortcuts({ now: () => 0 });
+  const names = { ' ': 'toggle', k: 'toggle', K: 'toggle', ArrowLeft: 'back', J: 'back', ArrowRight: 'forward', l: 'forward',
+    ArrowUp: 'louder', ArrowDown: 'quieter', M: 'mute', f: 'fullscreen', i: 'pip', Escape: 'closeMenu' };
+  for (const [key, action] of Object.entries(names)) {
+    assert.equal(shortcuts.read(keydown(key), noFocus).action, action, key);
+    for (const mod of ['ctrlKey', 'metaKey', 'altKey']) {
+      assert.equal(shortcuts.read(keydown(key, { [mod]: true }), noFocus), null, `${mod}+${key}`);
+    }
+    // Shift only picks the capital letter.
+    assert.equal(shortcuts.read(keydown(key, { shiftKey: true }), noFocus).action, action);
+  }
+  assert.deepEqual(shortcuts.read(keydown('7'), noFocus), { action: 'seekTo', value: 7, run: true });
+  for (const key of ['Home', 'End', 'Enter', 'Tab', 'x', 'F5', '10']) assert.equal(shortcuts.read(keydown(key), noFocus), null, key);
+});
+
+test('a control keeps its keys only when the viewer walked to it with Tab', async () => {
+  const { createShortcuts } = await keysModule;
+  const shortcuts = createShortcuts({ now: () => 0 });
+  const taken = (key, focus) => shortcuts.read(keydown(key), { ...noFocus, ...focus }) !== null;
+  const button = { tag: 'BUTTON', type: 'button' }, slider = { tag: 'INPUT', type: 'range' };
+  // Clicked with the mouse, a button or the volume slider is not in the way.
+  for (const key of [' ', 'k', 'm', 'ArrowLeft', 'ArrowUp', '5']) {
+    assert.equal(taken(key, button), true, key); assert.equal(taken(key, slider), true, key);
+  }
+  // Reached with Tab, a button keeps Space and the slider its arrows; the rest
+  // still work.
+  assert.equal(taken(' ', { ...button, tabbed: true }), false);
+  assert.equal(taken('k', { ...button, tabbed: true }), true);
+  assert.equal(taken('ArrowRight', { ...button, tabbed: true }), true);
+  for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']) assert.equal(taken(key, { ...slider, tabbed: true }), false, key);
+  for (const key of [' ', 'k', 'm']) assert.equal(taken(key, { ...slider, tabbed: true }), true, key);
+  // An item of the open quality menu is chosen with Space however the menu was opened.
+  assert.equal(taken(' ', { ...button, menuItem: true }), false);
+  assert.equal(taken('k', { ...button, menuItem: true }), true);
+  // Anything the viewer types into keeps every key.
+  for (const focus of [{ tag: 'INPUT', type: 'text' }, { tag: 'TEXTAREA' }, { tag: 'SELECT' }, { tag: 'DIV', editable: true }]) {
+    for (const key of [' ', 'k', 'ArrowLeft', '5']) assert.equal(taken(key, focus), false, `${focus.tag} ${key}`);
+  }
+});
+
+// Runs the page's own keydown handler, its focus description and its action
+// table against the real shortcuts and fakes of everything they call.
+async function pageKeys({ live = false, tabbed = false } = {}) {
+  const { createShortcuts } = await keysModule;
+  const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
+  const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
+  const from = script.indexOf('const shortcuts = createShortcuts(');
+  const to = script.indexOf("document.addEventListener('keydown', handleShortcutKey);");
+  assert.ok(from > 0 && to > from);
+  const log = [];
+  class HTMLElement {
+    constructor(tagName, type = '', inMenu = false) { Object.assign(this, { tagName, type, inMenu, isContentEditable: false }); }
+  }
+  const context = vm.createContext({
+    createShortcuts, performance: { now: () => 0 }, HTMLElement, isLive: live, tabbedIntoControls: tabbed,
+    video: { muted: false, duration: 200 }, qualMenu: { contains: el => el.inMenu },
+    togglePlay: () => log.push('togglePlay'), showControls: lock => log.push(`showControls ${lock}`),
+    seek: delta => log.push(`seek ${delta}`), changeVolume: delta => log.push(`volume ${delta}`),
+    setMuted: muted => log.push(`mute ${muted}`), toggleFullscreen: () => log.push('fullscreen'),
+    togglePip: () => log.push('pip'), setQualityMenuOpen: open => log.push(`menu ${open}`),
+    playback: { seek: to => log.push(`seekTo ${to}`) },
+  });
+  vm.runInContext(script.slice(from, to), context);
+  return {
+    HTMLElement,
+    press(key, { target = null, repeat = false, prevented = false, ...mods } = {}) {
+      const e = { ...keydown(key, { repeat, ...mods }), target, defaultPrevented: prevented, preventDefault() { e.defaultPrevented = true; } };
+      const before = e.defaultPrevented;
+      context.handleShortcutKey(e);
+      return { did: log.splice(0), prevented: !before && e.defaultPrevented };
+    },
+  };
+}
+
+test('the page runs each shortcut once and keeps the key from the browser', async () => {
+  const page = await pageKeys();
+  const expected = {
+    ' ': ['togglePlay', 'showControls false'], k: ['togglePlay', 'showControls false'],
+    ArrowLeft: ['seek -10', 'showControls false'], l: ['seek 10', 'showControls false'],
+    ArrowUp: ['volume 0.05', 'showControls false'], ArrowDown: ['volume -0.05', 'showControls false'],
+    m: ['mute true', 'showControls false'], f: ['fullscreen'], i: ['pip'],
+    5: ['seekTo 100', 'showControls false'],
+  };
+  for (const [key, did] of Object.entries(expected)) {
+    assert.deepEqual(page.press(key), { did, prevented: true }, key);
+  }
+  // Escape closes the menu and stays the browser's: it also leaves fullscreen.
+  assert.deepEqual(page.press('Escape'), { did: ['menu false'], prevented: false });
+  // A held Space does nothing more, and still must not scroll the page or click a button.
+  assert.deepEqual(page.press(' ', { repeat: true }), { did: [], prevented: true });
+  // A key the quality menu already handled, one with a modifier and one that is
+  // not a shortcut are all left alone.
+  assert.deepEqual(page.press('ArrowDown', { prevented: true }), { did: [], prevented: false });
+  assert.deepEqual(page.press('f', { metaKey: true }), { did: [], prevented: false });
+  assert.deepEqual(page.press('Home'), { did: [], prevented: false });
+  // A live channel has no tenths to jump to.
+  const live = await pageKeys({ live: true });
+  assert.deepEqual(live.press('5').did, []);
+});
+
+test('Space after a mouse click on a control pauses; after Tab it is the control\'s', async () => {
+  for (const tabbed of [false, true]) {
+    const page = await pageKeys({ tabbed });
+    const button = new page.HTMLElement('BUTTON', 'button'), slider = new page.HTMLElement('INPUT', 'range');
+    assert.deepEqual(page.press(' ', { target: button }).did, tabbed ? [] : ['togglePlay', 'showControls false']);
+    assert.equal(page.press(' ', { target: button }).prevented, !tabbed);
+    assert.deepEqual(page.press('ArrowRight', { target: slider }), tabbed
+      ? { did: [], prevented: false } : { did: ['seek 10', 'showControls false'], prevented: true });
+    assert.deepEqual(page.press('k', { target: slider }).did, ['togglePlay', 'showControls false']);
+    // A quality menu item is chosen with Space either way.
+    assert.deepEqual(page.press(' ', { target: new page.HTMLElement('BUTTON', 'button', true) }), { did: [], prevented: false });
+  }
+  // The quality button opens its menu on Space only for a viewer who tabbed to it.
+  const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
+  const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
+  const listener = script.match(/qualBtn\.addEventListener\('keydown', e => \{[\s\S]*?\n\}\);\n/)[0];
+  for (const tabbed of [false, true]) {
+    const opened = [];
+    let handler;
+    vm.runInContext(listener, vm.createContext({
+      tabbedIntoControls: tabbed, qualBtn: { addEventListener: (type, fn) => { handler = fn; } },
+      setQualityMenuOpen: open => opened.push(open),
+    }));
+    for (const key of [' ', 'Enter', 'ArrowDown']) {
+      let prevented = false;
+      handler({ key, preventDefault() { prevented = true; } });
+      const opens = key !== ' ' || tabbed;
+      assert.deepEqual(opened.splice(0), opens ? [true] : [], `${key} tabbed=${tabbed}`);
+      assert.equal(prevented, opens, `${key} tabbed=${tabbed}`);
+    }
+  }
+});
+
+test('leaving PiP from the return button moves the focus to the PiP button', () => {
+  const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
+  const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
+  const at = script.match(/\nfunction handleLeavePip\(/).index;
+  for (const onReturn of [true, false]) {
+    const log = [];
+    const btnPipReturn = {}, btnPip = { focus: () => log.push('focus') };
+    const context = vm.createContext({
+      btnPipReturn, btnPip, document: { activeElement: onReturn ? btnPipReturn : {}, hidden: false },
+      // The return button stops being displayed here, and loses the focus with it.
+      wrap: { classList: { remove: () => { log.push('placeholder gone'); context.document.activeElement = {}; } } },
+      refreshPipButton: () => log.push('button refreshed'), showControls() {}, playback: null,
+    });
+    vm.runInContext(script.slice(at, script.indexOf('\n}\n', at) + 3), context);
+    context.handleLeavePip();
+    assert.deepEqual(log, onReturn ? ['placeholder gone', 'button refreshed', 'focus'] : ['placeholder gone', 'button refreshed']);
+  }
+});
+
 test("the player sets its text in the admin UI's font stack", () => {
   const css = fs.readFileSync(`${__dirname}/static/admin/admin.css`, 'utf8');
   const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');

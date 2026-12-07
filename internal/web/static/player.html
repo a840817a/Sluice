@@ -630,6 +630,7 @@ button { font-family: inherit; }
 <script type="module">
 import { createPlayback, LIVE_BEHIND_THRESHOLD } from "/player-assets/player/playback.mjs";
 import { createSurfaceTaps } from "/player-assets/player/taps.mjs";
+import { createShortcuts } from "/player-assets/player/keys.mjs";
 const channelID   = location.pathname.split('/').filter(Boolean).pop();
 const prLicURL    = `/v1/channels/${channelID}/license/playready`;
 const wvLicURL    = `/v1/channels/${channelID}/license/widevine`;
@@ -1570,7 +1571,9 @@ qualBtn.addEventListener('click', e => {
   setQualityMenuOpen(!qualMenu.classList.contains('open'), { focusActive: true });
 });
 qualBtn.addEventListener('keydown', e => {
-  if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === ' ') {
+  // Space opens the menu for a viewer who walked here with Tab; after a mouse
+  // click on the button it is the player's, like on every other button.
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || (e.key === ' ' && tabbedIntoControls)) {
     e.preventDefault();
     setQualityMenuOpen(true, { focusActive: true });
   } else if (e.key === 'Escape') {
@@ -1671,8 +1674,12 @@ function handleEnterPip() {
 
 // Chrome's "back to tab" keeps playing and its ✕ pauses; both are left as is.
 function handleLeavePip() {
+  // The return button goes away with the placeholder; the keyboard moves to
+  // the button that starts PiP again instead of falling back to the page.
+  const returnHadFocus = document.activeElement === btnPipReturn;
   wrap.classList.remove('pip');
   refreshPipButton();
+  if (returnHadFocus) btnPip.focus();
   showControls(false);
   if (document.hidden && playback) playback.visibilityChanged();
 }
@@ -1710,40 +1717,46 @@ btnPipReturn.addEventListener('click', () => {
 });
 
 // ── Keyboard shortcuts ────────────────────────────────────────────────────
-document.addEventListener('keydown', e => {
+const shortcuts = createShortcuts({ now: () => performance.now() });
+
+const SHORTCUT_ACTIONS = {
+  toggle() { togglePlay(); showControls(false); },
+  back() { seek(-10); showControls(false); },
+  forward() { seek(+10); showControls(false); },
+  louder() { changeVolume(+0.05); showControls(false); },
+  quieter() { changeVolume(-0.05); showControls(false); },
+  mute() { setMuted(!video.muted); showControls(false); },
+  fullscreen() { toggleFullscreen(); },
+  pip() { togglePip(); },
+  closeMenu() { setQualityMenuOpen(false); },
+  seekTo(tenths) {
+    if (isLive) return;
+    if (playback) playback.seek((video.duration || 0) * (tenths / 10));
+    showControls(false);
+  },
+};
+
+// What has the keyboard, as the shortcuts need to know it.
+function keyboardFocus(target) {
+  const el = target instanceof HTMLElement ? target : null;
+  return {
+    tag: el ? el.tagName : '', type: el ? el.type : '',
+    editable: !!el && el.isContentEditable,
+    tabbed: tabbedIntoControls, menuItem: !!el && qualMenu.contains(el),
+  };
+}
+
+function handleShortcutKey(e) {
   // The quality menu handles its own arrow keys and prevents their default.
   if (e.defaultPrevented) return;
-  const target = e.target instanceof HTMLElement ? e.target : null;
-  if (target && (['INPUT','TEXTAREA','SELECT'].includes(target.tagName) || target.isContentEditable)) return;
-  // A focused button keeps Space and Enter; every other shortcut still works
-  // after a control is clicked.
-  if (target && target.tagName === 'BUTTON' && (e.key === ' ' || e.key === 'Enter')) return;
-  switch (e.key) {
-    case ' ': case 'k': case 'K':
-      e.preventDefault(); togglePlay(); showControls(false); break;
-    case 'ArrowLeft': case 'j': case 'J':
-      e.preventDefault(); seek(-10); showControls(false); break;
-    case 'ArrowRight': case 'l': case 'L':
-      e.preventDefault(); seek(+10); showControls(false); break;
-    case 'ArrowUp':
-      e.preventDefault(); changeVolume(+0.05); showControls(false); break;
-    case 'ArrowDown':
-      e.preventDefault(); changeVolume(-0.05); showControls(false); break;
-    case 'm': case 'M':
-      setMuted(!video.muted); showControls(false); break;
-    case 'f': case 'F':
-      toggleFullscreen(); break;
-    case 'i': case 'I':
-      togglePip(); break;
-    case 'Escape':
-      setQualityMenuOpen(false); break;
-    default:
-      if (!isLive && e.key >= '0' && e.key <= '9') {
-        if (playback) playback.seek((video.duration || 0) * (parseInt(e.key) / 10));
-        showControls(false);
-      }
-  }
-});
+  const hit = shortcuts.read(e, keyboardFocus(e.target));
+  if (!hit) return;
+  // Escape stays the browser's too: it is also how a viewer leaves fullscreen.
+  if (hit.action !== 'closeMenu') e.preventDefault();
+  if (hit.run) SHORTCUT_ACTIONS[hit.action](hit.value);
+}
+
+document.addEventListener('keydown', handleShortcutKey);
 
 // ── Error ─────────────────────────────────────────────────────────────────
 // retry offers a button that reloads the page; an unsupported browser gets none.
