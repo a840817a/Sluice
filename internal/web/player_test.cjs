@@ -556,8 +556,13 @@ test('the shortcuts name their action, and leave keys with Ctrl, Meta or Alt to 
     // Shift only picks the capital letter.
     assert.equal(shortcuts.read(keydown(key, { shiftKey: true }), noFocus).action, action);
   }
-  assert.deepEqual(shortcuts.read(keydown('7'), noFocus), { action: 'seekTo', value: 7, run: true });
-  for (const key of ['Home', 'End', 'Enter', 'Tab', 'x', 'F5', '10']) assert.equal(shortcuts.read(keydown(key), noFocus), null, key);
+  for (let digit = 0; digit <= 9; digit++) {
+    assert.deepEqual(shortcuts.read(keydown(String(digit)), noFocus), { action: 'seekTo', value: digit, run: true });
+  }
+  // '/' and ':' sit on either side of the digits.
+  for (const key of ['Home', 'End', 'Enter', 'Tab', 'x', 'F5', '10', '/', ':', undefined]) {
+    assert.equal(shortcuts.read(keydown(key), noFocus), null, String(key));
+  }
 });
 
 test('a control keeps its keys only when the viewer walked to it with Tab', async () => {
@@ -587,7 +592,7 @@ test('a control keeps its keys only when the viewer walked to it with Tab', asyn
 
 // Runs the page's own keydown handler, its focus description and its action
 // table against the real shortcuts and fakes of everything they call.
-async function pageKeys({ live = false, tabbed = false } = {}) {
+async function pageKeys({ live = false, tabbed = false, muted = false } = {}) {
   const { createShortcuts } = await keysModule;
   const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
   const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
@@ -596,11 +601,11 @@ async function pageKeys({ live = false, tabbed = false } = {}) {
   assert.ok(from > 0 && to > from);
   const log = [];
   class HTMLElement {
-    constructor(tagName, type = '', inMenu = false) { Object.assign(this, { tagName, type, inMenu, isContentEditable: false }); }
+    constructor(tagName, type = '', inMenu = false, isContentEditable = false) { Object.assign(this, { tagName, type, inMenu, isContentEditable }); }
   }
   const context = vm.createContext({
     createShortcuts, performance: { now: () => 0 }, HTMLElement, isLive: live, tabbedIntoControls: tabbed,
-    video: { muted: false, duration: 200 }, qualMenu: { contains: el => el.inMenu },
+    video: { muted, duration: 200 }, qualMenu: { contains: el => el.inMenu },
     togglePlay: () => log.push('togglePlay'), showControls: lock => log.push(`showControls ${lock}`),
     seek: delta => log.push(`seek ${delta}`), changeVolume: delta => log.push(`volume ${delta}`),
     setMuted: muted => log.push(`mute ${muted}`), toggleFullscreen: () => log.push('fullscreen'),
@@ -640,6 +645,10 @@ test('the page runs each shortcut once and keeps the key from the browser', asyn
   assert.deepEqual(page.press('ArrowDown', { prevented: true }), { did: [], prevented: false });
   assert.deepEqual(page.press('f', { metaKey: true }), { did: [], prevented: false });
   assert.deepEqual(page.press('Home'), { did: [], prevented: false });
+  // M flips the mute either way.
+  assert.deepEqual((await pageKeys({ muted: true })).press('m').did, ['mute false', 'showControls false']);
+  // Text the viewer is editing keeps its keys.
+  assert.deepEqual(page.press('k', { target: new page.HTMLElement('DIV', '', false, true) }), { did: [], prevented: false });
   // A live channel has no tenths to jump to.
   const live = await pageKeys({ live: true });
   assert.deepEqual(live.press('5').did, []);

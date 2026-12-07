@@ -35,7 +35,8 @@ export function createShortcuts({ now }) {
     // a number key, and run is false for a repeat of a held key that does
     // nothing more.
     read(e, focus) {
-      if (e.ctrlKey || e.metaKey || e.altKey) return null;
+      // Chrome's autofill sends keydowns that carry no key at all.
+      if (typeof e.key !== 'string' || e.ctrlKey || e.metaKey || e.altKey) return null;
       const key = e.key.toLowerCase();
       const digit = key.length === 1 && key >= '0' && key <= '9';
       const action = digit ? 'seekTo' : ACTIONS[key];
