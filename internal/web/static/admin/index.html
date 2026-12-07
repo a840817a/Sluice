@@ -39,7 +39,7 @@
       <span class="tag" data-f="modeBadge"></span>
     </div>
 
-    <p class="ch-source-err" data-f="sourceError" hidden></p>
+    <p class="note err" data-f="sourceError" hidden></p>
 
     <div class="ch-progress">
       <!-- A live channel has no total, so its headline is its health: four
@@ -63,9 +63,9 @@
         <span data-f="metaSource"></span>
         <span data-f="metaExtra"></span>
       </div>
-      <p class="ch-seg-err" data-f="segError" hidden></p>
-      <p class="ch-seg-err" data-f="vodWarning" hidden></p>
-      <p class="ch-seg-err" data-f="decryptWarning" hidden></p>
+      <p class="note warn" data-f="segError" hidden></p>
+      <p class="note warn" data-f="vodWarning" hidden></p>
+      <p class="note warn" data-f="decryptWarning" hidden></p>
     </div>
 
     <div class="ch-export-prog" data-f="exportBox" hidden>
@@ -105,7 +105,7 @@
       <form class="ch-keys-form" data-keys-form>
         <textarea name="content_keys" class="mono" rows="2" spellcheck="false" autocomplete="off"
           placeholder="補 key：每行一組 kid:key（各 32 位十六進位）"></textarea>
-        <p class="ch-seg-err is-error" data-f="keysError" role="alert" hidden></p>
+        <p class="note err" data-f="keysError" role="alert" hidden></p>
         <button type="submit" class="btn">補上 key</button>
       </form>
     </details>
@@ -146,7 +146,7 @@
       <span data-f="size"></span>
       <span data-f="time"></span>
     </div>
-    <p class="ch-seg-err is-error" data-f="error" hidden></p>
+    <p class="note err" data-f="error" hidden></p>
     <div class="export-btns">
       <a class="btn" data-f="download" download hidden>下載</a>
       <button type="button" class="btn" data-action="export-cancel" data-f="cancel" hidden>取消</button>
@@ -301,12 +301,12 @@
         <input type="search" id="search" placeholder="搜尋標題、URL 或 ID" autocomplete="off">
       </label>
       <div class="filters" id="filters" role="group" aria-label="狀態篩選">
-        <button type="button" class="pill on" data-filter="all">全部 <span class="n" data-count="all">0</span></button>
-        <button type="button" class="pill pill-err none" data-filter="degraded">異常 <span class="n" data-count="degraded">0</span></button>
-        <button type="button" class="pill" data-filter="live">直播 <span class="n" data-count="live">0</span></button>
-        <button type="button" class="pill" data-filter="ingesting">下載中 <span class="n" data-count="ingesting">0</span></button>
-        <button type="button" class="pill" data-filter="vod">VOD <span class="n" data-count="vod">0</span></button>
-        <button type="button" class="pill" data-filter="stopped">已停止 <span class="n" data-count="stopped">0</span></button>
+        <button type="button" class="pill" data-filter="all" aria-pressed="true">全部 <span class="n" data-count="all">0</span></button>
+        <button type="button" class="pill pill-err none" data-filter="degraded" aria-pressed="false">異常 <span class="n" data-count="degraded">0</span></button>
+        <button type="button" class="pill" data-filter="live" aria-pressed="false">直播 <span class="n" data-count="live">0</span></button>
+        <button type="button" class="pill" data-filter="ingesting" aria-pressed="false">下載中 <span class="n" data-count="ingesting">0</span></button>
+        <button type="button" class="pill" data-filter="vod" aria-pressed="false">VOD <span class="n" data-count="vod">0</span></button>
+        <button type="button" class="pill" data-filter="stopped" aria-pressed="false">已停止 <span class="n" data-count="stopped">0</span></button>
       </div>
     </div>
 
@@ -366,7 +366,7 @@
           <input type="checkbox" id="deletePurge">
           <span>一併刪除磁碟上的資料<br><span class="hint">片段、index、VOD 檔案和金鑰都會移除，無法復原。匯出檔會保留，可在匯出清單另外刪除。不勾選的話資料會留在磁碟上，不會自動清掉。</span></span>
         </label>
-        <p class="purge-warning" id="deletePurgeWarning" role="alert" hidden>資料將永久刪除，無法復原。</p>
+        <p class="note err" id="deletePurgeWarning" role="alert" hidden>資料將永久刪除，無法復原。</p>
       </div>
       <p class="form-error" role="alert" data-form-error hidden></p>
       <div class="drawer-foot">
@@ -415,7 +415,7 @@
     </div>
     <form id="editForm" class="drawer-form">
       <div class="drawer-body" data-fields>
-        <p class="restart-note" id="editRestartNote"></p>
+        <p class="note warn" id="editRestartNote" hidden></p>
       </div>
       <p class="form-error" role="alert" data-form-error hidden></p>
       <div class="drawer-foot">

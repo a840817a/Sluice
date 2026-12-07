@@ -35,7 +35,7 @@ export function confirmAction({ title, body = [], warning = '', confirmLabel, de
   });
   if (warning) {
     const p = document.createElement('p');
-    p.className = 'warn';
+    p.className = 'note warn';
     p.textContent = warning;
     box.append(p);
   }

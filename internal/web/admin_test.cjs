@@ -45,7 +45,7 @@ function domHarness(file, { document, imports = {}, ...globals } = {}) {
 
 // forms.js, initialised, on a fake document that holds just the elements it
 // looks up by id; channel-form.mjs and format.mjs are the real modules.
-function formsDom({ FormData } = {}) {
+function formsDom({ FormData, config = {}, restartFields = [] } = {}) {
   const nodes = new Map(), calls = [], messages = [];
   const add = (id, props = {}) => {
     const el = Object.assign(fakeEl(), { id, querySelector: () => null }, props);
@@ -80,7 +80,7 @@ function formsDom({ FormData } = {}) {
     FormData: FormData || class { entries() { return [['title', 'draft']]; } },
     imports: {
       './api.js': { createChannel: request, updateChannel: request, addKeys: request },
-      './cards.js': { configFor: () => ({}), restartFieldsFor: () => [], fillError: cards.fillError },
+      './cards.js': { configFor: () => config, restartFieldsFor: () => restartFields, fillError: cards.fillError },
       './channel-form.mjs': channelForm,
       './dialog.js': { confirmAction: async () => true },
       './format.mjs': fmt,
@@ -287,20 +287,73 @@ test('the delete dialog starts on its safe choice and hands focus back on close'
   assert.deepEqual(focused, ['cancel', 'trigger', 'cancel']);
 });
 
-test('markFilter lights the active pill only, and 異常 comes right after 全部', () => {
+test('markFilter presses the active pill only, and 異常 comes right after 全部', () => {
   const html = fs.readFileSync(`${__dirname}/static/admin/index.html`, 'utf8');
-  const names = [...html.matchAll(/class="pill[^"]*" data-filter="(\w+)"/g)].map(m => m[1]);
+  const markup = [...html.matchAll(/class="pill[^"]*" data-filter="(\w+)" aria-pressed="(\w+)"/g)];
+  const names = markup.map(m => m[1]);
   // 異常 is second, so it is on screen on a phone, where the row scrolls sideways.
   assert.deepEqual(names, ['all', 'degraded', 'live', 'ingesting', 'vod', 'stopped']);
+  // The page starts on 全部, and says so the way markFilter does.
+  assert.deepEqual(markup.map(m => m[2]), ['true', 'false', 'false', 'false', 'false', 'false']);
   for (const active of names) {
     const pills = names.map(n => {
-      const el = { on: false, dataset: { filter: n } };
-      el.classList = { toggle: (c, force) => { assert.equal(c, 'on'); el.on = force; } };
+      const el = { attrs: {}, dataset: { filter: n } };
+      el.setAttribute = (name, value) => { el.attrs[name] = value; };
       return el;
     });
     dashboard.markFilter(pills, active);
-    assert.deepEqual(pills.filter(p => p.on).map(p => p.dataset.filter), [active]);
+    assert.deepEqual(pills.map(p => p.attrs), names.map(n => ({ 'aria-pressed': n === active ? 'true' : 'false' })));
   }
+});
+
+test('the edit drawer warns of a restart only while a restart-forcing field differs', () => {
+  const h = formsDom({ config: { title: '舊標題', source_url: 'https://a.example/x.mpd' }, restartFields: ['source_url'] });
+  const note = h.node('editRestartNote'), form = h.node('editForm');
+  h.ctx.openEdit('a');
+  assert.equal(note.hidden, true, 'nothing changed yet');
+  form.elements.title.value = '新標題';
+  form.listeners.input();
+  assert.equal(note.hidden, true, 'a title change restarts nothing');
+  form.elements.source_url.value = 'https://b.example/x.mpd';
+  form.listeners.input();
+  assert.equal(note.hidden, false);
+  assert.match(note.textContent, /^儲存後會重啟此頻道（.+ 已變更），播放會短暫中斷。$/);
+  form.elements.source_url.value = 'https://a.example/x.mpd';
+  form.listeners.change();
+  assert.equal(note.hidden, true, 'put back, the save restarts nothing');
+  form.elements.source_url.value = 'https://b.example/x.mpd';
+  form.listeners.input();
+  h.ctx.closeEdit();
+  assert.equal(note.hidden, true, 'a closed drawer leaves no warning for the next channel');
+});
+
+test('the stylesheet draws one message box and one focus ring, and sizes controls from three heights', () => {
+  const dir = `${__dirname}/static/admin`;
+  const css = fs.readFileSync(`${dir}/admin.css`, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, sel, body]) => [sel.trim().replace(/\s+/g, ' '), body]);
+
+  // Every boxed message, on the page, in a dialog and on the login page, is
+  // a .note in a tone the stylesheet colours.
+  const users = ['static/admin/index.html', 'static/admin/js/dialog.js', '../httpapi/adminauth.go'];
+  const tones = users.map(f => [...fs.readFileSync(`${__dirname}/${f}`, 'utf8').matchAll(/(?:class="|className = ')note ?([\w-]*)/g)].map(m => m[1]));
+  tones.forEach((found, i) => assert.ok(found.length > 0, `${users[i]} shows a note`));
+  assert.deepEqual([...new Set(tones.flat())].sort(), ['err', 'warn']);
+  for (const tone of ['err', 'warn']) assert.equal(rules.filter(([sel]) => sel === `.note.${tone}`).length, 1);
+
+  // One ring for whatever has the focus. Only the search box's own input
+  // drops it, because the box around it draws the ring.
+  const outlines = rules.filter(([, body]) => /(^|[;\s])outline:/.test(body)).map(([sel, body]) => [sel, body.match(/(?:^|[;\s])outline:\s*([^;]+)/)[1].trim()]);
+  assert.deepEqual(outlines, [
+    [':focus-visible, .search:focus-within, .segmented input:focus-visible + span', '2px solid var(--accent)'],
+    ['.search input', 'none'],
+  ]);
+
+  // Controls take their height from a token; what still has a literal height
+  // of a control's size is not a control.
+  assert.match(css, /--h-sm: 28px;\s*--h-md: 32px;\s*--h-lg: 36px;\s*--h-touch: 44px;/);
+  const literal = rules.flatMap(([sel, body]) => [...body.matchAll(/(?:^|[;\s])(?:min-)?height:\s*(\d+)px/g)]
+    .filter(m => Number(m[1]) >= 24).map(m => `${sel} ${m[1]}`));
+  assert.deepEqual(literal, ['.topbar 56', '.brand-mark 28']);
 });
 
 test('a card shows when it passes the chip and the search', () => {
@@ -946,7 +999,7 @@ test('the card shows Export only for a running VOD channel, and its progress as 
 
 test("a card's tag names its state in the filter pills' words", () => {
   const html = fs.readFileSync(`${__dirname}/static/admin/index.html`, 'utf8');
-  const pill = name => html.match(new RegExp(`data-filter="${name}">([^<]+?) <span`))[1];
+  const pill = name => html.match(new RegExp(`data-filter="${name}"[^>]*>([^<]+?) <span`))[1];
   const tag = status => view(status).modeBadge.text;
   const err = { source_error: { stage: 's', message: 'm' } };
   assert.equal(tag({ running: true, mode: 'live' }), pill('live'));
@@ -1428,6 +1481,7 @@ test('the confirm dialog resolves on its buttons, Escape and the overlay, and ha
   assert.equal(el('confirmOk').textContent, '重啟');
   assert.equal(el('confirmOk').classList.contains('btn-destructive'), true);
   assert.deepEqual(el('confirmBody').children.map(p => p.textContent), ['a', 'b', 'w']);
+  assert.deepEqual(el('confirmBody').children.map(p => p.className), ['', '', 'note warn'], 'the warning is the boxed one');
   click(button('ok'));
   assert.equal(await answer, true);
   assert.equal(el('confirmOverlay').classList.contains('open'), false);
