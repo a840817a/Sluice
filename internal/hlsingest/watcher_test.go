@@ -396,8 +396,8 @@ func TestEnqueueNewDerivesIVFromSequenceWhenAbsent(t *testing.T) {
 }
 
 func TestEnqueueNewRefusesSampleAES(t *testing.T) {
-	// SAMPLE-AES (FairPlay) is out of scope: its segments must not be stored and
-	// served as clear, and the playlist is named as unsupported.
+	// SAMPLE-AES (FairPlay) is not built yet (ADR-0002): its segments must not be
+	// stored and served as clear, and the playlist is named as unsupported.
 	w := newTestWatcher()
 	st := &variantState{}
 	m := mediaPlaylist(0, 2, 4.0)

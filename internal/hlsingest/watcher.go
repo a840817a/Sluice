@@ -63,9 +63,9 @@ const (
 	hlsASID = VideoASID
 
 	// methodAES128 is the only EXT-X-KEY method this gateway handles. SAMPLE-AES
-	// (and therefore FairPlay) is deliberately out of scope: a segment under any
-	// other method is not stored, and its variant reports a source error naming
-	// the method (see unsupportedKeyMethod).
+	// (and therefore FairPlay) is not built yet (ADR-0002, possible later): until
+	// then a segment under any other method is not stored, and its variant
+	// reports a source error naming the method (see unsupportedKeyMethod).
 	methodAES128 = "AES-128"
 )
 
