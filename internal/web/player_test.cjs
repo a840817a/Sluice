@@ -323,7 +323,7 @@ for (const stage of ['source', 'attach', 'load', 'load retry delay', 'recovery d
 // The control-row regression remains separate from playback's lifecycle seam.
 test('pointer release applies its final position before a queued frame', () => {
   const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
-  const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1].replace(/^import .*;\n/m, '');
+  const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1].replace(/^import .*;\n/gm, '');
   new vm.Script(script);
   const seeks = [], listeners = {};
   let frame;
@@ -344,64 +344,177 @@ test('pointer release applies its final position before a queued frame', () => {
   assert.deepEqual(seeks, [900]);
 });
 
-// Runs the page's real handleSurfaceClick against fakes. It reports what the
-// clicks did, and whether the unmute happened before the click timer fired:
-// browsers can refuse an unmute outside the gesture.
-function surfaceClicks({ hint, muted = hint, paused = false, reveal = false, clicks = 1 }) {
+const tapsModule = import('./static/player/taps.mjs');
+
+// Runs the page's real handleSurfaceClick, wired to the real tap runs, against
+// fakes. It reports what the clicks did, and whether the unmute happened before
+// any timer fired: browsers can refuse an unmute outside the gesture.
+async function surfaceClicks({ hint, muted = hint, paused = false, reveal = false, clicks = 1, gap = 100, touch = false, xs = [] }) {
+  const { createSurfaceTaps } = await tapsModule;
   const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
   const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
   const start = script.match(/function handleSurfaceClick\(/).index;
+  const wiring = script.match(/const surfaceTaps = createSurfaceTaps\(\{[\s\S]*?\n\}\);\n/)[0];
   const closed = { classList: { contains: () => false } };
-  const timers = [];
-  const result = { toggles: 0, seeks: 0, muted, unmutedInGesture: false };
+  const clock = new Clock();
+  let fired = 0;
+  const result = { toggles: 0, seeks: [], toasts: [], muted, unmutedInGesture: false, tapRun: [] };
   const context = vm.createContext({
     Element: class {}, isInteractiveTarget: () => false, qualMenu: closed, volWrap: closed,
-    wrap: { clientWidth: 1000 }, clickTimer: null, tapRevealsControls: reveal,
-    unmuteHint: { hidden: !hint }, video: { paused },
+    wrap: { clientWidth: 1000 }, tapRevealsControls: reveal, tapIsTouch: touch,
+    unmuteHint: { hidden: !hint }, video: { paused, currentTime: 100 }, createSurfaceTaps,
+    overlay: { classList: { toggle: (name, on) => { if (name === 'tap-run') result.tapRun.push(on); } } },
     setMuted: value => {
-      result.muted = value; result.unmutedInGesture = timers.length === 0;
+      result.muted = value; result.unmutedInGesture = fired === 0;
       context.unmuteHint.hidden = true; // the page hides it on volumechange
     },
-    togglePlay: () => { result.toggles++; }, showControls() {}, seek: () => { result.seeks++; },
-    setTimeout: callback => timers.push(callback), clearTimeout: id => { timers[id - 1] = null; },
+    togglePlay: () => { result.toggles++; }, showControls() {},
+    playback: { seek: to => { result.seeks.push(to - context.video.currentTime); context.video.currentTime = to; } },
+    showToast: text => result.toasts.push(text), refreshProgress() {}, console,
+    setTimeout: (callback, delay) => clock.setTimeout(() => { fired++; callback(); }, delay),
+    clearTimeout: id => clock.clearTimeout(id),
   });
-  vm.runInContext(script.slice(start, script.indexOf('\n}\n', start) + 3), context);
-  for (let i = 0; i < clicks; i++) context.handleSurfaceClick({ target: null, clientX: 900 });
-  for (const callback of timers) if (callback) callback();
+  const seek = script.match(/\nfunction seek\(/).index;
+  vm.runInContext(script.slice(seek, script.indexOf('\n}\n', seek) + 3), context);
+  vm.runInContext(wiring + script.slice(start, script.indexOf('\n}\n', start) + 3), context);
+  for (let i = 0; i < clicks; i++) {
+    if (i) await clock.advance(gap);
+    context.tapRevealsControls = reveal && i === 0;
+    context.handleSurfaceClick({ target: null, clientX: xs[i] ?? 900 });
+  }
+  await clock.advance(5000);
   return result;
 }
 
-test('a surface click with the unmute hint up unmutes instead of pausing', () => {
-  const r = surfaceClicks({ hint: true });
+test('a surface click with the unmute hint up unmutes instead of pausing', async () => {
+  const r = await surfaceClicks({ hint: true });
   assert.equal(r.muted, false); assert.equal(r.toggles, 0); assert.equal(r.unmutedInGesture, true);
 });
 
-test('a surface click leaves a mute the viewer chose alone', () => {
-  const r = surfaceClicks({ hint: false, muted: true });
+test('a surface click leaves a mute the viewer chose alone', async () => {
+  const r = await surfaceClicks({ hint: false, muted: true });
   assert.equal(r.muted, true); assert.equal(r.toggles, 1);
 });
 
-test('the tap that reveals hidden controls also unmutes while the hint is up', () => {
-  const r = surfaceClicks({ hint: true, reveal: true });
+test('the tap that reveals hidden controls also unmutes while the hint is up', async () => {
+  const r = await surfaceClicks({ hint: true, reveal: true });
   assert.equal(r.muted, false); assert.equal(r.toggles, 0);
 });
 
-test('a surface click on a paused video with the hint up resumes it with sound', () => {
+test('a surface click on a paused video with the hint up resumes it with sound', async () => {
   for (const reveal of [false, true]) {
-    const r = surfaceClicks({ hint: true, paused: true, reveal });
+    const r = await surfaceClicks({ hint: true, paused: true, reveal });
     assert.equal(r.muted, false); assert.equal(r.toggles, 1);
   }
 });
 
-test('a double click with the hint up unmutes on the first click and seeks', () => {
-  const r = surfaceClicks({ hint: true, clicks: 2 });
-  assert.equal(r.muted, false); assert.equal(r.seeks, 1); assert.equal(r.toggles, 0);
+test('a double click with the hint up unmutes on the first click and seeks', async () => {
+  const r = await surfaceClicks({ hint: true, clicks: 2 });
+  assert.equal(r.muted, false); assert.deepEqual(r.seeks, [10]); assert.equal(r.toggles, 0);
   assert.equal(r.unmutedInGesture, true);
 });
 
-test('without the hint a tap that reveals controls still only reveals them', () => {
-  const r = surfaceClicks({ hint: false, muted: false, reveal: true });
+test('without the hint a tap that reveals controls still only reveals them', async () => {
+  const r = await surfaceClicks({ hint: false, muted: false, reveal: true });
   assert.equal(r.toggles, 0);
+});
+
+test('every tap after a double tap skips ten more seconds and none of them pauses', async () => {
+  for (const [clicks, toast] of [[2, '快轉 10 秒'], [3, '快轉 20 秒'], [4, '快轉 30 秒'], [5, '快轉 40 秒']]) {
+    for (const reveal of [false, true]) {
+      const r = await surfaceClicks({ hint: false, clicks, gap: 200, touch: true, reveal });
+      assert.deepEqual(r.seeks, Array(clicks - 1).fill(10), `${clicks} taps`);
+      assert.equal(r.toggles, 0, `${clicks} taps`);
+      assert.equal(r.toasts.at(-1), toast);
+    }
+  }
+  // The left half goes back, and says so.
+  const back = await surfaceClicks({ hint: false, clicks: 3, gap: 200, touch: true, xs: [100, 100, 100] });
+  assert.deepEqual(back.seeks, [-10, -10]); assert.equal(back.toasts.at(-1), '倒退 20 秒');
+});
+
+test('a finger gets longer than a mouse to make its second tap', async () => {
+  const finger = await surfaceClicks({ hint: false, clicks: 4, gap: 300, touch: true });
+  assert.deepEqual(finger.seeks, [10, 10, 10]); assert.equal(finger.toggles, 0);
+  // Two mouse clicks that far apart are two clicks: pause, then play.
+  const mouse = await surfaceClicks({ hint: false, clicks: 2, gap: 300 });
+  assert.deepEqual(mouse.seeks, []); assert.equal(mouse.toggles, 2);
+});
+
+test("the bars let a finger's run of taps through, and take taps again once it is over", async () => {
+  const run = await surfaceClicks({ hint: false, clicks: 3, gap: 200, touch: true, reveal: true });
+  assert.equal(run.tapRun[0], true); assert.equal(run.tapRun.at(-1), false);
+  assert.ok(!run.tapRun.slice(0, -1).includes(false), 'the bars come back only when the run is over');
+  const mouse = await surfaceClicks({ hint: false, clicks: 3, gap: 100 });
+  assert.ok(!mouse.tapRun.includes(true), 'a mouse can still reach the bars mid-run');
+  const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
+  assert.match(html, /#overlay\.tap-run #top-bar,\n#overlay\.tap-run #bottom-bar \{ pointer-events: none; \}/);
+  // A finger also gets a taller progress strip that keeps the track in place.
+  const coarse = html.match(/@media \(pointer: coarse\) \{\n  #prog-wrap \{([^}]*)\}/)[1];
+  assert.match(coarse, /height: 44px;/); assert.match(coarse, /margin-top: -24px;/);
+  // #center is positioned and would otherwise cover the part that reaches above the bar.
+  assert.match(coarse, /position: relative;/);
+});
+
+test('a tap run: one tap toggles after its wait, a run ends, and the other side starts over', async () => {
+  const { createSurfaceTaps, DOUBLE_TAP_MOUSE, DOUBLE_TAP_TOUCH, RUN_WINDOW } = await tapsModule;
+  const clock = new Clock();
+  const log = [];
+  const taps = createSurfaceTaps({
+    setTimeout: (fn, delay) => clock.setTimeout(fn, delay), clearTimeout: id => clock.clearTimeout(id),
+    onToggle: () => log.push('toggle'), onSkip: (side, count) => log.push(`skip ${side} x${count}`),
+  });
+  for (const [touch, wait] of [[false, DOUBLE_TAP_MOUSE], [true, DOUBLE_TAP_TOUCH]]) {
+    taps.tap({ side: 1, touch, toggles: true });
+    await clock.advance(wait - 1); assert.deepEqual(log, []);
+    await clock.advance(1); assert.deepEqual(log.splice(0), ['toggle']);
+  }
+  // A tap that only revealed the controls does not toggle, and can still start a run.
+  taps.tap({ side: 1, touch: true, toggles: false });
+  await clock.advance(DOUBLE_TAP_TOUCH); assert.deepEqual(log, []);
+  taps.tap({ side: 1, touch: true, toggles: false });
+  taps.tap({ side: 1, touch: true, toggles: true });
+  assert.deepEqual(log.splice(0), ['skip 1 x1']);
+  // The run stays open for RUN_WINDOW after its last tap; the other side starts at one.
+  await clock.advance(RUN_WINDOW - 1);
+  taps.tap({ side: 1, touch: true, toggles: true });
+  taps.tap({ side: -1, touch: true, toggles: true });
+  taps.tap({ side: -1, touch: true, toggles: true });
+  assert.deepEqual(log.splice(0), ['skip 1 x2', 'skip -1 x1', 'skip -1 x2']);
+  // Once it has closed, a tap is a tap again.
+  await clock.advance(RUN_WINDOW);
+  taps.tap({ side: 1, touch: true, toggles: true });
+  await clock.advance(DOUBLE_TAP_TOUCH);
+  assert.deepEqual(log, ['toggle']);
+});
+
+test('a touch that reveals the controls keeps the bars out of its way until it turns out not to be a tap', () => {
+  const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
+  const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
+  const classes = new Set(['hidden']);
+  const context = vm.createContext({
+    tapRevealsControls: false, tapIsTouch: false, tapRunOpen: false,
+    overlay: { classList: { contains: name => classes.has(name), add: name => classes.add(name), remove: name => classes.delete(name) } },
+  });
+  for (const name of ['noteSurfacePointerDown', 'releaseBarsAfterTouch']) {
+    const at = script.match(new RegExp(`\\nfunction ${name}\\(`)).index;
+    vm.runInContext(script.slice(at, script.indexOf('\n}\n', at) + 3), context);
+  }
+  context.noteSurfacePointerDown('mouse');
+  assert.equal(classes.has('tap-run'), false); assert.equal(context.tapRevealsControls, false);
+  context.noteSurfacePointerDown('touch');
+  assert.equal(classes.has('tap-run'), true); assert.equal(context.tapRevealsControls, true);
+  // While the tap run it started is open the bars stay inert; a touch that
+  // started nothing gives them back.
+  context.tapRunOpen = true; context.releaseBarsAfterTouch();
+  assert.equal(classes.has('tap-run'), true);
+  context.tapRunOpen = false; context.releaseBarsAfterTouch();
+  assert.equal(classes.has('tap-run'), false);
+  // With the controls already showing, a touch is aimed at what it lands on.
+  classes.delete('hidden'); context.noteSurfacePointerDown('touch');
+  assert.equal(classes.has('tap-run'), false); assert.equal(context.tapRevealsControls, false);
+  assert.match(script, /wrap\.addEventListener\('pointerdown', e => noteSurfacePointerDown\(e\.pointerType\)\);/);
+  assert.match(script, /for \(const type of \['pointerup', 'pointercancel'\]\) \{\n  window\.addEventListener\(type, \(\) => setTimeout\(releaseBarsAfterTouch, 300\)\);/);
 });
 
 test("the player sets its text in the admin UI's font stack", () => {
