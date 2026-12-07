@@ -287,39 +287,20 @@ test('the delete dialog starts on its safe choice and hands focus back on close'
   assert.deepEqual(focused, ['cancel', 'trigger', 'cancel']);
 });
 
-test('the 需要處理 tile toggles the 異常 filter and stays in step with the pills', () => {
-  const { nextFilter } = dashboard;
-  assert.equal(nextFilter('all', 'tile'), 'degraded');
-  assert.equal(nextFilter('degraded', 'tile'), 'all', 'a second click goes back to all channels');
-  assert.equal(nextFilter('live', 'tile'), 'degraded');
-  assert.equal(nextFilter('degraded', 'live'), 'live', 'choosing another pill releases the tile');
-  assert.equal(nextFilter('degraded', 'degraded'), 'degraded', 'the 異常 pill itself does not toggle');
-});
-
-test('markFilter lights the active pill and presses the tile only for 異常', () => {
+test('markFilter lights the active pill only, and 異常 comes right after 全部', () => {
   const html = fs.readFileSync(`${__dirname}/static/admin/index.html`, 'utf8');
   const names = [...html.matchAll(/class="pill[^"]*" data-filter="(\w+)"/g)].map(m => m[1]);
-  assert.deepEqual(names, ['all', 'live', 'ingesting', 'vod', 'degraded', 'stopped']);
-  const fake = () => {
-    const el = { on: false, pressed: null };
-    el.classList = { toggle: (c, force) => { assert.equal(c, 'on'); el.on = force; } };
-    el.setAttribute = (k, v) => { assert.equal(k, 'aria-pressed'); el.pressed = v; };
-    return el;
-  };
-  const pillsOf = () => names.map(n => Object.assign(fake(), { dataset: { filter: n } }));
+  // 異常 is second, so it is on screen on a phone, where the row scrolls sideways.
+  assert.deepEqual(names, ['all', 'degraded', 'live', 'ingesting', 'vod', 'stopped']);
   for (const active of names) {
-    const pills = pillsOf();
-    const tile = fake();
-    dashboard.markFilter(pills, tile, active);
+    const pills = names.map(n => {
+      const el = { on: false, dataset: { filter: n } };
+      el.classList = { toggle: (c, force) => { assert.equal(c, 'on'); el.on = force; } };
+      return el;
+    });
+    dashboard.markFilter(pills, active);
     assert.deepEqual(pills.filter(p => p.on).map(p => p.dataset.filter), [active]);
-    assert.equal(tile.pressed, String(active === 'degraded'));
   }
-  // The tile's own toggle moves the pills and the tile together.
-  const pills = pillsOf();
-  const tile = fake();
-  dashboard.markFilter(pills, tile, dashboard.nextFilter('all', 'tile'));
-  assert.equal(tile.pressed, 'true');
-  assert.equal(pills.find(p => p.on).dataset.filter, 'degraded');
 });
 
 test('a card shows when it passes the chip and the search', () => {
@@ -1087,6 +1068,20 @@ test('a channel is degraded only while running, in a failed VOD build or with a 
   }
 });
 
+test('the summary adds up what running channels move and hold', () => {
+  const { summarize } = cardViewModule;
+  const s = summarize({
+    a: { status: { running: true, mode: 'live', progress: { bytes_per_sec: 1000, bytes_stored: 4096 } } },
+    b: { status: { running: true, mode: 'vod', progress: { bytes_stored: 1024 } } },
+    c: { status: { running: true, mode: 'static_ingesting' } },
+    d: { status: { running: false, mode: 'live' } },
+  });
+  assert.deepEqual(
+    [s.total, s.running, s.stopped, s.bytesPerSec, s.bytes],
+    [4, 3, 1, 1000, 5120],
+  );
+});
+
 test('channels are grouped: needing attention first, then running, then stopped, each by id', () => {
   const { groupChannels } = cardViewModule;
   const err = { source_error: { stage: 's', message: 'm' } };
@@ -1333,30 +1328,38 @@ test('the very first failed poll replaces the loading placeholder; later ones do
 
 test('summary colours appear only above zero', () => {
   const sum = (running, degraded) => dashboard.summaryView({
-    total: 2, running, degraded, degradedNames: [], bytesPerSec: 0, segments: 0, bytes: 0,
+    total: 2, running, degraded, bytesPerSec: 0, bytes: 0,
     live: 0, ingesting: 0, vod: 0, stopped: 0,
   });
   const idle = sum(0, 0);
   assert.equal(idle.running.hot, false);
-  assert.equal(idle.degraded.hot, false);
   assert.equal(idle['count.degraded'].hot, false);
   const busy = sum(2, 1);
   assert.equal(busy.running.hot, true);
-  assert.equal(busy.degraded.hot, true);
   assert.equal(busy['count.degraded'].hot, true);
 });
 
-test('the summary tiles say numbers, names, rate and storage as text', () => {
+test('the summary says counts, rate and storage as text, each a figure and its unit', () => {
   const v = dashboard.summaryView({
-    total: 1234, running: 2, degraded: 2, degradedNames: ['甲', 'b'], bytesPerSec: 2048, segments: 3, bytes: 1024,
+    total: 1234, running: 2, degraded: 2, bytesPerSec: 2048, bytes: 1024,
     live: 1, ingesting: 0, vod: 1, stopped: 0,
   });
-  assert.deepEqual([v.total.text, v.degradedNames.text, v.throughput.text, v.stored.text], ['1,234', '甲、b', '2.0 KiB/s', '3 段 · 1.0 KiB']);
+  assert.deepEqual([v.total.text, v.running.text, v.throughput.text, v.stored.text], ['1,234', '2', '2.0 KiB/s', '1.0 KiB']);
   assert.equal(v['count.live'].text, '1');
   assert.equal(v['count.stopped'].text, '0');
-  const none = dashboard.summaryView({ total: 0, running: 0, degraded: 0, degradedNames: [], bytesPerSec: 0, segments: 0, bytes: 0, live: 0, ingesting: 0, vod: 0, stopped: 0 });
+  const none = dashboard.summaryView({ total: 0, running: 0, degraded: 0, bytesPerSec: 0, bytes: 0, live: 0, ingesting: 0, vod: 0, stopped: 0 });
   assert.equal(none.throughput.text, '—');
-  assert.equal(none.stored.text, '');
+  assert.equal(none.stored.text, '—');
+});
+
+test('the page has a place for every summary figure and filter count, and no other', () => {
+  const html = fs.readFileSync(`${__dirname}/static/admin/index.html`, 'utf8');
+  const keys = Object.keys(dashboard.summaryView(cardViewModule.summarize({})));
+  const sums = [...html.matchAll(/data-sum="([\w.]+)"/g)].map(m => m[1]);
+  const counts = [...html.matchAll(/data-count="(\w+)"/g)].map(m => `count.${m[1]}`);
+  assert.deepEqual([...sums, ...counts].sort(), keys.sort());
+  // What needs attention is the list's first group, not a figure up here.
+  assert.equal(/data-sum-tile|degradedTile/.test(html), false);
 });
 
 test('the confirm dialog resolves on its buttons, Escape and the overlay, and hands focus back', async () => {

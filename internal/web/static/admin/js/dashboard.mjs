@@ -1,5 +1,5 @@
 // What the dashboard decides: when to poll and what a failure means, which
-// cards a filter shows, and what the summary tiles say. Nothing here touches
+// cards a filter shows, and what the page summary says. Nothing here touches
 // the DOM, except markFilter; main.js supplies the fetch and applies what these
 // return.
 
@@ -161,29 +161,19 @@ export function matchesFilter({ mode, degraded, search }, filter, query) {
 }
 
 /**
- * The filter after a click. A chip selects its own filter; the 需要處理 tile
- * (`clicked` is 'tile') toggles between the 異常 filter and all channels.
+ * Shows which filter is active: the chip named `name` gets `on`. `pills` are
+ * the elements carrying data-filter. The only function here that writes the DOM.
  */
-export function nextFilter(current, clicked) {
-  if (clicked !== 'tile') return clicked;
-  return current === 'degraded' ? 'all' : 'degraded';
-}
-
-/**
- * Shows which filter is active: the chip named `name` gets `on`, and the
- * 需要處理 tile is pressed exactly while the 異常 filter is. `pills` are the
- * elements carrying data-filter. The only function here that writes the DOM.
- */
-export function markFilter(pills, tile, name) {
+export function markFilter(pills, name) {
   for (const b of pills) b.classList.toggle('on', b.dataset.filter === name);
-  tile.setAttribute('aria-pressed', String(name === 'degraded'));
 }
 
 /**
- * What the four tiles and the filter-chip counts say, from one poll's summary.
- * `hot` marks a value that deserves colour: it is true only above zero, since
- * a red 0 would say "act on this" about nothing. Chip counts are keyed
- * 'count.<chip>'; the throughput text is the number, a space, and its unit.
+ * What the summary beside the page heading and the filter-chip counts say,
+ * from one poll's summary. `hot` marks a value that deserves colour: it is
+ * true only above zero, since a red 0 would say "act on this" about nothing.
+ * Chip counts are keyed 'count.<chip>'. The throughput and stored texts are a
+ * figure, a space and its unit, or a dash when there is nothing to count.
  */
 export function summaryView(s) {
   const rate = s.bytesPerSec > 0 ? fmt.bytes(s.bytesPerSec) : '—';
@@ -191,10 +181,8 @@ export function summaryView(s) {
   const view = {
     total: { text: fmt.int(s.total), hot: false },
     running: { text: fmt.int(s.running), hot: s.running > 0 },
-    degraded: { text: fmt.int(s.degraded), hot: s.degraded > 0 },
-    degradedNames: { text: s.degradedNames.join('、'), hot: false },
     throughput: { text: unit ? `${num} ${unit}/s` : num, hot: false },
-    stored: { text: s.segments ? `${fmt.int(s.segments)} 段 · ${fmt.bytes(s.bytes)}` : '', hot: false },
+    stored: { text: s.bytes > 0 ? fmt.bytes(s.bytes) : '—', hot: false },
   };
   const counts = { all: s.total, live: s.live, ingesting: s.ingesting, vod: s.vod, degraded: s.degraded, stopped: s.stopped };
   for (const [key, n] of Object.entries(counts)) view[`count.${key}`] = { text: fmt.int(n), hot: n > 0 };

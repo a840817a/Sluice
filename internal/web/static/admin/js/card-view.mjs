@@ -356,17 +356,16 @@ function exportProgressView(set, job) {
 }
 
 /**
- * Aggregates one poll response for the summary tiles and filter counts.
+ * Aggregates one poll response for the page summary and filter counts.
  * Pure: reads the payload only, so main.js can render it however it likes.
  */
 export function summarize(data) {
   const s = {
-    total: 0, running: 0, degraded: 0, degradedNames: [],
+    total: 0, running: 0, degraded: 0,
     live: 0, ingesting: 0, vod: 0, transition: 0, stopped: 0,
-    bytesPerSec: 0, segments: 0, bytes: 0,
+    bytesPerSec: 0, bytes: 0,
   };
   Object.keys(data).forEach(id => {
-    const cfg = data[id].config || {};
     const st = data[id].status || {};
     const p = st.progress || {};
     s.total++;
@@ -377,12 +376,8 @@ export function summarize(data) {
     else if (mode === 'static_ingesting') s.ingesting++;
     else if (mode === 'vod') s.vod++;
     else if (mode === 'transitioning') s.transition++;
-    if (isDegraded(st)) {
-      s.degraded++;
-      s.degradedNames.push(cfg.title || id);
-    }
+    if (isDegraded(st)) s.degraded++;
     s.bytesPerSec += Number(p.bytes_per_sec) || 0;
-    s.segments += Number(p.segments_stored) || 0;
     s.bytes += Number(p.bytes_stored) || 0;
   });
   return s;
