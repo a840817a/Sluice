@@ -2,7 +2,7 @@
 
 A channel serves the protocol its source uses: an HLS source is served as HLS playlists, a DASH source as a DASH manifest. A channel serves both only when its segments are fMP4/CMAF and clear, because only then can one set of files on disk back both protocols without transmuxing (ADR-0001). DASH output for such an HLS source is synthesized into the existing manifest generator rather than written by a second one. A DASH channel whose AdaptationSets are all clear, whether originally or after decryption (ADR-0010), serves HLS; one encrypted AdaptationSet keeps HLS closed.
 
-An HLS source whose `EXT-X-KEY` method is anything but `NONE` or `AES-128`, such as `SAMPLE-AES`, is refused (since 2026-12-06): its segments are not stored and the variant reports a source error naming the method. Before that it was stored as if clear, and players got ciphertext with no `EXT-X-KEY` to say so.
+`SAMPLE-AES` and FairPlay are not built yet. Both are possible later (below), not decided against. Until then an HLS source whose `EXT-X-KEY` method is anything but `NONE` or `AES-128`, such as `SAMPLE-AES`, is refused (since 2026-12-06): its segments are not stored and the variant reports a source error naming the method. Before that it was stored as if clear, and players got ciphertext with no `EXT-X-KEY` to say so.
 
 ## Out of scope
 
