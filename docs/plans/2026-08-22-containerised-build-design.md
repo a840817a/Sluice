@@ -2,7 +2,9 @@
 
 Date: 2026-08-22
 Status: implemented 2026-08-24 (revision 7; see §13). Kept as the design
-record; §13's step notes describe the repository as it was then.
+record; §13's step notes describe the repository as it was then, and so do the
+base image versions and the list of `make verify` checks. The `Dockerfile` and
+`Makefile` are the current source for both.
 
 Goal: build and run Sluice as a container, distributed as an image that hosts
 pull, with a build pipeline that behaves the same on a developer Mac and on a
