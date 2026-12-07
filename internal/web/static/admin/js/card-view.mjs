@@ -42,17 +42,21 @@ export function isDegraded(status) {
   return !!(status.running && (mode === 'vod_failed' || status.progress?.source_error));
 }
 
-/** The groups the channel list is laid out in, in the order they are shown. */
+/**
+ * The groups the channel list is laid out in, in the order they are shown.
+ * The first two are both running: the page summary's 運行中 counts them
+ * together, so the second is named for what sets it apart.
+ */
 const GROUPS = [
   { key: 'attention', label: '需要處理' },
-  { key: 'running', label: '運作中' },
+  { key: 'healthy', label: '正常' },
   { key: 'stopped', label: '已停止' },
 ];
 
 /** The group a channel's card sits in. */
 function groupOf(status) {
   if (!status.running) return 'stopped';
-  return isDegraded(status) ? 'attention' : 'running';
+  return isDegraded(status) ? 'attention' : 'healthy';
 }
 
 /**
