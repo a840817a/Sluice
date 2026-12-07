@@ -6,4 +6,4 @@ Sluice never re-encodes or remuxes an HLS segment. An MPEG-TS source stays MPEG-
 
 - MPEG-TS has no tfdt box, so an HLS index cannot be rebuilt from segment files alone. Segment timing, discontinuities, and each segment's key URI and IV are persisted beside the segments (`segments.jsonl`, `hls-source.json`) for restart and the VOD transition to work; the keys themselves are in `keys.json` (ADR-0003).
 - Validation of encrypted segments can only check length: a sync-byte check on ciphertext rejects every valid segment.
-- Amended 2026-12-06: the rule was first "never parse TS"; it is now "parse when needed, never change the encoding or container". Export already parses TS (ADR-0011), and `SAMPLE-AES` decryption on ingest would (ADR-0002). Transmuxing stays out: AES-128 TS is encrypted as whole segments, so a passthrough channel could not be transmuxed without decrypting it.
+- Parsing is allowed where it is needed: Export parses TS (ADR-0011), and `SAMPLE-AES` decryption on ingest would (ADR-0002). Transmuxing stays out: AES-128 TS is encrypted as whole segments, so a passthrough channel could not be transmuxed without decrypting it.
