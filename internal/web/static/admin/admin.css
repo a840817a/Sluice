@@ -205,8 +205,9 @@ input, select { font: inherit; }
 .btn-play { color: var(--accent); background: var(--accent-bg); border-color: var(--accent-border); }
 .btn-icon { width: 32px; padding: 0; color: var(--text-faint); background: transparent; border-color: transparent; }
 .btn-icon:hover { background: var(--surface-3); color: var(--text); }
-/* A card's state-driven headline action (start, restart, retry, export). Not
- * amber or red: those say something is wrong, and this is the remedy. */
+/* A card's headline action when it puts the channel right (start, restart,
+ * retry). Not amber or red: those say something is wrong, and this is the
+ * remedy. An export is a choice, so it stays an ordinary button. */
 .btn-main { background: var(--text); color: var(--bg); border-color: transparent; font-weight: 600; }
 
 /* ── "More" menu ── */
@@ -270,10 +271,25 @@ input, select { font: inherit; }
 .ch-card {
   background: var(--surface); border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg); padding: 20px;
-  display: flex; flex-direction: column; gap: 12px; min-width: 0;
+  display: flex; flex-direction: column; min-width: 0;
 }
 .ch-card.degraded { border-color: var(--danger-edge); }
-.ch-card.stopped { opacity: .75; }
+/* The card's three parts. The space between them is their own margin, not a
+ * gap of the card: a part with nothing showing must take no room. */
+.ch-body { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.ch-more { min-width: 0; }
+.ch-more > details { margin-top: 12px; }
+
+/* Where the browser has subgrid, the cards of one row share three rows of the
+ * list's grid, so their action rows sit on one line however much each card
+ * has to say, and the row is as tall as its tallest card. The list's row gap
+ * becomes a margin under each item, taken back under the last: a gap would
+ * also fall between the three rows inside a card. */
+@supports (grid-template-rows: subgrid) {
+  #channelList { row-gap: 0; margin-bottom: -16px; }
+  #channelList > * { margin-bottom: 16px; }
+  .ch-card { display: grid; grid-row: span 3; grid-template-rows: subgrid; }
+}
 
 .ch-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .ch-title-col { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
@@ -283,10 +299,18 @@ input, select { font: inherit; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .ch-card.stopped .ch-title { color: var(--text-muted); }
+/* The id, then the source. When the line is too narrow, the source's host
+ * and directory are cut short; the id and the file name give way only when
+ * one of them alone is too long for the line. */
 .ch-url {
-  font-family: var(--mono); font-size: var(--fs-sm); color: var(--text-faint);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  display: flex; min-width: 0;
+  font-family: var(--mono); font-size: var(--fs-sm); color: var(--text-faint); white-space: nowrap;
 }
+.ch-id { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; }
+.ch-src { display: flex; flex: 0 1 auto; min-width: 0; }
+.ch-src::before { content: "·"; flex: none; margin: 0 .6em; }
+.ch-src-head { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ch-src-tail { flex: none; max-width: 70%; overflow: hidden; text-overflow: ellipsis; }
 
 /* ── Progress block ── */
 .ch-progress { display: flex; flex-direction: column; gap: 8px; }
@@ -366,7 +390,7 @@ progress.prog-bar.done::-moz-progress-bar { background: var(--track-fill-done); 
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
 
 /* ── Actions ── */
-.ch-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 2px; }
+.ch-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 12px; padding-top: 2px; }
 .ch-actions .spacer { flex: 1; }
 
 /* ── Card sections that expand (keys, exports, tracks) ── */

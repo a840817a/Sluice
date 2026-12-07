@@ -68,14 +68,16 @@ export function since(iso) {
   return duration((Date.now() - t) / 1000);
 }
 
+// The words on a card's state tag. Where a filter pill names the same state,
+// the tag uses the pill's word.
 const MODE_LABEL = {
-  live: 'LIVE',
+  live: '直播',
   vod: 'VOD',
-  static_ingesting: 'INGEST',
-  transitioning: 'TO VOD',
-  vod_failed: 'VOD FAILED',
-  degraded: 'DEGRADED',
-  stopped: 'STOPPED',
+  static_ingesting: '下載中',
+  transitioning: '轉 VOD 中',
+  vod_failed: 'VOD 失敗',
+  degraded: '異常',
+  stopped: '已停止',
 };
 
 const MODE_CLASS = {
@@ -92,6 +94,19 @@ export function modeLabel(mode) {
 
 export function modeClass(mode) {
   return MODE_CLASS[mode] || '';
+}
+
+/**
+ * A source URL in two parts for a narrow line: `head`, the host and directory,
+ * which may be cut short, and `tail`, the slash and file name, which tells two
+ * sources on one host apart and so must stay whole. The scheme and the query
+ * are left out. A string with no file name is all head.
+ */
+export function splitURL(url) {
+  const bare = String(url || '').replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/[?#].*$/, '');
+  const cut = bare.lastIndexOf('/');
+  if (cut < 0 || cut === bare.length - 1) return { head: bare, tail: '' };
+  return { head: bare.slice(0, cut), tail: bare.slice(cut) };
 }
 
 /**

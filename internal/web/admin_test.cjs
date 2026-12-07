@@ -944,7 +944,47 @@ test('the card shows Export only for a running VOD channel, and its progress as 
   assert.equal(view({ running: true, mode: 'vod', export: { state: 'completed', size_bytes: 2048 } }).exportLine.text, '匯出完成 · 2.0 KiB');
 });
 
-test('each state shows at most one headline action and keeps every other action in the menu', () => {
+test("a card's tag names its state in the filter pills' words", () => {
+  const html = fs.readFileSync(`${__dirname}/static/admin/index.html`, 'utf8');
+  const pill = name => html.match(new RegExp(`data-filter="${name}">([^<]+?) <span`))[1];
+  const tag = status => view(status).modeBadge.text;
+  const err = { source_error: { stage: 's', message: 'm' } };
+  assert.equal(tag({ running: true, mode: 'live' }), pill('live'));
+  assert.equal(tag({ running: true, mode: 'static_ingesting' }), pill('ingesting'));
+  assert.equal(tag({ running: true, mode: 'vod' }), pill('vod'));
+  assert.equal(tag({ running: true, mode: 'live', progress: err }), pill('degraded'));
+  assert.equal(tag({ running: false, mode: 'live' }), pill('stopped'));
+  // Two states have no pill of their own.
+  assert.equal(tag({ running: true, mode: 'transitioning' }), '轉 VOD 中');
+  assert.equal(tag({ running: true, mode: 'vod_failed' }), 'VOD 失敗');
+});
+
+test('a source URL splits into a part that may be cut short and the file name that may not', () => {
+  const cases = [
+    ['https://cdn.example.com/live/news-hd/manifest.mpd', 'cdn.example.com/live/news-hd', '/manifest.mpd'],
+    ['http://10.0.0.5:8080/master.m3u8', '10.0.0.5:8080', '/master.m3u8'],
+    // The query is not shown, and a slash inside it is not a path separator.
+    ['https://a.example/x/y.mpd?token=abc/def#t', 'a.example/x', '/y.mpd'],
+    ['https://a.example?x=1/2', 'a.example', ''],
+    ['https://a.example/dir/', 'a.example/dir/', ''],
+    ['https://a.example', 'a.example', ''],
+    ['not a url', 'not a url', ''],
+    ['', '', ''],
+  ];
+  for (const [url, head, tail] of cases) assert.deepEqual(fmt.splitURL(url), { head, tail }, url);
+});
+
+test('the card shows the source without its scheme and keeps the whole URL as its tooltip', () => {
+  const url = 'https://cdn.example.com/live/a.mpd?t=1';
+  const refs = cardView('c', { source_url: url }, { running: true, mode: 'live' }).refs;
+  assert.equal(refs.urlHead.text, 'cdn.example.com/live');
+  assert.equal(refs.urlTail.text, '/a.mpd');
+  assert.equal(refs.url.attrs.title, url);
+  const none = cardView('c', {}, { running: true, mode: 'live' }).refs;
+  assert.deepEqual([none.urlHead.text, none.urlTail.text, none.url.attrs.title], ['', '', '']);
+});
+
+test('each state shows at most one headline action, solid only for a remedy, and keeps every other action in the menu', () => {
   const progress = { segments_stored: 1 };
   const err = { stage: 's', message: 'm' };
   // What the server offers in each state (channel/actions.go), written out.
@@ -973,6 +1013,8 @@ test('each state shows at most one headline action and keeps every other action 
     const got = refs.primaryBtn.hidden ? null : `${refs.primaryBtn.attrs['data-action']} ${refs.primaryBtn.text}`;
     const name = `${status.running ? status.mode : 'stopped'}${status.progress?.source_error ? ' degraded' : ''} [${status.actions}]`;
     assert.equal(got, headline, name);
+    // Solid white is for what puts a channel right. An export is a choice.
+    assert.equal(refs.primaryBtn.variant.cls, headline && !headline.startsWith('export') ? 'btn-main' : '', `${name}: solid`);
     const shown = [['restart', refs.menuRestart], ['vod', refs.menuVod], ['restore', refs.menuRestore], ['export', refs.menuExport]]
       .filter(([, el]) => !el.hidden).map(([k]) => k);
     assert.deepEqual(shown, menu, name);
