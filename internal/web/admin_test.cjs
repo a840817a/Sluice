@@ -327,7 +327,7 @@ test('the edit drawer warns of a restart only while a restart-forcing field diff
   assert.equal(note.hidden, true, 'a closed drawer leaves no warning for the next channel');
 });
 
-test('the stylesheet draws one message box and one focus ring, and sizes controls from three heights', () => {
+test('the stylesheet has one rule each for a message box, the focus ring and a list placeholder, and takes heights and corners from tokens', () => {
   const dir = `${__dirname}/static/admin`;
   const css = fs.readFileSync(`${dir}/admin.css`, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
   const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, sel, body]) => [sel.trim().replace(/\s+/g, ' '), body]);
@@ -354,6 +354,24 @@ test('the stylesheet draws one message box and one focus ring, and sizes control
   const literal = rules.flatMap(([sel, body]) => [...body.matchAll(/(?:^|[;\s])(?:min-)?height:\s*(\d+)px/g)]
     .filter(m => Number(m[1]) >= 24).map(m => `${sel} ${m[1]}`));
   assert.deepEqual(literal, ['.topbar 56', '.brand-mark 28']);
+
+  // Corners come from the radius tokens; only a dot is rounded by a literal.
+  const radii = rules.flatMap(([, body]) => [...body.matchAll(/border-radius:\s*([^;}]+)/g)].map(m => m[1].trim()));
+  assert.ok(radii.length > 20);
+  assert.deepEqual([...new Set(radii.filter(r => !/^var\(--radius-(sm|md|lg|pill)\)$/.test(r)))], ['50%']);
+
+  // A disabled button does not light up under the pointer.
+  assert.deepEqual(rules.filter(([, body]) => /filter:\s*brightness/.test(body)).map(([sel]) => sel), ['.btn:hover:not(:disabled)']);
+
+  // What stands in for the cards is .empty, alone or as .empty.state, and
+  // every class a script or the page gives one has its rule, written once.
+  const sources = ['index.html', 'js/cards.js', 'js/main.js'].map(f => fs.readFileSync(`${dir}/${f}`, 'utf8')).join('\n');
+  const placeholders = [...sources.matchAll(/(?:class="|className = ')(empty[^"']*)["']/g)].map(m => m[1]).sort();
+  assert.deepEqual(placeholders, ['empty', 'empty filtered', 'empty state', 'empty state failed']);
+  for (const sel of ['.empty', '.empty.state', '.empty.state p', '.empty.state.failed p']) {
+    assert.equal(rules.filter(([s]) => s === sel).length, 1, `${sel} has one rule`);
+  }
+  assert.equal(rules.filter(([s]) => /empty-state/.test(s)).length, 0);
 });
 
 test('a card shows when it passes the chip and the search', () => {

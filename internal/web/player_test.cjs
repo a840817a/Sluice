@@ -403,3 +403,13 @@ test('without the hint a tap that reveals controls still only reveals them', () 
   const r = surfaceClicks({ hint: false, muted: false, reveal: true });
   assert.equal(r.toggles, 0);
 });
+
+test("the player sets its text in the admin UI's font stack", () => {
+  const css = fs.readFileSync(`${__dirname}/static/admin/admin.css`, 'utf8');
+  const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
+  const stack = css.match(/--font:\s*([^;]+);/)[1];
+  const body = html.match(/html, body \{[^}]*font-family:\s*([^;]+);/)[1];
+  assert.equal(body, stack);
+  // Its buttons carry words too, and a button does not inherit a font.
+  assert.match(html, /\nbutton \{ font-family: inherit; \}\n/);
+});
