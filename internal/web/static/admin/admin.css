@@ -13,6 +13,10 @@
   --surface-3: #1a2130;
   --border: #253042;
   --border-subtle: #1a2130;
+  /* The edge of a box you type or tick in. Its fill is nearly the page's, so
+   * the edge alone shows where the field is: 3.3:1 on --surface-2, where
+   * --border is 1.4:1. Boxes with a label or a fill inside keep --border. */
+  --field-border: #5a6880;
   --text: #e6edf3;
   --text-2: #c9d4df;
   --text-muted: #8b98a8;
@@ -173,7 +177,7 @@ input, select { font: inherit; }
 .search {
   display: flex; align-items: center; gap: 8px; height: 34px; width: 300px;
   padding: 0 12px; border-radius: var(--radius-md);
-  background: var(--surface); border: 1px solid var(--border); color: var(--text-faint);
+  background: var(--surface); border: 1px solid var(--field-border); color: var(--text-faint);
 }
 .search:focus-within { border-color: var(--accent); }
 .search input {
@@ -339,7 +343,7 @@ progress.prog-bar.done::-moz-progress-bar { background: var(--track-fill-done); 
 .ch-keys-form textarea, .field textarea {
   width: 100%; box-sizing: border-box; font-family: var(--mono); font-size: var(--fs-md);
   padding: 8px 12px; resize: vertical;
-  border: 1px solid var(--border); border-radius: var(--radius-md);
+  border: 1px solid var(--field-border); border-radius: var(--radius-md);
   background: var(--surface-2); color: var(--text);
 }
 .ch-keys-form textarea:focus, .field textarea:focus {
@@ -419,12 +423,16 @@ table.tracks tr:last-child td { border-bottom: none; }
 .field label { font-size: var(--fs-md); color: var(--text-muted); font-weight: 500; display: flex; align-items: center; }
 .field input, .field select, .header-row input {
   height: 36px; padding: 0 12px;
-  border: 1px solid var(--border); border-radius: var(--radius-md);
+  border: 1px solid var(--field-border); border-radius: var(--radius-md);
   font-size: var(--fs-base); width: 100%;
   background: var(--surface-2); color: var(--text);
 }
 .field input.mono { font-family: var(--mono); font-size: var(--fs-md); }
-.field input::placeholder, .header-row input::placeholder { color: var(--text-ghost); }
+/* A placeholder here is an example or the format to type, so it has to be
+ * readable: --text-faint is 5.3:1 on --surface-2. Textareas are named too,
+ * or they fall back to the browser's own grey. */
+.field input::placeholder, .header-row input::placeholder,
+.field textarea::placeholder, .ch-keys-form textarea::placeholder { color: var(--text-faint); }
 .field input:focus, .field select:focus, .header-row input:focus {
   outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(56, 189, 248, .18);
 }
@@ -488,7 +496,7 @@ table.tracks tr:last-child td { border-bottom: none; }
      box-sizing: border-box that padding becomes the box's minimum width, so
      the 16px below is ignored and the box renders 26px wide by 16px tall. */
   appearance: none; width: 16px; height: 16px; margin: 0; padding: 0; flex-shrink: 0;
-  border: 1px solid #3a4658; border-radius: 4px; background: var(--surface-2); cursor: pointer;
+  border: 1px solid var(--field-border); border-radius: 4px; background: var(--surface-2); cursor: pointer;
   display: grid; place-content: center;
 }
 .inline-checkbox.top input[type="checkbox"] { margin-top: 2px; }
