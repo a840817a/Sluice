@@ -94,6 +94,14 @@ button { font-family: inherit; }
 #unmute-hint[hidden] { display: none; }
 #unmute-hint svg { width: 18px; height: 18px; fill: currentColor; }
 
+/* One focus ring for every control of the player: white with a dark edge on
+   both sides, so it shows on a bright frame and on a dark one. */
+#wrap :focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 5px rgba(0,0,0,.65);
+}
+
 /* ── Center click zone ── */
 #center {
   flex: 1;
@@ -226,7 +234,20 @@ button { font-family: inherit; }
 /* ── Bottom bar ── */
 #bottom-bar {
   padding: 0 .75rem .65rem;
-  background: linear-gradient(to top, rgba(0,0,0,.75) 0%, transparent 100%);
+  position: relative;
+  z-index: 0;
+}
+/* The shade behind the controls reaches above the bar, so that the time and
+   the track still read on a white frame. It is drawn, not laid out: the bar
+   keeps its height and the shade takes no clicks. */
+#bottom-bar::before {
+  content: "";
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  height: 120px;
+  background: linear-gradient(to top, rgba(0,0,0,.85) 0%, transparent 100%);
+  pointer-events: none;
+  z-index: -1;
 }
 
 /* Progress track */
@@ -240,7 +261,9 @@ button { font-family: inherit; }
 #prog-track {
   width: 100%;
   height: 4px;
-  background: rgba(255,255,255,.22);
+  background: rgba(255,255,255,.35);
+  /* A dark edge keeps the track's outline on a bright frame. */
+  box-shadow: 0 0 0 1px rgba(0,0,0,.35);
   border-radius: 2px;
   position: relative;
   transition: height .12s;
@@ -354,7 +377,7 @@ button { font-family: inherit; }
 /* Time display */
 #time-disp {
   font-size: .78rem;
-  color: rgba(255,255,255,.82);
+  color: #fff;
   white-space: nowrap;
   margin: 0 .2rem;
   font-variant-numeric: tabular-nums;
@@ -439,7 +462,7 @@ button { font-family: inherit; }
   -webkit-backdrop-filter: blur(10px);
   border: 1px solid rgba(255,255,255,.1);
   border-radius: 10px;
-  min-width: 120px;
+  min-width: 150px;
   padding: .3rem 0;
   display: none;
   flex-direction: column;
@@ -461,9 +484,15 @@ button { font-family: inherit; }
   color: rgba(255,255,255,.8);
   transition: background .1s;
   text-align: left;
+  white-space: nowrap;
 }
 .qi:hover,
-.qi:focus-visible { background: rgba(255,255,255,.1); color: #fff; outline: none; }
+.qi:focus-visible { background: rgba(255,255,255,.1); color: #fff; }
+/* A menu item fills the menu's width: its ring goes inside. */
+#wrap .qi:focus-visible { outline-offset: -2px; box-shadow: none; }
+@media (pointer: coarse) {
+  .qi { min-height: 44px; }
+}
 .qi.active { color: #fff; font-weight: 700; }
 .qi .ck { opacity: 0; font-size: .8rem; }
 .qi.active .ck { opacity: 1; }

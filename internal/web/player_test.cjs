@@ -851,6 +851,41 @@ test('leaving PiP from the return button moves the focus to the PiP button', () 
   }
 });
 
+test('the controls stay readable on a bright frame and share one focus ring', () => {
+  const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
+  const css = html.match(/<style>([\s\S]*?)<\/style>/)[1];
+  const rule = selector => {
+    const at = css.indexOf(`\n${selector} {`);
+    assert.ok(at >= 0, selector);
+    return css.slice(at, css.indexOf('}', at));
+  };
+  // The shade is taller than the bar and darker at the bottom, without growing
+  // the bar or taking the clicks above it.
+  const shade = rule('#bottom-bar::before');
+  for (const part of ['height: 120px;', 'rgba(0,0,0,.85) 0%, transparent 100%', 'pointer-events: none;', 'z-index: -1;', 'position: absolute;']) {
+    assert.ok(shade.includes(part), part);
+  }
+  const bar = rule('#bottom-bar');
+  assert.ok(bar.includes('position: relative;') && bar.includes('z-index: 0;'), 'the shade must stay behind the bar\'s own controls');
+  assert.ok(!bar.includes('background'), 'one shade, not two');
+  assert.match(rule('#time-disp'), /\n  color: #fff;/);
+  const track = rule('#prog-track');
+  assert.ok(track.includes('background: rgba(255,255,255,.35);') && track.includes('box-shadow: 0 0 0 1px rgba(0,0,0,.35);'));
+  // One ring, white between two dark edges, and nothing that takes it away.
+  const ring = rule('#wrap :focus-visible');
+  for (const part of ['outline: 2px solid #fff;', 'outline-offset: 2px;', 'box-shadow: 0 0 0 5px rgba(0,0,0,.65);']) assert.ok(ring.includes(part), part);
+  assert.ok(!/outline:\s*(none|0)/.test(css), 'no control may drop the focus ring');
+  assert.equal(css.match(/:focus-visible/g).length, 3, 'the ring, the menu item\'s inset and its highlight');
+  assert.match(css, /\n#wrap \.qi:focus-visible \{ outline-offset: -2px; box-shadow: none; \}\n/);
+  // Every control is inside #wrap, where the ring applies.
+  const body = html.slice(html.indexOf('<body'));
+  assert.ok(body.search(/<(button|input|a) |tabindex=/) > body.indexOf('<div id="wrap">'));
+  // The quality menu fits "Auto (1080p)" on one line, and a finger gets full rows.
+  assert.ok(rule('#qual-menu').includes('min-width: 150px;'));
+  assert.ok(rule('.qi').includes('white-space: nowrap;'));
+  assert.match(css, /@media \(pointer: coarse\) \{\n  \.qi \{ min-height: 44px; \}\n\}/);
+});
+
 test("the player sets its text in the admin UI's font stack", () => {
   const css = fs.readFileSync(`${__dirname}/static/admin/admin.css`, 'utf8');
   const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
