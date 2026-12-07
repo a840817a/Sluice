@@ -1697,6 +1697,53 @@ video.addEventListener('webkitendfullscreen', refreshFullscreenIcon);
 
 btnFs.addEventListener('click', toggleFullscreen);
 
+// iOS Safari on a phone has no element fullscreen: the video goes into the
+// system's own player, and leaving that player pauses the video. Closed with
+// ✕, it pauses a few ms before the exit is reported and again some 400 ms
+// after; swiped away, it pauses some 250 ms after. The viewer asked to leave
+// fullscreen, not to pause, so these pauses are undone. A pause the viewer
+// made inside fullscreen came well before the exit and stays. So does one made
+// on the page afterwards: a touch or a key there ends the watch.
+const NATIVE_EXIT_PAUSE_BEFORE = 500;
+const NATIVE_EXIT_PAUSE_AFTER = 1500;
+let lastPausedAt = -Infinity;  // forgotten on entering the system player
+let undoPausesUntil = 0;       // a pause before this time belongs to the exit
+
+function resumeAfterNativeExit() {
+  if (!playback || video.ended) return;
+  // No muted fallback: if the browser refuses, the video stays paused as before.
+  playback.play(false).then(result => { if (result.ok) showControls(false); });
+}
+
+function handleNativeFullscreen(type) {
+  const now = performance.now();
+  switch (type) {
+    case 'webkitbeginfullscreen':
+      lastPausedAt = -Infinity;
+      break;
+    case 'pause':
+      lastPausedAt = now;
+      if (now < undoPausesUntil) resumeAfterNativeExit();
+      break;
+    case 'webkitendfullscreen':
+      // Paused well before the exit: the viewer's own pause.
+      if (video.paused && now - lastPausedAt >= NATIVE_EXIT_PAUSE_BEFORE) break;
+      undoPausesUntil = now + NATIVE_EXIT_PAUSE_AFTER;
+      if (video.paused) resumeAfterNativeExit();
+      break;
+    case 'input':
+      undoPausesUntil = 0;
+      break;
+  }
+}
+
+for (const type of ['webkitbeginfullscreen', 'webkitendfullscreen', 'pause']) {
+  video.addEventListener(type, () => handleNativeFullscreen(type));
+}
+for (const type of ['pointerdown', 'keydown']) {
+  document.addEventListener(type, () => handleNativeFullscreen('input'), true);
+}
+
 // ── Picture-in-picture ────────────────────────────────────────────────────
 const pipSupported = !!(document.pictureInPictureEnabled &&
   video.requestPictureInPicture && !video.disablePictureInPicture);

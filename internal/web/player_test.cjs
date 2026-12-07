@@ -1007,6 +1007,113 @@ test('a drag on the progress bar still seeks to the fraction under the pointer',
   assert.deepEqual([seeks, progFill.style.width, tips], [[50], '25%', [250]]);
 });
 
+// The page's handling of iOS's own fullscreen player, with a clock and a video
+// whose play() succeeds or is refused.
+function nativeFullscreen({ playback = true, refuse = false } = {}) {
+  const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
+  const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
+  const state = script.match(/const NATIVE_EXIT_PAUSE_BEFORE = \d+;\nconst NATIVE_EXIT_PAUSE_AFTER = \d+;\nlet lastPausedAt = -Infinity;[^\n]*\nlet undoPausesUntil = 0;[^\n]*\n/)[0];
+  // The clock starts near zero: a page can be this young.
+  const h = { now: 0, plays: 0, shown: [], video: { paused: false, ended: false } };
+  const page = pageFunctions(['resumeAfterNativeExit', 'handleNativeFullscreen'], {
+    performance: { now: () => h.now }, video: h.video, showControls: lock => h.shown.push(lock),
+    playback: playback ? { play(hint) {
+      assert.equal(hint, false, 'a resume must not fall back to muted playback');
+      h.plays++;
+      if (!refuse) h.video.paused = false;
+      return Promise.resolve({ ok: !refuse });
+    } } : null,
+  });
+  // The page declares these with let and const; var makes them the context's.
+  vm.runInContext(state.replace(/^(const|let) /gm, 'var '), page);
+  h.page = page;
+  h.at = (ms, type) => {
+    h.now = ms;
+    if (type === 'pause') h.video.paused = true;
+    if (type === 'play') h.video.paused = false;
+    else page.handleNativeFullscreen(type);
+  };
+  return h;
+}
+
+test('leaving the iPhone fullscreen player does not leave the video paused', async () => {
+  let h = nativeFullscreen();
+  const before = h.page.NATIVE_EXIT_PAUSE_BEFORE, after = h.page.NATIVE_EXIT_PAUSE_AFTER;
+  assert.deepEqual([before, after], [500, 1500]);
+  h.at(0, 'webkitbeginfullscreen');
+  // What iOS 18.5 does on ✕: a pause, the exit a few ms later, and a second
+  // pause about 450 ms after it. Both pauses are undone.
+  h.at(5000, 'pause'); h.at(5006, 'webkitendfullscreen');
+  assert.equal(h.plays, 1);
+  h.at(5450, 'pause');
+  assert.equal(h.plays, 2);
+  await settle();
+  assert.deepEqual(h.shown, [false, false], 'the controls go back to hiding themselves');
+  // After the exit has settled a pause is the viewer's.
+  h.at(5006 + after, 'pause');
+  assert.equal(h.plays, 2);
+  // A second visit to fullscreen, left just inside the limit; the pause that
+  // follows is counted from the exit, not from the pause before it.
+  h.at(8000, 'play'); h.at(9000, 'webkitbeginfullscreen');
+  h.at(10000, 'pause'); h.at(10000 + before - 1, 'webkitendfullscreen');
+  assert.equal(h.plays, 3);
+  h.at(10000 + before - 1 + after - 1, 'pause');
+  assert.equal(h.plays, 4);
+  // Swiped away: the exit comes first, while the video still plays, and the
+  // pause about 250 ms later.
+  h = nativeFullscreen();
+  h.at(100, 'webkitbeginfullscreen'); h.at(300, 'webkitendfullscreen');
+  assert.equal(h.plays, 0, 'nothing to resume while it plays');
+  h.at(560, 'pause');
+  assert.equal(h.plays, 1);
+  h.at(300 + after, 'pause');
+  assert.equal(h.plays, 1);
+  // The same after a pause and a play inside fullscreen.
+  h = nativeFullscreen();
+  h.at(0, 'webkitbeginfullscreen'); h.at(1000, 'pause'); h.at(1200, 'play'); h.at(1300, 'webkitendfullscreen');
+  assert.equal(h.plays, 0);
+  h.at(1560, 'pause');
+  assert.equal(h.plays, 1);
+});
+
+test('a pause the viewer made stays: inside fullscreen, or on the page right after leaving it', () => {
+  // Paused in the system player, then closed later.
+  let h = nativeFullscreen();
+  h.at(0, 'webkitbeginfullscreen'); h.at(2000, 'pause'); h.at(2000 + h.page.NATIVE_EXIT_PAUSE_BEFORE, 'webkitendfullscreen');
+  assert.equal(h.plays, 0);
+  h.at(2600, 'play'); h.at(2900, 'pause');
+  assert.equal(h.plays, 0, 'nothing to undo after an exit that was not resumed');
+  // Resumed after ✕, then the viewer touches the page and pauses within the window.
+  h = nativeFullscreen();
+  h.at(0, 'webkitbeginfullscreen'); h.at(3000, 'pause'); h.at(3004, 'webkitendfullscreen');
+  assert.equal(h.plays, 1);
+  h.at(3300, 'input'); h.at(3350, 'pause');
+  assert.equal(h.plays, 1);
+  // Paused on the page, then into fullscreen and out: that pause was not the exit's.
+  h = nativeFullscreen();
+  h.at(1000, 'pause'); assert.equal(h.plays, 0);
+  h.at(1100, 'webkitbeginfullscreen'); h.at(1300, 'webkitendfullscreen');
+  assert.equal(h.plays, 0);
+  // The video ran out as fullscreen closed: playing it again would start it over.
+  h = nativeFullscreen();
+  h.at(0, 'webkitbeginfullscreen'); h.at(900, 'webkitendfullscreen');
+  h.video.ended = true; h.at(1000, 'pause');
+  assert.equal(h.plays, 0);
+});
+
+test('a refused resume after leaving fullscreen leaves the page as it was', async () => {
+  const refused = nativeFullscreen({ refuse: true });
+  refused.at(0, 'webkitbeginfullscreen'); refused.at(1000, 'pause'); refused.at(1004, 'webkitendfullscreen');
+  await settle();
+  assert.deepEqual([refused.plays, refused.shown], [1, []]);
+  const unloaded = nativeFullscreen({ playback: false });
+  unloaded.at(0, 'webkitbeginfullscreen'); unloaded.at(1000, 'pause'); unloaded.at(1004, 'webkitendfullscreen');
+  // The page listens for exactly what the handler understands.
+  const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
+  assert.ok(html.includes(`for (const type of ['webkitbeginfullscreen', 'webkitendfullscreen', 'pause']) {\n  video.addEventListener(type, () => handleNativeFullscreen(type));\n}`));
+  assert.ok(html.includes(`for (const type of ['pointerdown', 'keydown']) {\n  document.addEventListener(type, () => handleNativeFullscreen('input'), true);\n}`));
+});
+
 test("the player sets its text in the admin UI's font stack", () => {
   const css = fs.readFileSync(`${__dirname}/static/admin/admin.css`, 'utf8');
   const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
