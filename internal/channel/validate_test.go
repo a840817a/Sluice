@@ -25,7 +25,9 @@ func TestConfigValidate(t *testing.T) {
 		{"bad scheme keeps the source_url prefix", Config{SourceURL: "file:///etc/passwd"},
 			"source_url: source_url must use http or https scheme"},
 		{"empty url keeps the source_url prefix", Config{SourceURL: ""},
-			"source_url: source_url must use http or https scheme"},
+			"source_url: source_url is required"},
+		{"blank url is an empty one", Config{SourceURL: "  "},
+			"source_url: source_url is required"},
 		{"bad source type", Config{
 			SourceURL:  "http://example.com/live.mpd",
 			SourceType: "rtmp",

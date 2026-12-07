@@ -91,7 +91,8 @@ const trackRowTpl = () => document.getElementById('trackRowTpl');
 
 /**
  * Reconciles the per-track table for one card, keyed on the track's identity.
- * The server sorts tracks stably, so rows keep their positions across polls.
+ * A track is a <tbody> of two rows. The server sorts tracks stably, so they
+ * keep their positions across polls.
  */
 function renderTracks(card, tracks) {
   const list = tracks || [];
@@ -103,10 +104,10 @@ function renderTracks(card, tracks) {
     let row = card.trackRows.get(key);
     if (!row) {
       const frag = trackRowTpl().content.cloneNode(true);
-      const root = frag.querySelector('tr');
+      const root = frag.querySelector('tbody');
       row = { root, refs: collectRefs(root) };
       card.trackRows.set(key, row);
-      card.refs.tracksBody.appendChild(root);
+      card.refs.tracksTable.appendChild(root);
     }
 
     applyRefs(row.refs, trackRowView(t).refs, 'track row');

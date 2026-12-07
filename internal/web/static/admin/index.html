@@ -118,14 +118,12 @@
     <details class="ch-tracks" data-f="tracksBox" hidden>
       <summary data-f="tracksSummary">每軌明細</summary>
       <div class="tracks-scroll">
-        <table class="tracks">
+        <table class="tracks" data-f="tracksTable">
           <thead>
             <tr>
-              <th>軌道</th><th>類型</th><th>規格</th>
-              <th>語言</th><th class="r">已發布</th><th class="r">待發布</th><th class="r">已過期</th><th class="r">最大序號</th>
+              <th scope="col">軌道</th><th scope="col" class="r">已發布</th><th scope="col" class="r">待發布</th><th scope="col" class="r">已過期</th><th scope="col" class="r">最大序號</th>
             </tr>
           </thead>
-          <tbody data-f="tracksBody"></tbody>
         </table>
       </div>
     </details>
@@ -155,18 +153,19 @@
   </li>
 </template>
 
-<!-- One row of the per-track table -->
+<!-- One track of the per-track table: its id and counts, then what it is on a
+     line of its own, so the counts fit a card on a phone. -->
 <template id="trackRowTpl">
-  <tr>
-    <td class="mono" data-f="repId"></td>
-    <td data-f="mediaType"></td>
-    <td data-f="spec"></td>
-    <td data-f="language"></td>
-    <td class="r" data-f="published"></td>
-    <td class="r" data-f="committed"></td>
-    <td class="r" data-f="expired"></td>
-    <td class="r" data-f="maxSegNo"></td>
-  </tr>
+  <tbody>
+    <tr>
+      <th scope="row" data-f="repId"></th>
+      <td class="r" data-f="published"></td>
+      <td class="r" data-f="committed"></td>
+      <td class="r" data-f="expired"></td>
+      <td class="r" data-f="maxSegNo"></td>
+    </tr>
+    <tr><td class="track-detail" colspan="5" data-f="detail"></td></tr>
+  </tbody>
 </template>
 
 <!-- Shared form fields: the add drawer and the edit modal render the same
@@ -207,7 +206,7 @@
     </div>
     <div class="field full">
       <label>來源 URL <span class="req">*</span><span class="tag restart" data-restart hidden>需重啟</span></label>
-      <input name="source_url" data-role="source-url" class="mono" placeholder="https://cdn.example.com/stream.mpd" required>
+      <input name="source_url" data-role="source-url" class="mono" placeholder="https://cdn.example.com/stream.mpd" aria-required="true">
     </div>
   </div>
 
@@ -450,8 +449,9 @@
             <select id="exportVideo" name="video_rep"></select>
           </div>
           <div class="field full">
-            <label>音訊（影音合封的影像不選時帶入它的內嵌音訊；選了會取代內嵌音訊）</label>
+            <label>音訊</label>
             <div class="check-list" id="exportAudio"></div>
+            <span class="hint">不選時，影音合封的影像會帶入內嵌音訊；選了會取代它。</span>
           </div>
           <div class="field full" id="exportPeriodField">
             <label for="exportPeriod">Period</label>

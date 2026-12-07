@@ -425,9 +425,10 @@ progress.prog-bar.done::-moz-progress-bar { background: var(--track-fill-done); 
 .export-limits ul { margin: 8px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
 
 /* ── Track table ── */
-/* The table is wider than a phone. The two "local" layers cover the edge
- * glows while the table sits at that edge; once it can scroll that way, the
- * glow shows, so columns hidden off-screen are visibly there. */
+/* The table fits its card unless its counts are very long; then it scrolls
+ * sideways. The two "local" layers cover the edge glows while the table sits
+ * at that edge; once it can scroll that way, the glow shows, so columns
+ * hidden off-screen are visibly there. */
 .tracks-scroll {
   overflow-x: auto; margin-top: 8px;
   background:
@@ -437,14 +438,23 @@ progress.prog-bar.done::-moz-progress-bar { background: var(--track-fill-done); 
     linear-gradient(to left, var(--scroll-glow), transparent) right / 16px 100% no-repeat scroll;
 }
 table.tracks { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); font-family: var(--mono); font-variant-numeric: tabular-nums; }
-table.tracks th {
-  text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border);
-  color: var(--text-faint); font-weight: 500; font-size: var(--fs-xs); letter-spacing: .06em; white-space: nowrap;
+table.tracks th, table.tracks td { padding: 6px 0 0 12px; text-align: left; font-weight: 400; white-space: nowrap; color: var(--text-muted); }
+table.tracks th:first-child, table.tracks td:first-child { padding-left: 0; }
+table.tracks thead th {
+  padding-bottom: 6px; border-bottom: 1px solid var(--border);
+  color: var(--text-faint); font-weight: 500; font-size: var(--fs-xs); letter-spacing: .06em;
 }
-table.tracks td { padding: 6px 8px; border-bottom: 1px solid var(--border-subtle); white-space: nowrap; color: var(--text-muted); }
-table.tracks td.mono { color: var(--text); }
+/* The id column takes what the four counts leave, and a long id wraps
+ * rather than pushing them out of the card. */
+table.tracks thead th:first-child { width: 100%; }
+table.tracks tbody th { color: var(--text); white-space: normal; overflow-wrap: anywhere; }
+/* What the track is, under its id and across the whole table. */
+table.tracks .track-detail {
+  padding: 2px 0 6px; border-bottom: 1px solid var(--border-subtle);
+  font-size: var(--fs-xs); color: var(--text-faint); white-space: normal; overflow-wrap: anywhere;
+}
+table.tracks tbody:last-child .track-detail { border-bottom: none; }
 table.tracks .r { text-align: right; }
-table.tracks tr:last-child td { border-bottom: none; }
 
 /* ── Forms ── */
 .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
@@ -715,7 +725,10 @@ table.tracks tr:last-child td { border-bottom: none; }
   .btn-icon, .drawer .btn-icon, .btn-remove { width: var(--h-touch); height: var(--h-touch); }
   .field input, .field select, .header-row input { height: var(--h-touch); }
   .segmented span { height: var(--h-lg); }
-  .header-row { grid-template-columns: 1fr 1.6fr var(--h-touch); }
+  /* A header's name gets a line to itself, then its value and the remove
+   * button: beside the value, the name had 108px on a 375px phone. */
+  .header-row { grid-template-columns: minmax(0, 1fr) var(--h-touch); margin-bottom: 16px; }
+  .header-row .hdr-name { grid-column: 1 / -1; }
   .btn-add-header { height: var(--h-touch); }
   .inline-checkbox { min-height: var(--h-touch); }
   .ch-keys summary, .ch-exports summary, .ch-tracks summary, .export-limits summary { min-height: var(--h-touch); }

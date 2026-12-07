@@ -275,6 +275,7 @@ export function includedText(t) {
  * their text fits either.
  */
 const ERROR_TEXT = {
+  'source_url/required': '請填寫來源 URL。',
   'source_url/invalid_url': '來源 URL 的格式不正確。',
   'source_url/unsupported_scheme': '來源 URL 必須以 http:// 或 https:// 開頭。',
   'source_url/missing_host': '來源 URL 缺少主機名稱。',

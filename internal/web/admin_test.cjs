@@ -1118,7 +1118,14 @@ test('every ref a view writes exists in its template: card, export row and track
   check('exportRowTpl', 9, jobs.flatMap(j => [true, false].map(showChannel => exportRowView(j, showChannel).refs)));
 
   const { trackRowView } = cardViewModule;
-  check('trackRowTpl', 8, [trackRowView(track).refs, trackRowView({ ...track, language: 'en', media_type: 'audio' }).refs]);
+  check('trackRowTpl', 6, [trackRowView(track).refs, trackRowView({ ...track, language: 'en', media_type: 'audio' }).refs]);
+  // A track's two rows hold nothing the view leaves empty, and the row of
+  // counts has a cell under each of the table's headings.
+  assert.deepEqual([...fieldsOf('trackRowTpl')].sort(), Object.keys(trackRowView(track).refs).sort());
+  const heads = templateHTML(html, 'channelCardTpl').match(/<table class="tracks"[\s\S]*?<\/table>/)[0].match(/<th /g).length;
+  const [counts, detail] = templateHTML(html, 'trackRowTpl').split('</tr>');
+  assert.equal(counts.match(/<t[hd] /g).length, heads);
+  assert.match(detail, new RegExp(`colspan="${heads}" data-f="detail"`));
 });
 
 test('a track row shows its identity and counts as text; a card hides its track box without tracks', () => {
@@ -1127,19 +1134,48 @@ test('a track row shows its identity and counts as text; a card hides its track 
     published: 1500, committed: 4, expired: 1, max_seg_no: 9 };
   const r = trackRowView(t).refs;
   assert.equal(r.repId.text, 'v<b>');
-  assert.equal(r.mediaType.text, fmt.mediaLabel('video'));
-  assert.equal(r.spec.text, fmt.trackSpec(t));
   assert.equal(r.published.text, fmt.int(1500));
   assert.equal(r.maxSegNo.text, fmt.int(9));
-  assert.equal(r.language.text, '—', 'no language and no name');
-  assert.equal(trackRowView({ ...t, name: 'Main' }).refs.language.text, 'Main');
-  assert.equal(trackRowView({ ...t, name: 'Main', language: 'en' }).refs.language.text, 'en');
+  // What the track is, on one line: type, spec, then language or name.
+  const detail = track => trackRowView(track).refs.detail.text;
+  assert.equal(detail(t), '影像 · 160×90', 'no language and no name');
+  assert.equal(detail({ ...t, name: 'Main' }), '影像 · 160×90 · Main');
+  assert.equal(detail({ ...t, name: 'Main', language: 'en' }), '影像 · 160×90 · en');
+  assert.equal(detail({ rep_id: 'a', media_type: 'audio', language: 'zh' }), '音訊 · zh', 'a track without a spec shows no dash for it');
 
   const none = view({ running: true, mode: 'vod', actions: [] });
   assert.equal(none.tracksBox.hidden, true);
   const two = view({ running: true, mode: 'vod', actions: [], tracks: [t, { ...t, rep_id: 'v2' }] });
   assert.equal(two.tracksBox.hidden, false);
   assert.equal(two.tracksSummary.text, '每軌明細（2）');
+});
+
+test("a card's track table holds one tbody per track, and drops a track that is gone", () => {
+  const html = fs.readFileSync(`${__dirname}/static/admin/index.html`, 'utf8');
+  const names = [...templateHTML(html, 'trackRowTpl').matchAll(/data-f="([^"]+)"/g)].map(m => m[1]);
+  // The template as the page has it: a <tbody> that holds every ref.
+  const clone = () => {
+    const body = fakeEl('tbody');
+    const cells = names.map(f => Object.assign(fakeEl('td'), { dataset: { f } }));
+    body.querySelectorAll = sel => (sel === '[data-f]' ? cells : []);
+    return { querySelector: sel => (sel === 'tbody' ? body : null) };
+  };
+  const document = { getElementById: id => (id === 'trackRowTpl' ? { content: { cloneNode: clone } } : null) };
+  const cards = domHarness('cards.js', { document, imports: { './card-view.mjs': cardViewModule, './format.mjs': fmt } });
+  const table = fakeEl('table');
+  const card = { refs: { tracksTable: table }, trackRows: new Map() };
+  const track = (rep_id, published) => ({ period_id: '0', as_id: '1', rep_id, media_type: 'video', published, committed: 0, expired: 0, max_seg_no: published });
+  const shown = () => table.children.map(b => `${b.tag} ${b.querySelectorAll('[data-f]').map(c => c.textContent).join('|')}`);
+
+  cards.renderTracks(card, [track('v1', 5), track('v2', 7)]);
+  assert.deepEqual(shown(), ['tbody v1|5|0|0|5|影像', 'tbody v2|7|0|0|7|影像']);
+  const [first, second] = table.children;
+  cards.renderTracks(card, [track('v1', 6), track('v2', 7)]);
+  assert.deepEqual(shown(), ['tbody v1|6|0|0|6|影像', 'tbody v2|7|0|0|7|影像']);
+  assert.deepEqual(table.children, [first, second], 'a poll rewrites the rows it has, and makes none');
+  cards.renderTracks(card, [track('v2', 8)]);
+  assert.deepEqual(table.children, [second]);
+  assert.deepEqual(shown(), ['tbody v2|8|0|0|8|影像']);
 });
 
 test('a channel is degraded only while running, in a failed VOD build or with a source error', () => {
@@ -1306,6 +1342,7 @@ test('every failure code the Go side defines reads as text, not as the raw code'
 
 test('API errors read as Chinese by field and code, and name their form field', () => {
   const rows = [
+    [{ code: 'required', field: 'source_url' }, 'source_url', '請填寫來源 URL。'],
     [{ code: 'unsupported_scheme', field: 'source_url' }, 'source_url', '來源 URL 必須以 http:// 或 https:// 開頭。'],
     [{ code: 'invalid_value', field: 'source_type' }, 'source_type', '來源類型只能是 DASH 或 HLS。'],
     [{ code: 'invalid_value', field: 'key_mode' }, 'key_mode', '加密內容處理的選項不正確。'],
@@ -1445,6 +1482,25 @@ test('the summary says counts, rate and storage as text, each a figure and its u
   const none = dashboard.summaryView({ total: 0, running: 0, degraded: 0, bytesPerSec: 0, bytes: 0, live: 0, ingesting: 0, vod: 0, stopped: 0 });
   assert.equal(none.throughput.text, '—');
   assert.equal(none.stored.text, '—');
+});
+
+test('the page leaves validation to the server, labels briefly, and stacks a header row on a phone', () => {
+  const dir = `${__dirname}/static/admin`;
+  const html = fs.readFileSync(`${dir}/index.html`, 'utf8');
+  // A field the browser checks itself reports in the browser's own bubble;
+  // an empty source URL has to read like any other error from the server.
+  assert.doesNotMatch(html, /\s(required|pattern|minlength|maxlength)[\s=>]/);
+  assert.match(html, /name="source_url"[^>]* aria-required="true"/);
+  // A label names its field; what the field does is the hint under it.
+  const labels = [...html.matchAll(/<label[^>]*>([^<]*)/g)].map(m => m[1].trim()).filter(Boolean);
+  assert.ok(labels.includes('音訊'));
+  for (const label of labels) assert.ok(label.length <= 16, `the label ${JSON.stringify(label)} is a sentence`);
+  assert.match(html, /id="exportAudio"><\/div>\s*<span class="hint">[^<]*內嵌音訊/);
+  // On a phone a header's name has the row to itself.
+  const css = fs.readFileSync(`${dir}/admin.css`, 'utf8');
+  const phone = css.slice(css.indexOf('@media (max-width: 760px)'), css.indexOf('@media (max-width: 360px)'));
+  assert.match(phone, /\.header-row \{ grid-template-columns: minmax\(0, 1fr\) var\(--h-touch\);/);
+  assert.match(phone, /\.header-row \.hdr-name \{ grid-column: 1 \/ -1; \}/);
 });
 
 test('the page has a place for every summary figure and filter count, and no other', () => {
