@@ -88,9 +88,11 @@ To check the player by hand, serve a stub rather than a gateway: answer
 `/v1/channels/{id}/health` with `{"manifest_url": ..., "drm": {"playready":
 false, "widevine": false}}` pointing at an HLS stream from ffmpeg (`-f lavfi
 -i testsrc2` plus `anullsrc`, since a browser plays a `sine` tone out loud; add
-`-re` and `-hls_flags delete_segments` for a live one). For a channel that does not exist, answer as
-the gateway does: 200 with `"running": false` and a `manifest_url` that returns 404, not a 404 health. The player imports its lifecycle module from
-`/player-assets/player/playback.mjs`; serve that path with a JavaScript MIME type.
+`-re` and `-hls_flags delete_segments` for a live one). For a channel that does
+not exist, answer as the gateway does: 200 with `"running": false` and a
+`manifest_url` that returns 404, not a 404 health. The player imports its
+lifecycle module from `/player-assets/player/playback.mjs`; serve that path
+with a JavaScript MIME type.
 Use the controls to check pause/play, seek, Live position and quality selection.
 The page uses an ES module, so its lifecycle functions are not window globals.
 For recovery checks, the stub can insert a test-only button and capture the

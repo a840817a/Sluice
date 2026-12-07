@@ -193,6 +193,13 @@ test('the first load reports that it is loading, and that it is retrying once an
   assert.deepEqual([h.state().loading, h.state().retrying], [true, true]);
   second.resolve(); await settle();
   assert.deepEqual([h.state().phase, h.state().loading, h.state().retrying], ['starting', false, false]);
+  // A page that goes away between two attempts is no longer loading or retrying.
+  const gone = await harness(t);
+  gone.player.loadHandler = async () => { throw new Error('offline'); };
+  gone.playback.start(); await settle();
+  assert.equal(gone.state().retrying, true);
+  await gone.playback.dispose();
+  assert.deepEqual([gone.state().phase, gone.state().loading, gone.state().retrying], ['disposed', false, false]);
 });
 
 test('a load that needs no retry never says it is retrying', async t => {
