@@ -1,8 +1,8 @@
 # A DASH origin that restarts its numbering starts a gateway period
 
-A period starts when the origin restarts its numbering (CONTEXT.md). An HLS source shows this as its media sequence going backwards. A DASH origin can restart inside the same Period ID, for example an encoder restart that republishes Period "p0" with `startNumber` back at 1. The gateway used to take a DASH period's identity from the MPD's Period ID alone, so the restarted stream went into the period that held the old one. Lower numbers were backfilled as holes, higher ones were appended with timestamps running backwards, and the playlists spliced the two streams together. Segment URLs that name their period (ADR-0005) do not help when both streams share one.
+A period starts when the origin restarts its numbering (CONTEXT.md). An HLS source shows this as its media sequence going backwards. A DASH origin can restart inside the same Period ID, for example an encoder restart that republishes Period "p0" with `startNumber` back at 1. Taking a DASH period's identity from the MPD's Period ID alone would put the restarted stream into the period that holds the old one and splice the two together; segment URLs that name their period (ADR-0005) do not help when both streams share one.
 
-The DASH watcher now renames each origin Period to the gateway period its segments go to. A dynamic origin period has restarted when the gateway holds or has queued segments in its current gateway period and either:
+The DASH watcher therefore renames each origin Period to the gateway period its segments go to. A dynamic origin period has restarted when the gateway holds or has queued segments in its current gateway period and either:
 
 - one of its representations lists a highest segment number below the highest the gateway holds or has queued for it, because a live edge never moves backwards; or
 - the MPD's `availabilityStartTime` changed since the last MPD the watcher processed.
