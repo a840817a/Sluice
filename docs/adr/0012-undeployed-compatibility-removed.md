@@ -22,7 +22,7 @@ Names that operators, configs and clients see were renamed without keeping the o
 | `config.yaml` section `upstream:` | `origin:` |
 | Go type `UpstreamConfig`, field `Upstream` | `OriginConfig`, `Origin` |
 | `SLUICE_UPSTREAM_AUTH_HEADER`, `SLUICE_UPSTREAM_AUTH_VALUE` | `SLUICE_ORIGIN_AUTH_HEADER`, `SLUICE_ORIGIN_AUTH_VALUE` |
-| `upstream.mpd` in the channel directory, `vodUpstreamFile` | `origin.mpd`, `vodOriginFile` |
+| `upstream.mpd` in the channel directory, `vodUpstreamFile` | `origin.mpd`, `vodOriginFile` (since 2026-11-25 `store.OriginMPDFileName`) |
 | "upstream" in log and error text | "origin" |
 
 The channel directory's `origin.mpd` and each `periods/{period}/origin.mpd` share a name and live in different directories; both are the MPD the origin served. The ADR-0010 section above names the file as it was then, `upstream.mpd`. `max_retries_static`, `source_type`, the package name `internal/mpd` and `hls-source.json` keep their names, as does the license proxy's use of "upstream" for the license server.
