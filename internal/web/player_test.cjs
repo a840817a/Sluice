@@ -862,7 +862,8 @@ test('the controls stay readable on a bright frame and share one focus ring', ()
   // The shade is taller than the bar and darker at the bottom, without growing
   // the bar or taking the clicks above it.
   const shade = rule('#bottom-bar::before');
-  for (const part of ['height: 120px;', 'rgba(0,0,0,.85) 0%, transparent 100%', 'pointer-events: none;', 'z-index: -1;', 'position: absolute;']) {
+  for (const part of ['content: "";', 'position: absolute;', 'left: 0; right: 0; bottom: 0;', 'height: 120px;',
+    'linear-gradient(to top, rgba(0,0,0,.85) 0%, transparent 100%)', 'pointer-events: none;', 'z-index: -1;']) {
     assert.ok(shade.includes(part), part);
   }
   const bar = rule('#bottom-bar');
