@@ -73,12 +73,14 @@ export function groupChannels(data) {
  * Restart doubles as "start" on a stopped channel; a failed rebuild retries
  * with the same stopped ingest and recorded files; only a running VOD channel
  * has stored segments to export. Every action must be one the server offers.
+ * `remedy` marks an action that puts the channel right, which the card shows
+ * solid; an export is a choice, and looks like any other button.
  */
 function primaryAction(status, degraded) {
-  if (!status.running) return canDo(status, 'restart') ? { action: 'restart', label: '啟動' } : null;
-  if (status.mode === 'vod_failed' && canDo(status, 'transition_to_vod')) return { action: 'vod', label: '重試 VOD' };
-  if (degraded && canDo(status, 'restart')) return { action: 'restart', label: '重啟' };
-  if (canDo(status, 'export')) return { action: 'export', label: '匯出' };
+  if (!status.running) return canDo(status, 'restart') ? { action: 'restart', label: '啟動', remedy: true } : null;
+  if (status.mode === 'vod_failed' && canDo(status, 'transition_to_vod')) return { action: 'vod', label: '重試 VOD', remedy: true };
+  if (degraded && canDo(status, 'restart')) return { action: 'restart', label: '重啟', remedy: true };
+  if (canDo(status, 'export')) return { action: 'export', label: '匯出', remedy: false };
   return null;
 }
 
@@ -98,7 +100,12 @@ export function cardView(id, cfg, status) {
   };
 
   set('title', { text: cfg.title || id });
-  set('url', { text: cfg.source_url || '', attrs: { title: cfg.source_url || '' } });
+  // The line is too narrow for a whole URL: it shows the two parts that tell
+  // sources apart, and the tooltip has the rest.
+  const source = fmt.splitURL(cfg.source_url);
+  set('url', { attrs: { title: cfg.source_url || '' } });
+  set('urlHead', { text: source.head });
+  set('urlTail', { text: source.tail });
   set('id', { text: id });
 
   set('sourceBadge', { variant: { fixed: 'tag src', cls: fmt.sourceClass(cfg.source_type) }, text: fmt.sourceLabel(cfg.source_type) });
@@ -127,7 +134,7 @@ export function cardView(id, cfg, status) {
   // Play and edit are always on the card; the state may add one headline
   // action, and everything else lives in the "more" menu.
   const primary = primaryAction(status, degraded);
-  set('primaryBtn', { hidden: !primary });
+  set('primaryBtn', { hidden: !primary, variant: { fixed: 'btn', cls: primary && primary.remedy ? 'btn-main' : '' } });
   if (primary) set('primaryBtn', { attrs: { 'data-action': primary.action }, text: primary.label });
   const inMenu = action => action !== (primary && primary.action);
   const showRestart = status.running && canDo(status, 'restart') && inMenu('restart');
