@@ -233,7 +233,7 @@ export function renderCards(container, data) {
     container.textContent = '';
     // Still .empty, so the first render with channels removes it.
     const box = document.createElement('div');
-    box.className = 'empty empty-state';
+    box.className = 'empty state';
     const p = document.createElement('p');
     p.textContent = '還沒有頻道。新增一個 DASH 或 HLS 來源，gateway 就會開始擷取。';
     const add = document.createElement('button');

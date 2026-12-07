@@ -11,9 +11,12 @@ html, body {
   width: 100%; height: 100%;
   overflow: hidden;
   background: #000;
-  font-family: system-ui, -apple-system, sans-serif;
+  /* The admin UI's stack, so both pages set Chinese in the same face. */
+  font-family: "PingFang TC", "Noto Sans TC", system-ui, sans-serif;
   color: #fff;
 }
+/* A button takes the browser's own font unless told to take the page's. */
+button { font-family: inherit; }
 
 #wrap {
   position: relative;

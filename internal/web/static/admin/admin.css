@@ -213,7 +213,8 @@ input, select { font: inherit; }
   background: var(--surface-3); color: var(--text-2); border: 1px solid var(--border);
   text-decoration: none; transition: filter .15s;
 }
-.btn:hover { filter: brightness(1.15); }
+/* A button that cannot be pressed does not answer the pointer. */
+.btn:hover:not(:disabled) { filter: brightness(1.15); }
 .btn:disabled { opacity: .5; cursor: default; }
 .btn-lg { height: var(--h-lg); padding: 0 16px; font-size: var(--fs-md); }
 .btn-primary { background: var(--accent); color: var(--on-accent); border-color: transparent; font-weight: 600; }
@@ -232,12 +233,12 @@ input, select { font: inherit; }
 .menu {
   position: absolute; right: 0; top: calc(100% + 6px); z-index: 20;
   min-width: 180px; padding: 6px;
-  background: var(--surface-3); border: 1px solid var(--border); border-radius: 10px;
+  background: var(--surface-3); border: 1px solid var(--border); border-radius: var(--radius-md);
   box-shadow: 0 16px 40px rgba(0, 0, 0, .5);
   display: flex; flex-direction: column; gap: 2px;
 }
 .menu-item {
-  height: var(--h-md); padding: 0 10px; border: none; border-radius: 6px;
+  height: var(--h-md); padding: 0 10px; border: none; border-radius: var(--radius-sm);
   background: transparent; color: var(--text); font-size: var(--fs-md); text-align: left;
   cursor: pointer; white-space: nowrap;
 }
@@ -270,7 +271,6 @@ input, select { font: inherit; }
   grid-template-columns: repeat(auto-fill, minmax(var(--card-min-width), 1fr));
   gap: 16px; align-items: start;
 }
-#channelList > .empty { grid-column: 1 / -1; }
 
 /* A group's heading: a full-width row of the same grid as its cards. */
 .ch-group {
@@ -499,7 +499,7 @@ table.tracks .r { text-align: right; }
 }
 .segmented span {
   flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center;
-  height: var(--h-sm); padding: 0 10px; border-radius: 6px;
+  height: var(--h-sm); padding: 0 10px; border-radius: var(--radius-sm);
   font-size: var(--fs-md); color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .segmented label:hover span { color: var(--text); }
@@ -531,7 +531,7 @@ table.tracks .r { text-align: right; }
      box-sizing: border-box that padding becomes the box's minimum width, so
      the 16px below is ignored and the box renders 26px wide by 16px tall. */
   appearance: none; width: 16px; height: 16px; margin: 0; padding: 0; flex-shrink: 0;
-  border: 1px solid var(--field-border); border-radius: 4px; background: var(--surface-2); cursor: pointer;
+  border: 1px solid var(--field-border); border-radius: var(--radius-sm); background: var(--surface-2); cursor: pointer;
   display: grid; place-content: center;
 }
 .inline-checkbox.top input[type="checkbox"] { margin-top: 2px; }
@@ -676,14 +676,18 @@ table.tracks .r { text-align: right; }
   color: var(--text-muted); overflow-wrap: anywhere;
 }
 
-/* ── Empty and failed states of the channel list ── */
-.empty-state { grid-column: 1 / -1; display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 48px 16px; text-align: center; }
-.empty-state p { color: var(--text-muted); font-size: var(--fs-base); max-width: 520px; text-wrap: balance; }
-.empty-state.failed p { color: var(--danger-text); }
+/* ── What the channel list shows in place of cards ──
+ * Anything standing in for the cards is .empty, and goes when cards come. On
+ * its own it is a line of text: loading, or nothing matches the filter.
+ * .empty.state is the list with no channels or with none it could load: a
+ * sentence and a button. */
+.empty { grid-column: 1 / -1; color: var(--text-faint); font-size: var(--fs-base); padding: 24px 0; text-align: center; }
+.empty.state { display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 48px 16px; }
+.empty.state p { color: var(--text-muted); max-width: 520px; text-wrap: balance; }
+.empty.state.failed p { color: var(--danger-text); }
 
 /* ── Confirmation dialog ── */
 .confirm-body { display: flex; flex-direction: column; gap: 10px; font-size: var(--fs-base); color: var(--text-2); }
-.empty { color: var(--text-faint); font-size: var(--fs-base); padding: 24px 0; text-align: center; }
 
 /* ── Narrow screens ── */
 @media (max-width: 1100px) {

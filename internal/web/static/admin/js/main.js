@@ -56,7 +56,7 @@ function showLoadFailed(reason) {
   const list = document.getElementById('channelList');
   list.textContent = '';
   const box = document.createElement('div');
-  box.className = 'empty empty-state failed';
+  box.className = 'empty state failed';
   const p = document.createElement('p');
   fillError(p, '還拿不到頻道資料。gateway 恢復後會自動載入。', reason);
   const retry = document.createElement('button');
