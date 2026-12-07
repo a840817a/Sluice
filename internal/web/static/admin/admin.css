@@ -60,13 +60,12 @@
   /* Type scale. Steps at least 1px apart, so each one reads as a different
    * level; use these rather than a literal size. */
   --fs-xs: 11px;    /* tags, table headers, small labels */
-  --fs-sm: 12px;    /* hints, URLs, tile labels */
+  --fs-sm: 12px;    /* hints, URLs */
   --fs-md: 13px;    /* buttons, secondary lines, form labels */
   --fs-base: 14px;  /* body, inputs */
   --fs-lg: 16px;    /* card and drawer titles */
-  --fs-xl: 20px;    /* live figures, small page title */
+  --fs-xl: 20px;    /* live and summary figures, small page title */
   --fs-2xl: 24px;   /* page title, progress headline */
-  --fs-3xl: 28px;   /* summary tile figures */
 
   /* Three cards fit a 1440 window, two on a laptop. */
   --card-min-width: 440px;
@@ -108,14 +107,6 @@ input, select { font: inherit; }
   display: flex; align-items: center; justify-content: center;
 }
 .brand-name { font-family: var(--mono); font-size: var(--fs-base); font-weight: 500; letter-spacing: .12em; }
-.nav { display: flex; align-items: center; gap: 4px; }
-.nav-item {
-  display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px;
-  border-radius: var(--radius-md); font-size: var(--fs-base); font-weight: 500;
-  color: var(--text-muted); text-decoration: none;
-}
-.nav-item:hover { color: var(--text); background: var(--surface); }
-.nav-item.on { background: var(--surface-3); color: var(--accent); }
 .gw-status {
   display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; white-space: nowrap;
   border-radius: var(--radius-pill); border: 1px solid var(--border-subtle);
@@ -125,7 +116,12 @@ input, select { font: inherit; }
 .gw-status[data-state="err"] .gw-dot { background: var(--danger); }
 .gw-status[data-state="err"] { border-color: var(--danger-border); color: var(--danger-text); }
 .gw-sub { font-size: var(--fs-sm); font-weight: 400; color: var(--text-faint); }
-.logout-btn { background: none; border: none; cursor: pointer; }
+.logout-btn {
+  display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px;
+  border-radius: var(--radius-md); font-size: var(--fs-base); font-weight: 500;
+  color: var(--text-muted); background: none; border: none; cursor: pointer;
+}
+.logout-btn:hover { color: var(--text); background: var(--surface); }
 
 /* ── Login page ── */
 .login-wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px; }
@@ -146,31 +142,20 @@ input, select { font: inherit; }
 }
 
 /* ── Page head ── */
-.page-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.page-head { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 24px; }
 .page-head h1 { font-size: var(--fs-2xl); font-weight: 600; letter-spacing: -.01em; }
-.page-sub { font-size: var(--fs-base); color: var(--text-muted); margin-top: 4px; }
 
-/* ── Summary tiles ── */
-.tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
-.tile {
-  background: var(--surface); border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg); padding: 18px 20px;
-  display: flex; flex-direction: column; gap: 6px; min-width: 0;
+/* ── Summary ──
+ * The page's totals, on the heading's line: a figure, then what it counts. */
+.summary {
+  flex: 1; min-width: 0; list-style: none;
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 22px;
+  font-size: var(--fs-md); color: var(--text-muted);
 }
-.tile .k { font-size: var(--fs-sm); color: var(--text-faint); font-weight: 500; letter-spacing: .04em; }
-.tile .v { font-size: var(--fs-3xl); font-weight: 500; line-height: 1.15; }
-.tile .v .unit { font-size: var(--fs-md); color: var(--text-faint); }
-.tile .v.ok { color: var(--ok); }
-.tile .v.err { color: var(--danger); }
-.tile-sub { font-size: var(--fs-sm); color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tile-sub:empty { display: none; }
-.tile-link { font: inherit; color: inherit; text-align: left; cursor: pointer; }
-.tile-link:hover { border-color: var(--border); }
-.tile-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.tile[data-sum-tile="degraded"].alert { border-color: var(--danger-border); }
-/* Same specificity as .alert above, so it must stay below it to win. */
-.tile-link[data-sum-tile][aria-pressed="true"] { border-color: var(--danger); }
-.tile[data-sum-tile="degraded"].alert .tile-sub { color: var(--danger-text); }
+.summary li { display: flex; align-items: baseline; gap: 6px; white-space: nowrap; }
+.summary .fig { font-size: var(--fs-xl); font-weight: 500; color: var(--text); }
+.summary .fig.ok { color: var(--ok); }
+.summary .unit { font-size: var(--fs-md); color: var(--text-muted); }
 
 /* ── Toolbar ── */
 .toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -673,18 +658,19 @@ table.tracks tr:last-child td { border-bottom: none; }
 /* ── Narrow screens ── */
 @media (max-width: 1100px) {
   :root { --card-min-width: 360px; }
-  .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 760px) {
   :root { --card-min-width: 100%; }
   .topbar { gap: 8px; padding: 0 16px; }
-  .nav { display: none; }
   .gw-sub { display: none; }
   .logout-btn { width: 44px; height: 44px; padding: 0; justify-content: center; }
   .logout-label { display: none; }
   .content { padding: 16px; gap: 14px; }
-  .page-head h1 { font-size: var(--fs-xl); }
-  .page-sub { display: none; }
+  .page-head h1 { font-size: var(--fs-xl); flex: 1; }
+  /* The heading and the add button share the first line; the summary takes
+   * the next. It holds nothing to tab to, so this reordering moves no focus. */
+  .summary { order: 1; flex-basis: 100%; gap: 4px 16px; }
+  .summary .fig { font-size: var(--fs-lg); }
   .search { width: 100%; height: 44px; }
   .pill { height: 44px; padding: 0 16px; }
   .filters { overflow-x: auto; flex-wrap: nowrap; width: 100%; padding-bottom: 2px; }

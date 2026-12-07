@@ -3,7 +3,7 @@
 import * as api from './api.js';
 import { summarize } from './card-view.mjs';
 import { fillError, patchText, renderCards } from './cards.js';
-import { createPoller, markFilter, matchesFilter, nextFilter, summaryView } from './dashboard.mjs';
+import { createPoller, markFilter, matchesFilter, summaryView } from './dashboard.mjs';
 import * as forms from './forms.js';
 import * as exportsUI from './exports.js';
 import { initMenus } from './menu.js';
@@ -85,33 +85,34 @@ function setCount(key, text) {
   if (el && el.textContent !== text) el.textContent = text;
 }
 
-/** Fills the four tiles and the filter-chip counts from one poll's summary. */
+/**
+ * Writes "figure unit" text with the unit in its own element, so it can be set
+ * small without markup in the data.
+ */
+function setFigure(key, text) {
+  const el = document.querySelector(`[data-sum="${key}"]`);
+  if (el.dataset.v === text) return;
+  el.dataset.v = text;
+  const [num, unit] = text.split(' ');
+  el.textContent = '';
+  el.append(num);
+  if (unit) {
+    const u = document.createElement('span');
+    u.className = 'unit';
+    u.textContent = ` ${unit}`;
+    el.append(u);
+  }
+}
+
+/** Fills the summary and the filter-chip counts from one poll's summary. */
 function renderSummary(s) {
   const v = summaryView(s);
   setSum('total', v.total.text);
   setSum('running', v.running.text);
-  setSum('degraded', v.degraded.text);
-  setSum('degradedNames', v.degradedNames.text);
-  document.querySelector('[data-sum-tile="degraded"]').classList.toggle('alert', v.degraded.hot);
   document.querySelector('[data-sum="running"]').classList.toggle('ok', v.running.hot);
-  document.querySelector('[data-sum="degraded"]').classList.toggle('err', v.degraded.hot);
   document.querySelector('[data-filter="degraded"]').classList.toggle('none', !v['count.degraded'].hot);
-
-  const tp = document.querySelector('[data-sum="throughput"]');
-  // Split value and unit so the unit can be set small without markup in data.
-  const [num, unit] = v.throughput.text.split(' ');
-  if (tp.dataset.v !== v.throughput.text) {
-    tp.dataset.v = v.throughput.text;
-    tp.textContent = '';
-    tp.append(num);
-    if (unit) {
-      const u = document.createElement('span');
-      u.className = 'unit';
-      u.textContent = ` ${unit}`;
-      tp.append(u);
-    }
-  }
-  setSum('stored', v.stored.text);
+  setFigure('throughput', v.throughput.text);
+  setFigure('stored', v.stored.text);
 
   for (const chip of ['all', 'live', 'ingesting', 'vod', 'degraded', 'stopped']) {
     setCount(chip, v[`count.${chip}`].text);
@@ -166,18 +167,12 @@ function applyFilter() {
 
 function initFilters() {
   const chips = document.getElementById('filters');
-  const tile = document.getElementById('degradedTile');
-  const setFilter = name => {
-    activeFilter = name;
-    markFilter(chips.querySelectorAll('[data-filter]'), tile, name);
-    applyFilter();
-  };
   chips.addEventListener('click', e => {
     const btn = e.target.closest('[data-filter]');
-    if (btn) setFilter(nextFilter(activeFilter, btn.dataset.filter));
-  });
-  tile.addEventListener('click', () => {
-    setFilter(nextFilter(activeFilter, 'tile'));
+    if (!btn) return;
+    activeFilter = btn.dataset.filter;
+    markFilter(chips.querySelectorAll('[data-filter]'), activeFilter);
+    applyFilter();
   });
 
   const search = document.getElementById('search');
