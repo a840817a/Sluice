@@ -985,6 +985,9 @@ test('Home and End on the progress bar go to the start and the end of what can b
     assert.equal(press(key, mods), false, key);
   }
   assert.deepEqual(seeks, []);
+  // A seek range that cannot be read is a seek that did not happen.
+  page.player = { seekRange() { throw new Error('no range'); } };
+  assert.equal(press('End'), true); assert.deepEqual([seeks, shown], [[], []]);
   // With nothing loaded the key is still the bar's, and nothing else happens.
   page.playback = null;
   assert.equal(press('Home'), true); assert.deepEqual(shown, []);
