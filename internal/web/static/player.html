@@ -181,8 +181,8 @@ button { font-family: inherit; }
 #spinner.show { opacity: 1; }
 #spinner svg { width: 48px; height: 48px; animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
-#spinner-msg { display: none; color: rgba(255,255,255,.9); font-size: .9rem; text-shadow: 0 1px 3px rgba(0,0,0,.8); }
-#spinner.retrying #spinner-msg { display: block; }
+#spinner-msg { color: rgba(255,255,255,.9); font-size: .9rem; text-shadow: 0 1px 3px rgba(0,0,0,.8); }
+#spinner-msg:empty { display: none; }
 
 /* ── Error overlay ── */
 #error-box {
@@ -524,11 +524,11 @@ button { font-family: inherit; }
     <svg viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,.9)" stroke-width="2.5" stroke-linecap="round">
       <path d="M12 2a10 10 0 1 0 10 10"/>
     </svg>
-    <div id="spinner-msg">正在重新連線…</div>
+    <div id="spinner-msg" role="status"></div>
   </div>
 
   <!-- Error -->
-  <div id="error-box">
+  <div id="error-box" role="alert">
     <svg width="36" height="36" viewBox="0 0 24 24" fill="#fca5a5">
       <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/>
     </svg>
@@ -556,7 +556,7 @@ button { font-family: inherit; }
       <div id="start-overlay" aria-hidden="true">
         <svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
       </div>
-      <div id="seek-toast"></div>
+      <div id="seek-toast" role="status"></div>
       <!-- Shown in place of the video while it plays in the picture-in-picture window -->
       <div id="pip-placeholder">
         <svg viewBox="0 0 24 24"><path d="M19 11h-8v6h8v-6zm4 8V4.98C23 3.88 22.1 3 21 3H3c-1.1 0-2 .88-2 1.98V19c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2zm-2 .02H3V4.97h18v14.05z"/></svg>
@@ -583,21 +583,21 @@ button { font-family: inherit; }
       <div id="ctrl-row">
 
         <!-- Play / Pause -->
-        <button class="ibtn" id="btn-play" title="播放 / 暫停 (Space / K)">
+        <button class="ibtn" id="btn-play" aria-label="播放" title="播放 (Space / K)">
           <svg id="ico-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
           <svg id="ico-pause" viewBox="0 0 24 24" style="display:none"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
         </button>
 
         <!-- -10s / +10s -->
         <!-- A quarter arc over the top with the seconds under it; +10 mirrors the arc -->
-        <button class="ibtn" id="btn-back" title="-10 秒 (← / J)">
+        <button class="ibtn" id="btn-back" aria-label="倒退 10 秒" title="倒退 10 秒 (← / J)">
           <svg class="line" viewBox="0 0 24 24">
             <path d="M17.66 7.34A8 8 0 0 0 6.34 7.34"/>
             <path d="M6.34 3.84L6.34 7.34L9.84 7.34"/>
             <text x="12" y="19.5" text-anchor="middle" font-size="8.5" font-family="system-ui, sans-serif" font-weight="700">10</text>
           </svg>
         </button>
-        <button class="ibtn" id="btn-fwd"  title="+10 秒 (→ / L)">
+        <button class="ibtn" id="btn-fwd" aria-label="快轉 10 秒" title="快轉 10 秒 (→ / L)">
           <svg class="line" viewBox="0 0 24 24">
             <g transform="matrix(-1 0 0 1 24 0)">
               <path d="M17.66 7.34A8 8 0 0 0 6.34 7.34"/>
@@ -608,7 +608,7 @@ button { font-family: inherit; }
         </button>
 
         <!-- Live indicator; goes back to live when behind -->
-        <button class="ibtn" id="btn-live" title="直播中" style="display:none">
+        <button class="ibtn" id="btn-live" aria-label="直播中" title="直播中" style="display:none">
           <span class="ldot"></span>
           <span class="live-label">LIVE</span>
         </button>
@@ -620,7 +620,7 @@ button { font-family: inherit; }
 
         <!-- Volume -->
         <div id="vol-wrap">
-          <button class="ibtn" id="btn-mute" title="靜音 (M)">
+          <button class="ibtn" id="btn-mute" aria-label="靜音" title="靜音 (M)">
             <svg id="ico-vol" viewBox="0 0 24 24">
               <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>
             </svg>
@@ -641,7 +641,7 @@ button { font-family: inherit; }
         </div>
 
         <!-- Picture-in-picture (hidden until supported and loaded) -->
-        <button class="ibtn" id="btn-pip" title="子母畫面 (I)" style="display:none">
+        <button class="ibtn" id="btn-pip" aria-label="子母畫面" title="子母畫面 (I)" style="display:none">
           <svg id="ico-pip-enter" viewBox="0 0 24 24">
             <path d="M19 11h-8v6h8v-6zm4 8V4.98C23 3.88 22.1 3 21 3H3c-1.1 0-2 .88-2 1.98V19c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2zm-2 .02H3V4.97h18v14.05z"/>
           </svg>
@@ -651,7 +651,7 @@ button { font-family: inherit; }
         </button>
 
         <!-- Fullscreen -->
-        <button class="ibtn" id="btn-fs" title="全螢幕 (F)">
+        <button class="ibtn" id="btn-fs" aria-label="全螢幕" title="全螢幕 (F)">
           <svg id="ico-expand" viewBox="0 0 24 24">
             <path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/>
           </svg>
@@ -678,6 +678,7 @@ const wrap       = document.getElementById('wrap');
 const video      = document.getElementById('video');
 const overlay    = document.getElementById('overlay');
 const spinner    = document.getElementById('spinner');
+const spinnerMsg = document.getElementById('spinner-msg');
 const errorBox   = document.getElementById('error-box');
 const errorMsg   = document.getElementById('error-msg');
 const errorDetail = document.getElementById('error-detail');
@@ -781,7 +782,10 @@ function renderPlaybackEvent(event) {
         refreshMediaSessionActions();
       }
       spinner.classList.toggle('show', playbackState.busy || playbackState.loading);
-      spinner.classList.toggle('retrying', playbackState.retrying);
+      // Written only when it changes: the line is a live region, and writing
+      // the same words again would have them read out again.
+      const retryText = playbackState.retrying ? '正在重新連線…' : '';
+      if (spinnerMsg.textContent !== retryText) spinnerMsg.textContent = retryText;
       break;
     }
     case 'loaded':
@@ -936,9 +940,17 @@ async function togglePlay() {
   }
 }
 
+// A control's name is what it does now: a screen reader says it, and the
+// tooltip adds the shortcut.
+function nameControl(button, name, keys = '') {
+  button.setAttribute('aria-label', name);
+  button.title = keys ? `${name} (${keys})` : name;
+}
+
 function refreshPlayIcon() {
   icoPlay.style.display  = video.paused ? '' : 'none';
   icoPause.style.display = video.paused ? 'none' : '';
+  nameControl(btnPlay, video.paused ? '播放' : '暫停', 'Space / K');
   if (!video.paused) setStartOverlayVisible(false);
 }
 
@@ -1133,7 +1145,7 @@ function refreshTimeDisplay(pos, total) {
     // the edge, so "behind" on screen means liveSync has let go.
     const atEdge = behind <= LIVE_BEHIND_THRESHOLD;
     btnLive.classList.toggle('behind', !atEdge);
-    btnLive.title = atEdge ? '直播中' : '回到直播';
+    nameControl(btnLive, atEdge ? '直播中' : '回到直播');
     timeDisp.textContent = atEdge ? '' : `-${fmt(Math.round(behind))}`;
     return;
   }
@@ -1151,28 +1163,41 @@ function fmt(s) {
     : `${m}:${String(sec).padStart(2,'0')}`;
 }
 
-function seekFromPointer(clientX) {
-  const point = progressPoint(clientX);
-  if (!point) return;
-  if (!playback) return;
-  const { pct } = point;
+// Seeks to a fraction of what can be played: the seek range of a live channel,
+// the duration of a VOD. Reports whether it could.
+function seekToFraction(pct) {
+  if (!playback) return false;
   if (isLive) {
-    if (!player) return;
+    if (!player) return false;
     try {
       const sr = player.seekRange();
       playback.seek(sr.start + pct * (sr.end - sr.start));
     } catch (err) {
       console.warn('[progress seek failed]', err);
-      return;
+      return false;
     }
   } else {
     const duration = Number.isFinite(video.duration) ? video.duration : 0;
     playback.seek(pct * duration);
   }
-  progFill.style.width = `${pct * 100}%`;
-  progThumb.style.left = `${pct * 100}%`;
+  return true;
+}
+
+function seekFromPointer(clientX) {
+  const point = progressPoint(clientX);
+  if (!point || !seekToFraction(point.pct)) return;
+  progFill.style.width = `${point.pct * 100}%`;
+  progThumb.style.left = `${point.pct * 100}%`;
   updateProgressTooltip(clientX);
 }
+
+// Home and End are a slider's own keys: the start and the end of what can be
+// played. Only on the bar itself; elsewhere they stay the browser's.
+progWrap.addEventListener('keydown', e => {
+  if ((e.key !== 'Home' && e.key !== 'End') || e.ctrlKey || e.metaKey || e.altKey) return;
+  e.preventDefault();
+  if (seekToFraction(e.key === 'Home' ? 0 : 1)) showControls(false);
+});
 
 // rAF-throttled seek during drag to avoid setting currentTime per mousemove
 let pendingSeekX = null, rafSeekPending = false;
@@ -1251,6 +1276,7 @@ function refreshVolumeUI() {
   const muted = video.muted || video.volume === 0;
   icoVol.style.display   = muted ? 'none' : '';
   icoMuted.style.display = muted ? '' : 'none';
+  nameControl(btnMute, muted ? '取消靜音' : '靜音', 'M');
   if (!video.muted) volSlider.value = video.volume;
   if (!video.muted) setUnmuteHintVisible(false);
 }
@@ -1456,7 +1482,7 @@ function buildQualityMenu() {
   qualMenu.innerHTML = '';
 
   // Auto
-  const autoEl = makeQI('Auto', null);
+  const autoEl = makeQI('自動', null);
   autoEl.addEventListener('click', () => {
     abrEnabled = true;
     pinnedHeight = null;
@@ -1531,7 +1557,7 @@ function refreshQualityActive() {
     ? `畫質選單，已指定 ${pinnedHeight}p`
     : activeHeight ? `畫質選單，自動，目前 ${activeHeight}p` : '畫質選單，自動');
   const autoLabel = qualMenu.querySelector('.qi span');
-  if (autoLabel) autoLabel.textContent = activeHeight ? `Auto (${activeHeight}p)` : 'Auto';
+  if (autoLabel) autoLabel.textContent = activeHeight ? `自動 (${activeHeight}p)` : '自動';
   qualMenu.querySelectorAll('.qi').forEach((el, i) => {
     const selected = i === 0
       ? abrEnabled
@@ -1661,6 +1687,7 @@ function refreshFullscreenIcon() {
   const fs = !!fullscreenElement();
   icoExpand.style.display = fs ? 'none' : '';
   icoShrink.style.display = fs ? '' : 'none';
+  nameControl(btnFs, fs ? '離開全螢幕' : '全螢幕', 'F');
 }
 
 document.addEventListener('fullscreenchange', refreshFullscreenIcon);
@@ -1693,7 +1720,7 @@ function refreshPipButton() {
   const active = inPip();
   icoPipEnter.style.display = active ? 'none' : '';
   icoPipExit.style.display  = active ? '' : 'none';
-  btnPip.title = active ? '結束子母畫面 (I)' : '子母畫面 (I)';
+  nameControl(btnPip, active ? '結束子母畫面' : '子母畫面', 'I');
 }
 
 async function togglePip() {

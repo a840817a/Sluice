@@ -432,17 +432,23 @@ const classList = () => {
 
 test('the spinner shows while loading or stalled, with a line of text once a load is being retried', () => {
   const spinner = { classList: classList() };
+  const writes = [];
+  const spinnerMsg = { text: '', get textContent() { return this.text; }, set textContent(v) { writes.push(v); this.text = v; } };
   const page = pageFunctions(['renderPlaybackEvent'], {
-    spinner, playbackState: {}, isLive: false, pipReady: false, btnLive: { style: {} },
+    spinner, spinnerMsg, playbackState: {}, isLive: false, pipReady: false, btnLive: { style: {} },
     refreshPipButton() {}, refreshMediaSessionActions() {}, refreshPlayIcon() {}, showControls() {},
   });
   const state = more => page.renderPlaybackEvent({ type: 'state', state: { live: false, ready: false, busy: false, loading: false, retrying: false, ...more } });
   state({ loading: true });
-  assert.deepEqual([...spinner.classList.set], ['show']);
+  assert.deepEqual([[...spinner.classList.set], spinnerMsg.text], [['show'], '']);
   state({ loading: true, retrying: true });
-  assert.deepEqual([...spinner.classList.set].sort(), ['retrying', 'show']);
+  assert.deepEqual([[...spinner.classList.set], spinnerMsg.text], [['show'], '正在重新連線…']);
+  // The line is a live region: the same words are not written twice, or they
+  // would be read out twice.
+  state({ loading: true, retrying: true });
+  assert.deepEqual(writes, ['正在重新連線…']);
   state({});
-  assert.deepEqual([...spinner.classList.set], []);
+  assert.deepEqual([[...spinner.classList.set], spinnerMsg.text], [[], '']);
   state({ busy: true });
   assert.deepEqual([...spinner.classList.set], ['show']);
   // A pause leaves the spinner to the state that came with it: a reload goes on while paused.
@@ -450,9 +456,8 @@ test('the spinner shows while loading or stalled, with a line of text once a loa
   page.renderPlaybackEvent({ type: 'pause' });
   assert.deepEqual([...spinner.classList.set], ['show']);
   const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
-  assert.match(html, /<div id="spinner-msg">正在重新連線…<\/div>/);
-  assert.match(html, /#spinner-msg \{ display: none;/);
-  assert.match(html, /#spinner\.retrying #spinner-msg \{ display: block; \}/);
+  assert.match(html, /<div id="spinner-msg" role="status"><\/div>/);
+  assert.match(html, /#spinner-msg:empty \{ display: none; \}/);
 });
 
 test('an error shows its sentence, the cause as small print, and clears both when playback recovers', () => {
@@ -881,10 +886,125 @@ test('the controls stay readable on a bright frame and share one focus ring', ()
   // Every control is inside #wrap, where the ring applies.
   const body = html.slice(html.indexOf('<body'));
   assert.ok(body.search(/<(button|input|a) |tabindex=/) > body.indexOf('<div id="wrap">'));
-  // The quality menu fits "Auto (1080p)" on one line, and a finger gets full rows.
+  // The quality menu fits "自動 (1080p)" on one line, and a finger gets full rows.
   assert.ok(rule('#qual-menu').includes('min-width: 150px;'));
   assert.ok(rule('.qi').includes('white-space: nowrap;'));
   assert.match(css, /@media \(pointer: coarse\) \{\n  \.qi \{ min-height: 44px; \}\n\}/);
+});
+
+// A fake button that records the name a screen reader and the tooltip would give.
+const namedButton = () => ({ label: null, title: null, style: {}, setAttribute(name, value) { if (name === 'aria-label') this.label = value; } });
+const named = b => [b.label, b.title];
+
+test('each control is named for what it does now, with its shortcut in the tooltip', () => {
+  const [btnPlay, btnMute, btnFs, btnPip, btnLive] = [0, 0, 0, 0, 0].map(namedButton);
+  btnLive.classList = classList();
+  const icon = () => ({ style: {} });
+  const now = { fullscreen: null, pip: false };
+  const page = pageFunctions(['nameControl', 'refreshPlayIcon', 'refreshVolumeUI', 'refreshFullscreenIcon', 'refreshPipButton', 'refreshTimeDisplay'], {
+    btnPlay, btnMute, btnFs, btnPip, btnLive, icoPlay: icon(), icoPause: icon(), icoVol: icon(), icoMuted: icon(),
+    icoExpand: icon(), icoShrink: icon(), icoPipEnter: icon(), icoPipExit: icon(), volSlider: {}, timeDisp: {},
+    video: { paused: true, muted: false, volume: 1, currentTime: 100 }, isLive: true, LIVE_BEHIND_THRESHOLD: 10,
+    player: { seekRange: () => ({ start: 0, end: 105 }) }, fmt: String,
+    setStartOverlayVisible() {}, setUnmuteHintVisible() {},
+    fullscreenElement: () => now.fullscreen, pipAvailable: () => true, inPip: () => now.pip,
+  });
+  page.refreshPlayIcon(); assert.deepEqual(named(btnPlay), ['播放', '播放 (Space / K)']);
+  page.video.paused = false;
+  page.refreshPlayIcon(); assert.deepEqual(named(btnPlay), ['暫停', '暫停 (Space / K)']);
+  page.refreshVolumeUI(); assert.deepEqual(named(btnMute), ['靜音', '靜音 (M)']);
+  page.video.muted = true;
+  page.refreshVolumeUI(); assert.deepEqual(named(btnMute), ['取消靜音', '取消靜音 (M)']);
+  // Volume zero shows the muted icon, so the name goes with it.
+  page.video.muted = false; page.video.volume = 0;
+  page.refreshVolumeUI(); assert.deepEqual(named(btnMute), ['取消靜音', '取消靜音 (M)']);
+  page.refreshFullscreenIcon(); assert.deepEqual(named(btnFs), ['全螢幕', '全螢幕 (F)']);
+  now.fullscreen = {};
+  page.refreshFullscreenIcon(); assert.deepEqual(named(btnFs), ['離開全螢幕', '離開全螢幕 (F)']);
+  page.refreshPipButton(); assert.deepEqual(named(btnPip), ['子母畫面', '子母畫面 (I)']);
+  now.pip = true;
+  page.refreshPipButton(); assert.deepEqual(named(btnPip), ['結束子母畫面', '結束子母畫面 (I)']);
+  // The live button has no shortcut: at the edge it is an indicator, behind it a way back.
+  page.refreshTimeDisplay(0, 0); assert.deepEqual(named(btnLive), ['直播中', '直播中']);
+  page.video.currentTime = 50;
+  page.refreshTimeDisplay(0, 0); assert.deepEqual(named(btnLive), ['回到直播', '回到直播']);
+});
+
+test('the markup names every control before any script runs, and marks what is announced', () => {
+  const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
+  const buttons = [...html.matchAll(/<button class="ibtn" id="([\w-]+)"([^>]*)>/g)];
+  assert.deepEqual(buttons.map(b => b[1]), ['btn-play', 'btn-back', 'btn-fwd', 'btn-live', 'btn-mute', 'qual-btn', 'btn-pip', 'btn-fs']);
+  const names = {};
+  for (const [, id, attrs] of buttons) {
+    const label = attrs.match(/aria-label="([^"]+)"/), title = attrs.match(/title="([^"]+)"/);
+    assert.ok(label && title, id);
+    names[id] = [label[1], title[1]];
+  }
+  assert.deepEqual(names, {
+    'btn-play': ['播放', '播放 (Space / K)'], 'btn-back': ['倒退 10 秒', '倒退 10 秒 (← / J)'],
+    'btn-fwd': ['快轉 10 秒', '快轉 10 秒 (→ / L)'], 'btn-live': ['直播中', '直播中'],
+    'btn-mute': ['靜音', '靜音 (M)'], 'qual-btn': ['畫質選單', '畫質'],
+    'btn-pip': ['子母畫面', '子母畫面 (I)'], 'btn-fs': ['全螢幕', '全螢幕 (F)'],
+  });
+  // The seek buttons say what the seek toast says.
+  const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
+  assert.ok(script.includes('`倒退 ${-total} 秒`') && script.includes('`快轉 ${total} 秒`'));
+  // An error interrupts; the seek and volume toast and the retry line wait their turn.
+  assert.match(html, /<div id="error-box" role="alert">/);
+  assert.match(html, /<div id="seek-toast" role="status"><\/div>/);
+  // The menu speaks the page's language.
+  assert.ok(script.includes("makeQI('自動', null)") && script.includes("activeHeight ? `自動 (${activeHeight}p)` : '自動'"));
+  assert.ok(!/['`]Auto\b/.test(script));
+});
+
+test('Home and End on the progress bar go to the start and the end of what can be played', () => {
+  let handler;
+  const seeks = [], shown = [];
+  const page = pageFunctions(['seekToFraction'], {
+    isLive: false, video: { duration: 120 }, player: { seekRange: () => ({ start: 300, end: 420 }) },
+    playback: { seek: to => seeks.push(to) }, console: { warn() {} },
+    progWrap: { addEventListener: (type, fn) => { assert.equal(type, 'keydown'); handler = fn; } },
+    showControls: lock => shown.push(lock),
+  });
+  const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
+  const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
+  vm.runInContext(script.match(/progWrap\.addEventListener\('keydown', e => \{[\s\S]*?\n\}\);\n/)[0], page);
+  const press = (key, mods = {}) => {
+    let prevented = false;
+    handler({ key, ctrlKey: false, metaKey: false, altKey: false, ...mods, preventDefault() { prevented = true; } });
+    return prevented;
+  };
+  assert.equal(press('Home'), true); assert.equal(press('End'), true);
+  assert.deepEqual(seeks.splice(0), [0, 120]); assert.deepEqual(shown.splice(0), [false, false]);
+  // A live channel's bar spans its seek range; End is the live edge.
+  page.isLive = true;
+  press('Home'); press('End');
+  assert.deepEqual(seeks.splice(0), [300, 420]); shown.length = 0;
+  // Other keys and modified ones are not the bar's.
+  for (const [key, mods] of [['ArrowLeft', {}], ['PageUp', {}], ['Home', { metaKey: true }], ['End', { ctrlKey: true }], ['Home', { altKey: true }]]) {
+    assert.equal(press(key, mods), false, key);
+  }
+  assert.deepEqual(seeks, []);
+  // A seek range that cannot be read is a seek that did not happen.
+  page.player = { seekRange() { throw new Error('no range'); } };
+  assert.equal(press('End'), true); assert.deepEqual([seeks, shown], [[], []]);
+  // With nothing loaded the key is still the bar's, and nothing else happens.
+  page.playback = null;
+  assert.equal(press('Home'), true); assert.deepEqual(shown, []);
+});
+
+test('a drag on the progress bar still seeks to the fraction under the pointer', () => {
+  const seeks = [], tips = [];
+  const progFill = { style: {} }, progThumb = { style: {} };
+  const page = pageFunctions(['seekToFraction', 'seekFromPointer'], {
+    isLive: false, video: { duration: 200 }, playback: { seek: to => seeks.push(to) }, progFill, progThumb,
+    progressPoint: x => (x < 0 ? null : { pct: x / 1000 }), updateProgressTooltip: x => tips.push(x),
+  });
+  page.seekFromPointer(250);
+  assert.deepEqual([seeks, progFill.style.width, progThumb.style.left, tips], [[50], '25%', '25%', [250]]);
+  page.seekFromPointer(-1);
+  page.playback = null; page.seekFromPointer(500);
+  assert.deepEqual([seeks, progFill.style.width, tips], [[50], '25%', [250]]);
 });
 
 test("the player sets its text in the admin UI's font stack", () => {
