@@ -1087,6 +1087,78 @@ test('a channel is degraded only while running, in a failed VOD build or with a 
   }
 });
 
+test('channels are grouped: needing attention first, then running, then stopped, each by id', () => {
+  const { groupChannels } = cardViewModule;
+  const err = { source_error: { stage: 's', message: 'm' } };
+  const ch = status => ({ config: {}, status });
+  const data = {
+    z: ch({ running: true, mode: 'live' }),
+    b: ch({ running: false, mode: 'live', progress: err }),
+    m: ch({ running: true, mode: 'vod_failed' }),
+    a: ch({ running: true, mode: 'vod' }),
+    c: ch({ running: true, mode: 'live', progress: err }),
+    y: ch({ running: false }),
+  };
+  const groups = groupChannels(data);
+  assert.deepEqual(plain(groups), [
+    { key: 'attention', label: '需要處理', ids: ['c', 'm'] },
+    { key: 'running', label: '運作中', ids: ['a', 'z'] },
+    { key: 'stopped', label: '已停止', ids: ['b', 'y'] },
+  ]);
+
+  // A group with no channel is left out, so no heading stands over nothing.
+  assert.deepEqual(groupChannels({ a: data.a, y: data.y }).map(g => g.key), ['running', 'stopped']);
+  assert.deepEqual(groupChannels({}), []);
+
+  // Each card carries its group's key, which the filter counts headings by.
+  for (const g of groups) {
+    for (const id of g.ids) assert.equal(cardView(id, {}, data[id].status).root.group, g.key, id);
+  }
+});
+
+test('placing the list moves only what is out of place, and leaves other children after it', () => {
+  const list = fakeEl();
+  const cards = domHarness('cards.js', { document: {}, imports: { './card-view.mjs': cardViewModule, './format.mjs': fmt } });
+  const [head, a, b, c, note] = ['head', 'a', 'b', 'c', 'note'].map(name => Object.assign(fakeEl(), { name }));
+  const names = () => list.children.map(e => e.name);
+  let moves = [];
+  const insert = list.insertBefore;
+  list.insertBefore = (n, ref) => { moves.push(n.name); insert(n, ref); };
+
+  // The first placing puts in everything, ahead of a child it does not manage.
+  list.appendChild(note);
+  cards.placeInOrder(list, [head, a, b, c]);
+  assert.deepEqual(names(), ['head', 'a', 'b', 'c', 'note']);
+
+  // Nothing changed: nothing moves, so a focused button keeps its focus.
+  moves = [];
+  cards.placeInOrder(list, [head, a, b, c]);
+  assert.deepEqual(moves, []);
+
+  // One card goes to the front: that card moves and no other.
+  cards.placeInOrder(list, [head, c, a, b]);
+  assert.deepEqual(names(), ['head', 'c', 'a', 'b', 'note']);
+  assert.deepEqual(moves, ['c']);
+
+  // That card goes back down: again it alone moves, neither the cards it
+  // passes nor the child it lands in front of.
+  moves = [];
+  cards.placeInOrder(list, [head, a, b, c]);
+  assert.deepEqual(names(), ['head', 'a', 'b', 'c', 'note']);
+  assert.deepEqual([...new Set(moves)], ['c']);
+
+  // The same when it lands in front of a placed card rather than at the end.
+  cards.placeInOrder(list, [head, c, a, b]);
+  moves = [];
+  cards.placeInOrder(list, [head, a, c, b]);
+  assert.deepEqual(names(), ['head', 'a', 'c', 'b', 'note']);
+  assert.deepEqual([...new Set(moves)], ['c']);
+
+  // A node no longer placed ends up after the ones that are.
+  cards.placeInOrder(list, [a, b]);
+  assert.deepEqual(names().slice(0, 2), ['a', 'b']);
+});
+
 test('the allow-holes row shows when holes can be overridden, and stays while allowed holes remain', () => {
   const { allowHolesRowVisible } = exportDrawer;
   const holes = [{ rep_id: 'v', count: 1 }];

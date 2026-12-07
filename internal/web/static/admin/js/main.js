@@ -2,7 +2,7 @@
 
 import * as api from './api.js';
 import { summarize } from './card-view.mjs';
-import { fillError, renderCards } from './cards.js';
+import { fillError, patchText, renderCards } from './cards.js';
 import { createPoller, markFilter, matchesFilter, nextFilter, summaryView } from './dashboard.mjs';
 import * as forms from './forms.js';
 import * as exportsUI from './exports.js';
@@ -124,11 +124,13 @@ let query = '';
 /**
  * Hides cards that fail the active chip or the search box. Cards carry their
  * keys as data attributes, written by cards.js on every render, so this never
- * needs the payload and can run on every keystroke.
+ * needs the payload and can run on every keystroke. A group's heading counts
+ * the cards showing under it, and hides when there are none.
  */
 function applyFilter() {
   const list = document.getElementById('channelList');
   let shown = 0;
+  const shownIn = {};
   list.querySelectorAll('.ch-card').forEach(card => {
     const ok = matchesFilter({
       mode: card.dataset.mode,
@@ -136,7 +138,14 @@ function applyFilter() {
       search: card.dataset.search || '',
     }, activeFilter, query);
     card.hidden = !ok;
-    if (ok) shown++;
+    if (!ok) return;
+    shown++;
+    shownIn[card.dataset.group] = (shownIn[card.dataset.group] || 0) + 1;
+  });
+  list.querySelectorAll('.ch-group').forEach(head => {
+    const n = shownIn[head.dataset.group] || 0;
+    head.hidden = n === 0;
+    patchText(head.querySelector('.n'), n);
   });
 
   // "No match" is distinct from "no channels": the latter is rendered by

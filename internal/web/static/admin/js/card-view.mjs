@@ -42,6 +42,32 @@ export function isDegraded(status) {
   return !!(status.running && (mode === 'vod_failed' || status.progress?.source_error));
 }
 
+/** The groups the channel list is laid out in, in the order they are shown. */
+const GROUPS = [
+  { key: 'attention', label: '需要處理' },
+  { key: 'running', label: '運作中' },
+  { key: 'stopped', label: '已停止' },
+];
+
+/** The group a channel's card sits in. */
+function groupOf(status) {
+  if (!status.running) return 'stopped';
+  return isDegraded(status) ? 'attention' : 'running';
+}
+
+/**
+ * The channel list as groups, in display order: [{ key, label, ids }]. What
+ * needs someone comes first, so a problem is on screen without scrolling or
+ * filtering, and stopped channels come last. Ids are sorted within a group; a
+ * group with no channel is left out.
+ */
+export function groupChannels(data) {
+  const ids = Object.keys(data).sort();
+  return GROUPS
+    .map(g => ({ ...g, ids: ids.filter(id => groupOf(data[id].status || {}) === g.key) }))
+    .filter(g => g.ids.length > 0);
+}
+
 /**
  * The one action a channel's state calls for, or null when it is fine as it is.
  * Restart doubles as "start" on a stopped channel; a failed rebuild retries
@@ -61,8 +87,8 @@ function primaryAction(status, degraded) {
  *
  * refs maps a data-f name to what to write there: text, hidden, attrs (a null
  * value removes the attribute), variant (the variable class beside fixed
- * ones) and cls (the whole class name). root holds the card element's filter
- * and search keys and its state classes.
+ * ones) and cls (the whole class name). root holds the card element's filter,
+ * group and search keys and its state classes.
  */
 export function cardView(id, cfg, status) {
   const refs = {};
@@ -135,6 +161,7 @@ export function cardView(id, cfg, status) {
     root: {
       mode: !status.running ? 'stopped' : mode,
       degraded: degraded ? '1' : '',
+      group: groupOf(status),
       search: `${cfg.title || ''} ${cfg.source_url || ''} ${id}`.toLowerCase(),
       classes: { degraded, stopped: !status.running },
     },
