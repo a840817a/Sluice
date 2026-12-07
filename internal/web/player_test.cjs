@@ -960,8 +960,10 @@ test('the markup names every control before any script runs, and marks what is a
   assert.match(html, /<div id="error-box" role="alert">/);
   assert.match(html, /<div id="seek-toast" role="status"><\/div>/);
   // The menu speaks the page's language.
-  assert.ok(script.includes("makeQI('自動', null)") && script.includes("activeHeight ? `自動 (${activeHeight}p)` : '自動'"));
-  assert.ok(!/['`]Auto\b/.test(script));
+  const qualitySource = fs.readFileSync(`${__dirname}/static/player/quality.mjs`, 'utf8');
+  assert.ok(qualitySource.includes("activeHeight ? `自動 (${activeHeight}p)` : '自動'"));
+  assert.ok(qualitySource.includes('`畫質選單，已指定 ${pinned}p`'));
+  assert.ok(!/['`]Auto\b/.test(script) && !/['`]Auto\b/.test(qualitySource));
 });
 
 test('Home and End on the progress bar go to the start and the end of what can be played', () => {
@@ -1298,4 +1300,66 @@ test('Quality preference: a height the current tracks do not offer turns ABR off
   assert.deepEqual(h.player.selections, []);
   assert.equal(h.quality.view().pinned, true);
   assert.equal(h.storage.map.get(QKEY), '1080');
+});
+
+// Through createPlayback: the module is wired to the lifecycle, not just correct.
+const qualityEvents = h => h.events.filter(e => e.type === 'quality');
+
+test('playback emits the quality view before loaded, and restores a saved height', async t => {
+  const { createPlayback } = await playbackModule;
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'error', () => {});
+  const clock = new Clock(), player = new Player(), video = new Video(), events = [];
+  player.tracks = ladder();
+  const storage = mapStorage({ [QKEY]: '1080' });
+  const playback = createPlayback({
+    player, video, clock, quality: { storage, key: QKEY },
+    context: { dragging: () => false, hidden: () => false },
+    source: async () => ({ manifestURL: '/channel/master.m3u8', drmServers: {} }),
+    onEvent: event => events.push(event),
+  });
+  t.after(() => playback.dispose());
+  await playback.start();
+  const types = events.map(e => e.type);
+  assert.ok(types.indexOf('quality') >= 0 && types.indexOf('quality') < types.indexOf('loaded'));
+  assert.deepEqual(player.selections.map(s => [s.track.id, s.clearBuffer]), [[3, false]]);
+  const view = events.findLast(e => e.type === 'quality').view;
+  assert.equal(view.pinned, true);
+  assert.equal(view.badge, '1080');
+});
+
+test('chooseQuality waits for a reconnect to finish loading, and applies at once otherwise', async t => {
+  const h = await harness(t);
+  h.player.tracks = ladder();
+  await h.playback.start();
+  h.playback.chooseQuality(1080);
+  assert.deepEqual(h.player.selections.map(s => [s.track.id, s.clearBuffer, s.safeMargin]), [[3, true, 3]]);
+  assert.equal(qualityEvents(h).at(-1).view.badge, '1080');
+  h.player.selections.length = 0;
+  const reload = deferred();
+  h.player.loadHandler = async () => { await reload.promise; };
+  h.player.emit('error', { severity: 2, code: 1001 });
+  await settle(); await h.clock.advance(5000);
+  assert.equal(h.state().phase, 'recovering');
+  h.playback.chooseQuality(480);
+  assert.deepEqual(h.player.selections, []);
+  reload.resolve(); await settle(); await h.clock.advance(5000);
+  assert.equal(h.state().phase, 'ready');
+  assert.deepEqual(h.player.selections.map(s => [s.track.id, s.clearBuffer]), [[1, false]]);
+});
+
+test('the player events that change the quality view produce one, until dispose', async t => {
+  const h = await harness(t);
+  h.player.tracks = ladder();
+  await h.playback.start();
+  for (const type of ['trackschanged', 'adaptation', 'variantchanged']) {
+    const before = qualityEvents(h).length;
+    h.player.emit(type);
+    assert.equal(qualityEvents(h).length, before + 1, type);
+  }
+  await h.playback.dispose();
+  const after = qualityEvents(h).length;
+  for (const type of ['trackschanged', 'adaptation', 'variantchanged']) h.player.emit(type);
+  h.playback.chooseQuality(720);
+  assert.equal(qualityEvents(h).length, after);
 });
