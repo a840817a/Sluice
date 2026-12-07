@@ -429,6 +429,11 @@ func TestAdminFieldErrorBody(t *testing.T) {
 	if got := body(w); w.Code != http.StatusBadRequest || got.Field != "source_url" || got.Code != "unsupported_scheme" {
 		t.Errorf("create with a file URL = %d %+v, want 400 source_url/unsupported_scheme", w.Code, got)
 	}
+	// The form leaves this check to the server, so it has to name the field.
+	w = f.admin(http.MethodPost, "/admin/api/channels", map[string]any{"id": "bad", "source_url": ""})
+	if got := body(w); w.Code != http.StatusBadRequest || got.Field != "source_url" || got.Code != "required" {
+		t.Errorf("create without a source URL = %d %+v, want 400 source_url/required", w.Code, got)
+	}
 
 	f.createChannel("c", liveChannel())
 	w = f.admin(http.MethodPut, "/admin/api/channels/c", map[string]any{"source_url": "ftp://example.com/a.m3u8"})

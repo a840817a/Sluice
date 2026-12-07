@@ -179,14 +179,17 @@ export function cardView(id, cfg, status) {
   };
 }
 
-/** One row of the per-track table: { refs } over the track row template. */
+/**
+ * One track of the per-track table: { refs } over the track row template.
+ * detail says what the track is, in one line: its type, its spec and its
+ * language or name, leaving out what the manifest did not give.
+ */
 export function trackRowView(t) {
+  const spec = fmt.trackSpec(t);
   return {
     refs: {
       repId: { text: t.rep_id },
-      mediaType: { text: fmt.mediaLabel(t.media_type) },
-      spec: { text: fmt.trackSpec(t) },
-      language: { text: t.language || t.name || '—' },
+      detail: { text: [fmt.mediaLabel(t.media_type), spec === '—' ? '' : spec, t.language || t.name].filter(Boolean).join(' · ') },
       published: { text: fmt.int(t.published) },
       committed: { text: fmt.int(t.committed) },
       expired: { text: fmt.int(t.expired) },

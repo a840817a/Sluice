@@ -74,7 +74,7 @@ func TestIntake(t *testing.T) {
 		{name: "file scheme", run: create(Config{SourceURL: "file:///etc/passwd"}),
 			err: &fieldErr{errkind.Invalid, "source_url", "unsupported_scheme", 0}},
 		{name: "empty url", run: create(Config{}),
-			err: &fieldErr{errkind.Invalid, "source_url", "unsupported_scheme", 0}},
+			err: &fieldErr{errkind.Invalid, "source_url", "required", 0}},
 		{name: "no host", run: create(Config{SourceURL: "http://"}),
 			err: &fieldErr{errkind.Invalid, "source_url", "missing_host", 0}},
 		{name: "unknown source type", run: create(Config{SourceURL: url, SourceType: "rtmp"}),

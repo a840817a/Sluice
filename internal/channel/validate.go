@@ -3,6 +3,7 @@ package channel
 import (
 	"fmt"
 	"net/url"
+	"strings"
 
 	"github.com/a840817a/sluice/internal/cenc"
 	"github.com/a840817a/sluice/internal/errkind"
@@ -114,10 +115,14 @@ func validateKeyMode(s string) error {
 		fmt.Sprintf("key_mode must be %q or %q", KeyModePassthrough, KeyModeDecrypt))
 }
 
-// validateSourceURL ensures the URL is well-formed and uses http or https only.
-// This prevents SSRF via file://, ftp://, or internal metadata endpoints.
-// The field carries the HLS playlist URL for HLS channels too.
+// validateSourceURL ensures the URL is given, is well-formed and uses http or
+// https only. This prevents SSRF via file://, ftp://, or internal metadata
+// endpoints. The field carries the HLS playlist URL for HLS channels too.
 func validateSourceURL(rawURL string) error {
+	if strings.TrimSpace(rawURL) == "" {
+		return errkind.Field(errkind.Invalid, "required", "source_url", 0,
+			"source_url: source_url is required")
+	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return errkind.Field(errkind.Invalid, "invalid_url", "source_url", 0,
