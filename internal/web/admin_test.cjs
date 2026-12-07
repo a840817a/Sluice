@@ -1124,7 +1124,7 @@ test('the summary adds up what running channels move and hold', () => {
   );
 });
 
-test('channels are grouped: needing attention first, then running, then stopped, each by id', () => {
+test('channels are grouped: needing attention first, then healthy, then stopped, each by id', () => {
   const { groupChannels } = cardViewModule;
   const err = { source_error: { stage: 's', message: 'm' } };
   const ch = status => ({ config: {}, status });
@@ -1139,12 +1139,12 @@ test('channels are grouped: needing attention first, then running, then stopped,
   const groups = groupChannels(data);
   assert.deepEqual(plain(groups), [
     { key: 'attention', label: '需要處理', ids: ['c', 'm'] },
-    { key: 'running', label: '運作中', ids: ['a', 'z'] },
+    { key: 'healthy', label: '正常', ids: ['a', 'z'] },
     { key: 'stopped', label: '已停止', ids: ['b', 'y'] },
   ]);
 
   // A group with no channel is left out, so no heading stands over nothing.
-  assert.deepEqual(groupChannels({ a: data.a, y: data.y }).map(g => g.key), ['running', 'stopped']);
+  assert.deepEqual(groupChannels({ a: data.a, y: data.y }).map(g => g.key), ['healthy', 'stopped']);
   assert.deepEqual(groupChannels({}), []);
 
   // Each card carries its group's key, which the filter counts headings by.
