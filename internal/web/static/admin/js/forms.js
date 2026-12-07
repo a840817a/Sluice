@@ -241,6 +241,11 @@ export function openAdd() {
   openDrawer('addOverlay');
 }
 
+/**
+ * Closing keeps what was typed, on purpose: Escape or a click outside the
+ * drawer must not throw away a half-filled channel. Only a channel that was
+ * created empties the form.
+ */
 function closeAdd() {
   addSession.close();
   closeDrawer('addOverlay');

@@ -148,6 +148,18 @@ for (const nextID of ['b', 'a']) test(`saving A cannot close a new edit session 
   h.calls[1].resolve({}); await next;
 });
 
+test('closing the add drawer keeps its draft; only a created channel empties the form', async () => {
+  const h = formsDom(); h.ctx.openAdd();
+  h.ctx.closeAdd();
+  assert.equal(h.node('addOverlay').classList.contains('open'), false);
+  assert.equal(h.node('addForm').resets, 0, 'closed: what was typed is still there');
+  h.ctx.openAdd();
+  assert.equal(h.node('addForm').resets, 0, 'and reopening does not clear it either');
+  const pending = h.submit('addForm');
+  h.calls[0].resolve({ id: 'created' }); await pending;
+  assert.equal(h.node('addForm').resets, 1);
+});
+
 test('old create response does not reset or close a reopened add drawer', async () => {
   const h = formsDom(); h.ctx.openAdd();
   const pending = h.submit('addForm');
