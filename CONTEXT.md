@@ -30,6 +30,10 @@ _Avoid_: Channel mode (for a player's viewing state)
 What a channel offers to players: its tracks, the protocols it can be served as, and the DASH manifest or HLS playlists rendered from them for gateway playback or local playback.
 _Avoid_: Output, manifest (for both protocols)
 
+**Quality preference**:
+A viewer's choice of how one channel plays in their browser: automatic, or one height the player keeps to through reconnects, Period changes and later visits to that channel.
+_Avoid_: Pinned track, fixed quality, ABR setting
+
 ## Timeline
 
 **Period**:
