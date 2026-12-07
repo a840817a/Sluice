@@ -109,7 +109,13 @@ phone sends, and `Input.dispatchKeyEvent` takes `modifiers` and `autoRepeat`.
 Tap two to five times at 120 to 300 ms apart, with the controls shown and
 hidden, in the middle of the screen and low enough to land on the bars. The
 iOS Simulator's Safari opens the stub at `127.0.0.1` and shows what an iPhone
-does differently, such as its native fullscreen.
+does differently, such as its native fullscreen. Leaving that fullscreen pauses
+the video, and the order of events depends on how: ✕ sends `pause`, then
+`webkitendfullscreen` a few ms later, then a second `pause` about 400 ms on; a
+swipe down sends `webkitendfullscreen` first and `pause` about 250 ms on. Check
+both, and that a pause made inside fullscreen is still a pause after leaving.
+In the simulator a tap on hidden controls only shows them, so tap the page's
+fullscreen button within three seconds of a load or while the video is paused.
 
 To time a start, poll until `video.currentTime` advances. `playing` is no
 measure: Shaka buffers by setting the playback rate to 0, so `playing` fires
