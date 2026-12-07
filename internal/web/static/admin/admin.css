@@ -52,6 +52,15 @@
   --radius-pill: 999px;
   --shadow-drawer: -24px 0 48px rgba(0, 0, 0, .5);
 
+  /* Control heights; use these rather than a literal height. Compact: a
+   * filter pill, a button in a list row. Regular: a card's buttons, the search
+   * box, a header row. Form: a field, the main button of a drawer or the
+   * page. On a phone, whatever is tapped is --h-touch tall. */
+  --h-sm: 28px;
+  --h-md: 32px;
+  --h-lg: 36px;
+  --h-touch: 44px;
+
   /* System fonts only: the gateway serves no font files and the admin UI must
    * work without reaching the internet. */
   --font: "PingFang TC", "Noto Sans TC", system-ui, sans-serif;
@@ -91,6 +100,13 @@ body {
 button { font: inherit; color: inherit; }
 input, select { font: inherit; }
 
+/* ── Keyboard focus ──
+ * One ring for whatever has the focus. The search box and a segmented choice
+ * draw it on the box around the control, which itself shows nothing. */
+:focus-visible,
+.search:focus-within,
+.segmented input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+
 /* ── Shell ── */
 .shell { display: flex; flex-direction: column; min-height: 100vh; }
 
@@ -108,7 +124,7 @@ input, select { font: inherit; }
 }
 .brand-name { font-family: var(--mono); font-size: var(--fs-base); font-weight: 500; letter-spacing: .12em; }
 .gw-status {
-  display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; white-space: nowrap;
+  display: flex; align-items: center; gap: 8px; height: var(--h-md); padding: 0 12px; white-space: nowrap;
   border-radius: var(--radius-pill); border: 1px solid var(--border-subtle);
   font-size: var(--fs-md); font-weight: 500;
 }
@@ -117,7 +133,7 @@ input, select { font: inherit; }
 .gw-status[data-state="err"] { border-color: var(--danger-border); color: var(--danger-text); }
 .gw-sub { font-size: var(--fs-sm); font-weight: 400; color: var(--text-faint); }
 .logout-btn {
-  display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px;
+  display: flex; align-items: center; gap: 8px; height: var(--h-lg); padding: 0 12px;
   border-radius: var(--radius-md); font-size: var(--fs-base); font-weight: 500;
   color: var(--text-muted); background: none; border: none; cursor: pointer;
 }
@@ -131,10 +147,6 @@ input, select { font: inherit; }
   display: flex; flex-direction: column; gap: 16px;
 }
 .login-card h1 { font-size: var(--fs-xl); font-weight: 600; }
-.login-err {
-  padding: 8px 12px; border-radius: var(--radius-md); font-size: var(--fs-md);
-  color: var(--danger-text); background: var(--danger-bg); border: 1px solid var(--danger-border);
-}
 
 .content {
   flex: 1; min-width: 0; padding: 28px 36px 40px;
@@ -160,7 +172,7 @@ input, select { font: inherit; }
 /* ── Toolbar ── */
 .toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .search {
-  display: flex; align-items: center; gap: 8px; height: 34px; width: 300px;
+  display: flex; align-items: center; gap: 8px; height: var(--h-md); width: 300px;
   padding: 0 12px; border-radius: var(--radius-md);
   background: var(--surface); border: 1px solid var(--field-border); color: var(--text-faint);
 }
@@ -172,38 +184,42 @@ input, select { font: inherit; }
 .search input::placeholder { color: var(--text-faint); }
 .filters { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .pill {
-  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px;
+  display: inline-flex; align-items: center; gap: 6px; height: var(--h-sm); padding: 0 12px;
   border-radius: var(--radius-pill); font-size: var(--fs-md); font-weight: 500;
   color: var(--text-muted); border: 1px solid var(--border); background: var(--surface);
   cursor: pointer; white-space: nowrap;
 }
 .pill:hover { color: var(--text); }
 .pill .n { color: var(--text-faint); font-variant-numeric: tabular-nums; }
-.pill.on { background: var(--text); color: var(--bg); border-color: var(--text); }
-.pill.on .n { color: var(--text-ghost); }
+/* The filter in force is the pill whose aria-pressed is true. */
+.pill[aria-pressed="true"] { background: var(--text); color: var(--bg); border-color: var(--text); }
+.pill[aria-pressed="true"] .n { color: var(--text-ghost); }
 .pill-err { color: var(--danger); border-color: var(--danger-border); }
 .pill-err .n { color: var(--danger); }
-.pill-err.on { background: var(--danger); border-color: var(--danger); color: var(--bg); }
-.pill-err.on .n { color: var(--danger-bg); }
+/* Pointed at, it lightens as any pill does, and stays red. */
+.pill-err:hover { color: var(--danger-text); border-color: var(--danger-edge); }
+.pill-err:hover .n { color: var(--danger-text); }
+.pill-err[aria-pressed="true"] { background: var(--danger); border-color: var(--danger); color: var(--bg); }
+.pill-err[aria-pressed="true"] .n { color: var(--danger-bg); }
 /* Nothing degraded: an ordinary pill, so red keeps meaning "act on this". */
-.pill-err.none:not(.on) { color: var(--text-muted); border-color: var(--border); }
-.pill-err.none:not(.on) .n { color: var(--text-faint); }
+.pill-err.none:not([aria-pressed="true"]) { color: var(--text-muted); border-color: var(--border); }
+.pill-err.none:not([aria-pressed="true"]) .n { color: var(--text-faint); }
 
 /* ── Buttons ── */
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  height: 32px; padding: 0 13px; border-radius: var(--radius-md);
+  height: var(--h-md); padding: 0 13px; border-radius: var(--radius-md);
   font-size: var(--fs-md); font-weight: 500; white-space: nowrap; cursor: pointer;
   background: var(--surface-3); color: var(--text-2); border: 1px solid var(--border);
   text-decoration: none; transition: filter .15s;
 }
 .btn:hover { filter: brightness(1.15); }
 .btn:disabled { opacity: .5; cursor: default; }
-.btn-lg { height: 36px; padding: 0 16px; font-size: var(--fs-md); }
+.btn-lg { height: var(--h-lg); padding: 0 16px; font-size: var(--fs-md); }
 .btn-primary { background: var(--accent); color: var(--on-accent); border-color: transparent; font-weight: 600; }
 .btn-primary.btn-destructive { background: var(--danger); }
 .btn-play { color: var(--accent); background: var(--accent-bg); border-color: var(--accent-border); }
-.btn-icon { width: 32px; padding: 0; color: var(--text-faint); background: transparent; border-color: transparent; }
+.btn-icon { width: var(--h-md); padding: 0; color: var(--text-faint); background: transparent; border-color: transparent; }
 .btn-icon:hover { background: var(--surface-3); color: var(--text); }
 /* A card's headline action when it puts the channel right (start, restart,
  * retry). Not amber or red: those say something is wrong, and this is the
@@ -221,11 +237,11 @@ input, select { font: inherit; }
   display: flex; flex-direction: column; gap: 2px;
 }
 .menu-item {
-  height: 34px; padding: 0 10px; border: none; border-radius: 6px;
+  height: var(--h-md); padding: 0 10px; border: none; border-radius: 6px;
   background: transparent; color: var(--text); font-size: var(--fs-md); text-align: left;
   cursor: pointer; white-space: nowrap;
 }
-.menu-item:hover, .menu-item:focus-visible { background: var(--border); outline: none; }
+.menu-item:hover, .menu-item:focus-visible { background: var(--border); }
 .menu-item.danger { color: var(--danger-text); }
 .menu-item.danger:hover, .menu-item.danger:focus-visible { background: var(--danger-bg); }
 .menu-sep { height: 1px; margin: 4px 0; background: var(--border); }
@@ -347,17 +363,20 @@ progress.prog-bar.done::-moz-progress-bar { background: var(--track-fill-done); 
 }
 .prog-meta > span:empty { display: none; }
 
-/* ── Errors ── */
-.ch-source-err {
-  padding: 10px 12px; border-radius: var(--radius-md);
-  background: var(--danger-bg); border: 1px solid var(--danger-border); color: var(--danger-text);
+/* ── Notes ──
+ * A message in a box, in one of two tones. .err reports a failure or something
+ * that cannot be undone: the source is down, a key was rejected, an Export
+ * failed, a delete takes the data with it. .warn is about a channel that is
+ * still working: a segment error, a VOD a restart may lose data from, a
+ * decrypt warning, a save that restarts the channel. Those can mean lost
+ * data, so they get a box rather than footnote-sized grey text. */
+.note {
+  padding: 10px 12px; border: 1px solid; border-radius: var(--radius-md);
   font-size: var(--fs-md); overflow-wrap: anywhere;
 }
-.purge-warning {
-  margin-top: 12px; padding: 10px 12px; border-radius: var(--radius-md);
-  background: var(--danger-bg); border: 1px solid var(--danger-border); color: var(--danger-text);
-  font-size: var(--fs-md); font-weight: 600;
-}
+.note.err  { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger-text); }
+.note.warn { background: var(--warn-bg);   border-color: var(--warn-border);   color: var(--warn-text); }
+
 .ch-keys { font-size: var(--fs-md); }
 .ch-key-ids { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-faint); margin: 6px 0; }
 .ch-keys-form { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; width: 100%; }
@@ -367,19 +386,7 @@ progress.prog-bar.done::-moz-progress-bar { background: var(--track-fill-done); 
   border: 1px solid var(--field-border); border-radius: var(--radius-md);
   background: var(--surface-2); color: var(--text);
 }
-.ch-keys-form textarea:focus, .field textarea:focus {
-  outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(56, 189, 248, .18);
-}
-/* Warnings on a channel that is still working (a segment error, a VOD that a
- * restart may lose data from, a decrypt warning). They can mean lost data, so
- * they get a box rather than footnote-sized grey text. .is-error marks the ones
- * that report a failure outright: a rejected key, a failed Export. */
-.ch-seg-err {
-  padding: 8px 12px; border-radius: var(--radius-md);
-  background: var(--warn-bg); border: 1px solid var(--warn-border); color: var(--warn-text);
-  font-size: var(--fs-md); overflow-wrap: anywhere;
-}
-.ch-seg-err.is-error { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger-text); }
+.ch-keys-form textarea:focus, .field textarea:focus { border-color: var(--accent); }
 
 /* ── Live pulse ── */
 .dot {
@@ -443,7 +450,7 @@ table.tracks tr:last-child td { border-bottom: none; }
 .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .field label { font-size: var(--fs-md); color: var(--text-muted); font-weight: 500; display: flex; align-items: center; }
 .field input, .field select, .header-row input {
-  height: 36px; padding: 0 12px;
+  height: var(--h-lg); padding: 0 12px;
   border: 1px solid var(--field-border); border-radius: var(--radius-md);
   font-size: var(--fs-base); width: 100%;
   background: var(--surface-2); color: var(--text);
@@ -454,9 +461,7 @@ table.tracks tr:last-child td { border-bottom: none; }
  * or they fall back to the browser's own grey. */
 .field input::placeholder, .header-row input::placeholder,
 .field textarea::placeholder, .ch-keys-form textarea::placeholder { color: var(--text-faint); }
-.field input:focus, .field select:focus, .header-row input:focus {
-  outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(56, 189, 248, .18);
-}
+.field input:focus, .field select:focus, .header-row input:focus { border-color: var(--accent); }
 .field select { appearance: none; padding-right: 32px;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%238b98a8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
   background-repeat: no-repeat; background-position: right 10px center; }
@@ -484,7 +489,7 @@ table.tracks tr:last-child td { border-bottom: none; }
 }
 .segmented span {
   flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center;
-  height: 28px; padding: 0 10px; border-radius: 6px;
+  height: var(--h-sm); padding: 0 10px; border-radius: 6px;
   font-size: var(--fs-md); color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .segmented label:hover span { color: var(--text); }
@@ -492,7 +497,6 @@ table.tracks tr:last-child td { border-bottom: none; }
   background: var(--accent-bg); color: var(--accent); font-weight: 600;
   box-shadow: inset 0 0 0 1px var(--accent-border);
 }
-.segmented input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 1px; }
 .segmented input:disabled { cursor: default; }
 .segmented:has(input:disabled) { opacity: .6; }
 .segmented:has(input:disabled) label:hover span { color: var(--text-muted); }
@@ -526,26 +530,19 @@ table.tracks tr:last-child td { border-bottom: none; }
   content: ""; width: 5px; height: 9px; border-right: 2.5px solid var(--on-accent);
   border-bottom: 2.5px solid var(--on-accent); transform: rotate(45deg) translate(-1px, -1px);
 }
-.inline-checkbox input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .field .inline-checkbox { font-size: var(--fs-md); color: var(--text-muted); font-weight: 500; }
-
-.restart-note {
-  display: none; padding: 10px 12px; border-radius: var(--radius-md);
-  background: var(--warn-bg); border: 1px solid var(--warn-border); color: var(--warn); font-size: var(--fs-md);
-}
-.restart-note.on { display: block; }
 
 /* ── Header rows ── */
 .headers-section { display: flex; flex-direction: column; }
 .header-row { display: grid; grid-template-columns: 1fr 1.6fr 30px; gap: 8px; align-items: center; margin-bottom: 8px; }
-.header-row input { height: 32px; font-family: var(--mono); font-size: var(--fs-md); }
+.header-row input { height: var(--h-md); font-family: var(--mono); font-size: var(--fs-md); }
 .btn-remove {
   background: none; border: none; color: var(--text-faint); cursor: pointer;
-  display: flex; align-items: center; justify-content: center; height: 32px; border-radius: var(--radius-md);
+  display: flex; align-items: center; justify-content: center; height: var(--h-md); border-radius: var(--radius-md);
 }
 .btn-remove:hover { color: var(--danger); background: var(--danger-bg); }
 .btn-add-header {
-  align-self: flex-start; height: 30px; padding: 0 12px;
+  align-self: flex-start; height: var(--h-md); padding: 0 12px;
   background: none; border: 1px dashed var(--border); color: var(--accent);
   border-radius: var(--radius-md); font-size: var(--fs-md); cursor: pointer;
 }
@@ -578,8 +575,8 @@ table.tracks tr:last-child td { border-bottom: none; }
   padding: 16px 28px; border-top: 1px solid var(--border-subtle); background: var(--surface-2);
 }
 .foot-actions { display: flex; gap: 8px; }
-.drawer .btn { height: 36px; padding: 0 16px; font-size: var(--fs-md); }
-.drawer .btn-icon { width: 30px; height: 30px; padding: 0; }
+.drawer .btn { height: var(--h-lg); padding: 0 16px; font-size: var(--fs-md); }
+.drawer .btn-icon { width: var(--h-md); height: var(--h-md); padding: 0; }
 
 /* A confirmation: the same markup as a drawer, centred and only as tall as
  * its content. */
@@ -606,7 +603,7 @@ table.tracks tr:last-child td { border-bottom: none; }
 .export-meta { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: var(--fs-sm); color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .export-meta > span:empty { display: none; }
 .export-btns { display: flex; flex-wrap: wrap; gap: 8px; }
-.export-btns .btn { height: 28px; }
+.export-btns .btn { height: var(--h-sm); }
 .btn-danger-text { color: var(--danger-text); }
 
 .orphan-exports {
@@ -642,7 +639,7 @@ table.tracks tr:last-child td { border-bottom: none; }
 .toast.err { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger-text); }
 .toast-text { flex: 1; min-width: 0; padding-top: 2px; overflow-wrap: anywhere; display: flex; flex-direction: column; }
 .toast-close {
-  flex-shrink: 0; width: 28px; height: 28px; margin: -2px -2px -2px 0;
+  flex-shrink: 0; width: var(--h-sm); height: var(--h-sm); margin: -2px -2px -2px 0;
   display: flex; align-items: center; justify-content: center;
   background: none; border: none; border-radius: var(--radius-sm); color: inherit; cursor: pointer;
 }
@@ -676,7 +673,6 @@ table.tracks tr:last-child td { border-bottom: none; }
 
 /* ── Confirmation dialog ── */
 .confirm-body { display: flex; flex-direction: column; gap: 10px; font-size: var(--fs-base); color: var(--text-2); }
-.confirm-body .warn { padding: 10px 12px; border-radius: var(--radius-md); background: var(--warn-bg); border: 1px solid var(--warn-border); color: var(--warn-text); }
 .empty { color: var(--text-faint); font-size: var(--fs-base); padding: 24px 0; text-align: center; }
 
 /* ── Narrow screens ── */
@@ -687,7 +683,7 @@ table.tracks tr:last-child td { border-bottom: none; }
   :root { --card-min-width: 100%; }
   .topbar { gap: 8px; padding: 0 16px; }
   .gw-sub { display: none; }
-  .logout-btn { width: 44px; height: 44px; padding: 0; justify-content: center; }
+  .logout-btn { width: var(--h-touch); height: var(--h-touch); padding: 0; justify-content: center; }
   .logout-label { display: none; }
   .content { padding: 16px; gap: 14px; }
   .page-head h1 { font-size: var(--fs-xl); flex: 1; }
@@ -695,14 +691,16 @@ table.tracks tr:last-child td { border-bottom: none; }
    * the next. It holds nothing to tab to, so this reordering moves no focus. */
   .summary { order: 1; flex-basis: 100%; gap: 4px 16px; }
   .summary .fig { font-size: var(--fs-lg); }
-  .search { width: 100%; height: 44px; }
-  .pill { height: 44px; padding: 0 16px; }
-  .filters { overflow-x: auto; flex-wrap: nowrap; width: 100%; padding-bottom: 2px; }
-  .ch-actions .btn { height: 44px; flex: 1; }
-  .export-btns .btn { height: 44px; flex: 1; }
+  .search { width: 100%; height: var(--h-touch); }
+  .pill { height: var(--h-touch); padding: 0 16px; }
+  /* The row scrolls sideways, which clips whatever its pills draw outside
+   * it. The padding is room for their focus ring; the margin takes it back. */
+  .filters { overflow-x: auto; flex-wrap: nowrap; width: calc(100% + 8px); margin: -4px; padding: 4px 4px 6px; }
+  .ch-actions .btn { height: var(--h-touch); flex: 1; }
+  .export-btns .btn { height: var(--h-touch); flex: 1; }
   .ch-actions .spacer { display: none; }
   .ch-actions .menu-wrap { flex: 1; display: flex; }
-  .menu-item { height: 44px; }
+  .menu-item { height: var(--h-touch); }
   .live-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .grid-2 { grid-template-columns: 1fr; }
   .drawer-head, .drawer-body, .drawer-foot { padding-left: 16px; padding-right: 16px; }
@@ -712,26 +710,26 @@ table.tracks tr:last-child td { border-bottom: none; }
   .field input, .field input.mono, .field select, .field textarea, .header-row input,
   .search input, .ch-keys-form textarea { font-size: 16px; }
 
-  /* Touch targets: 44px tall at least. */
-  .btn, .drawer .btn { min-height: 44px; }
-  .btn-icon, .drawer .btn-icon, .btn-remove { width: 44px; height: 44px; }
-  .field input, .field select, .header-row input { height: 44px; }
-  .segmented span { height: 36px; }
-  .header-row { grid-template-columns: 1fr 1.6fr 44px; }
-  .btn-add-header { height: 44px; }
-  .inline-checkbox { min-height: 44px; }
-  .ch-keys summary, .ch-exports summary, .ch-tracks summary, .export-limits summary { min-height: 44px; }
+  /* Touch targets: --h-touch tall at least. */
+  .btn, .drawer .btn { min-height: var(--h-touch); }
+  .btn-icon, .drawer .btn-icon, .btn-remove { width: var(--h-touch); height: var(--h-touch); }
+  .field input, .field select, .header-row input { height: var(--h-touch); }
+  .segmented span { height: var(--h-lg); }
+  .header-row { grid-template-columns: 1fr 1.6fr var(--h-touch); }
+  .btn-add-header { height: var(--h-touch); }
+  .inline-checkbox { min-height: var(--h-touch); }
+  .ch-keys summary, .ch-exports summary, .ch-tracks summary, .export-limits summary { min-height: var(--h-touch); }
   .gw-name { display: none; }
   .toast { left: 16px; right: 16px; bottom: 16px; max-width: none; }
-  .toast-close { width: 44px; height: 44px; margin: -12px -8px -12px 0; }
+  .toast-close { width: var(--h-touch); height: var(--h-touch); margin: -12px -8px -12px 0; }
   .form-error { padding-left: 16px; padding-right: 16px; }
 }
 /* The narrowest phones: four action buttons do not fit a row, so 更多
  * becomes an icon-only button (its aria-label keeps the name). */
 @media (max-width: 360px) {
   .ch-actions .btn { padding: 0 10px; }
-  .ch-actions .menu-wrap { flex: 0 0 44px; }
-  .ch-actions .btn-more { width: 44px; padding: 0; }
+  .ch-actions .menu-wrap { flex: 0 0 var(--h-touch); }
+  .ch-actions .btn-more { width: var(--h-touch); padding: 0; }
   .more-label { display: none; }
 }
 

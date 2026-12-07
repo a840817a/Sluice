@@ -161,11 +161,12 @@ export function matchesFilter({ mode, degraded, search }, filter, query) {
 }
 
 /**
- * Shows which filter is active: the chip named `name` gets `on`. `pills` are
- * the elements carrying data-filter. The only function here that writes the DOM.
+ * Shows which filter is active: the chip named `name` is the pressed one, to
+ * the stylesheet and to a screen reader alike. `pills` are the elements
+ * carrying data-filter. The only function here that writes the DOM.
  */
 export function markFilter(pills, name) {
-  for (const b of pills) b.classList.toggle('on', b.dataset.filter === name);
+  for (const b of pills) b.setAttribute('aria-pressed', String(b.dataset.filter === name));
 }
 
 /**

@@ -256,7 +256,7 @@ var loginTmpl = template.Must(template.New("login").Parse(`<!DOCTYPE html>
       <span class="brand-name">SLUICE</span>
     </div>
     <h1>後台登入</h1>
-    {{if .Error}}<p class="login-err" role="alert">{{.Error}}</p>{{end}}
+    {{if .Error}}<p class="note err" role="alert">{{.Error}}</p>{{end}}
     <div class="field">
       <label for="username">帳號</label>
       <input id="username" name="username" autocomplete="username" required value="{{.Username}}"{{if not .Username}} autofocus{{end}}>

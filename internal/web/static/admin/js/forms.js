@@ -306,10 +306,8 @@ function refreshRestartNote() {
   const note = document.getElementById('editRestartNote');
   if (changed.length) {
     note.textContent = `儲存後會重啟此頻道（${changed.map(fieldLabel).join('、')} 已變更），播放會短暫中斷。`;
-    note.classList.add('on');
-  } else {
-    note.classList.remove('on');
   }
+  note.hidden = changed.length === 0;
 }
 
 /**
@@ -351,7 +349,7 @@ function closeEdit() {
   editSession.close();
   editingID = null;
   editingCfg = null;
-  document.getElementById('editRestartNote').classList.remove('on');
+  document.getElementById('editRestartNote').hidden = true;
   closeDrawer('editOverlay');
 }
 
