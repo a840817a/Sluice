@@ -175,9 +175,78 @@ test('initial load retries with backoff and reports failure without reconnecting
   }
   await started;
   assert.equal(h.state().phase, 'failed');
-  assert.match(h.events.findLast(e => e.type === 'error').message, /origin offline/);
+  assert.deepEqual(h.events.findLast(e => e.type === 'error'),
+    { type: 'error', message: '影片載入失敗，請稍後再試。', detail: 'origin offline' });
   assert.equal(h.player.unloads, 0);
   assert.equal(h.clock.timers.size, 0);
+});
+
+test('the first load reports that it is loading, and that it is retrying once an attempt failed', async t => {
+  const h = await harness(t), second = deferred();
+  h.video.playHandler = () => new Promise(() => {}); // autoplay never settles: loading must end without it
+  h.player.loadHandler = async attempt => { if (attempt === 1) throw new Error('offline'); await second.promise; };
+  assert.equal(h.events.length, 0);
+  h.playback.start(); await settle();
+  // The first attempt failed and the second waits for its delay.
+  assert.deepEqual([h.state().loading, h.state().retrying, h.state().busy], [true, true, false]);
+  await h.clock.advance(1000);
+  assert.deepEqual([h.state().loading, h.state().retrying], [true, true]);
+  second.resolve(); await settle();
+  assert.deepEqual([h.state().phase, h.state().loading, h.state().retrying], ['starting', false, false]);
+  // A page that goes away between two attempts is no longer loading or retrying.
+  const gone = await harness(t);
+  gone.player.loadHandler = async () => { throw new Error('offline'); };
+  gone.playback.start(); await settle();
+  assert.equal(gone.state().retrying, true);
+  await gone.playback.dispose();
+  assert.deepEqual([gone.state().phase, gone.state().loading, gone.state().retrying], ['disposed', false, false]);
+});
+
+test('a load that needs no retry never says it is retrying', async t => {
+  const h = await harness(t), load = deferred();
+  h.player.loadHandler = () => load.promise;
+  const started = h.playback.start(); await settle();
+  assert.deepEqual([h.state().loading, h.state().retrying], [true, false]);
+  load.resolve(); await started;
+  assert.ok(h.events.filter(e => e.type === 'state').every(e => !e.state.retrying));
+  assert.equal(h.state().loading, false);
+});
+
+test('a failed first load stops loading and retrying', async t => {
+  const h = await harness(t);
+  h.player.loadHandler = async () => { throw new Error('origin offline'); };
+  const started = h.playback.start(); await settle(); await h.clock.advance(15000); await started;
+  assert.deepEqual([h.state().phase, h.state().loading, h.state().retrying], ['failed', false, false]);
+  // The error reaches the page after the state that takes the spinner away.
+  const last = h.events.findLast(e => e.type === 'error');
+  assert.equal(h.events.slice(0, h.events.indexOf(last)).findLast(e => e.type === 'state').state.loading, false);
+});
+
+test('a source with nothing to play fails at once with its own words', async t => {
+  const { SourceUnavailable } = await playbackModule;
+  const h = await harness(t, { source: async () => { throw new SourceUnavailable('找不到這個頻道，或頻道已停止。'); } });
+  await h.playback.start();
+  assert.equal(h.player.loads.length, 0);
+  assert.deepEqual(h.events.findLast(e => e.type === 'error'),
+    { type: 'error', message: '找不到這個頻道，或頻道已停止。', detail: '' });
+  assert.deepEqual([h.state().phase, h.state().loading], ['failed', false]);
+  // Any other source failure is a load failure, with the cause as small print.
+  const other = await harness(t, { source: async () => { throw new Error('health 回應沒有 manifest_url'); } });
+  await other.playback.start();
+  assert.deepEqual(other.events.findLast(e => e.type === 'error'),
+    { type: 'error', message: '影片載入失敗，請稍後再試。', detail: 'health 回應沒有 manifest_url' });
+});
+
+test('a reload after an error counts as loading until it is over', async t => {
+  const h = await harness(t), reload = deferred();
+  await h.playback.start();
+  assert.equal(h.state().loading, false);
+  h.player.loadHandler = async attempt => { if (attempt === 2) throw new Error('offline'); await reload.promise; };
+  h.player.emit('error', { severity: 2 });
+  await h.clock.advance(1000);
+  assert.deepEqual([h.state().phase, h.state().loading, h.state().retrying], ['recovering', true, true]);
+  await h.clock.advance(1000); reload.resolve(); await settle();
+  assert.deepEqual([h.state().phase, h.state().loading, h.state().retrying], ['ready', false, false]);
 });
 
 test('runtime recovery stops after six attempts and shows a retryable error', async t => {
@@ -342,6 +411,82 @@ test('pointer release applies its final position before a queued frame', () => {
   context.scheduleSeek(800);
   listeners.pointerup({ pointerId: 1, clientX: 900 }); frame();
   assert.deepEqual(seeks, [900]);
+});
+
+// Runs functions of the page by name against fakes of what they touch.
+function pageFunctions(names, globals) {
+  const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
+  const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
+  const context = vm.createContext(globals);
+  for (const name of names) {
+    const at = script.match(new RegExp(`\\n(async )?function ${name}\\(`)).index;
+    vm.runInContext(script.slice(at, script.indexOf('\n}\n', at) + 3), context);
+  }
+  return context;
+}
+const classList = () => {
+  const set = new Set();
+  return { set, add: n => set.add(n), remove: n => set.delete(n), contains: n => set.has(n),
+    toggle: (n, on) => { on ? set.add(n) : set.delete(n); } };
+};
+
+test('the spinner shows while loading or stalled, with a line of text once a load is being retried', () => {
+  const spinner = { classList: classList() };
+  const page = pageFunctions(['renderPlaybackEvent'], {
+    spinner, playbackState: {}, isLive: false, pipReady: false, btnLive: { style: {} },
+    refreshPipButton() {}, refreshMediaSessionActions() {}, refreshPlayIcon() {}, showControls() {},
+  });
+  const state = more => page.renderPlaybackEvent({ type: 'state', state: { live: false, ready: false, busy: false, loading: false, retrying: false, ...more } });
+  state({ loading: true });
+  assert.deepEqual([...spinner.classList.set], ['show']);
+  state({ loading: true, retrying: true });
+  assert.deepEqual([...spinner.classList.set].sort(), ['retrying', 'show']);
+  state({});
+  assert.deepEqual([...spinner.classList.set], []);
+  state({ busy: true });
+  assert.deepEqual([...spinner.classList.set], ['show']);
+  // A pause leaves the spinner to the state that came with it: a reload goes on while paused.
+  state({ loading: true });
+  page.renderPlaybackEvent({ type: 'pause' });
+  assert.deepEqual([...spinner.classList.set], ['show']);
+  const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
+  assert.match(html, /<div id="spinner-msg">正在重新連線…<\/div>/);
+  assert.match(html, /#spinner-msg \{ display: none;/);
+  assert.match(html, /#spinner\.retrying #spinner-msg \{ display: block; \}/);
+});
+
+test('an error shows its sentence, the cause as small print, and clears both when playback recovers', () => {
+  const errorBox = { classList: classList() }, errorMsg = {}, errorDetail = {}, btnRetry = {};
+  const page = pageFunctions(['renderPlaybackEvent', 'showError', 'hideError'], {
+    errorBox, errorMsg, errorDetail, btnRetry, setStartOverlayVisible() {},
+    setQualityMenuOpen() {}, volWrap: { classList: classList() },
+  });
+  page.renderPlaybackEvent({ type: 'error', message: '影片載入失敗，請稍後再試。', detail: 'Shaka Error 1001' });
+  assert.deepEqual([errorMsg.textContent, errorDetail.textContent, btnRetry.hidden, errorBox.classList.contains('show')],
+    ['影片載入失敗，請稍後再試。', 'Shaka Error 1001', false, true]);
+  page.renderPlaybackEvent({ type: 'recovering' });
+  assert.deepEqual([errorMsg.textContent, errorDetail.textContent, errorBox.classList.contains('show')], ['', '', false]);
+  // An error with nothing to add leaves the small print empty, and CSS takes the empty line away.
+  page.showError('此瀏覽器不支援', { retry: false });
+  assert.deepEqual([errorDetail.textContent, btnRetry.hidden], ['', true]);
+  const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
+  assert.match(html, /#error-detail:empty \{ display: none; \}/);
+  assert.match(html, /<div id="error-msg"><\/div>\n    <div id="error-detail"><\/div>/);
+});
+
+test('a channel the gateway is not running is reported as such instead of being loaded', async () => {
+  const { SourceUnavailable } = await playbackModule;
+  const source = info => pageFunctions(['playbackSource'], {
+    channelInfoPromise: Promise.resolve(info), SourceUnavailable, wvLicURL: '/wv', prLicURL: '/pr',
+  }).playbackSource();
+  // What the gateway answers for an id it does not run: where it would play, and running false.
+  await assert.rejects(source({ channel_id: 'nope', running: false, manifest_url: '/v1/channels/nope/manifest.mpd', drm: { playready: true, widevine: true } }),
+    err => err instanceof SourceUnavailable && err.message === '找不到這個頻道，或頻道已停止。');
+  // Compared as JSON: the object comes from another realm.
+  assert.equal(JSON.stringify(await source({ running: true, manifest_url: '/m.mpd', drm: { playready: false, widevine: true } })),
+    JSON.stringify({ manifestURL: '/m.mpd', drmServers: { 'com.widevine.alpha': '/wv' } }));
+  // No answer at all (the fetch failed) is a load failure, not a missing channel.
+  await assert.rejects(source({}), err => !(err instanceof SourceUnavailable) && /manifest_url/.test(err.message));
 });
 
 const tapsModule = import('./static/player/taps.mjs');

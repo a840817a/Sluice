@@ -162,8 +162,10 @@ button { font-family: inherit; }
   position: absolute;
   inset: 0;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: .9rem;
   pointer-events: none;
   opacity: 0;
   transition: opacity .2s;
@@ -171,6 +173,8 @@ button { font-family: inherit; }
 #spinner.show { opacity: 1; }
 #spinner svg { width: 48px; height: 48px; animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+#spinner-msg { display: none; color: rgba(255,255,255,.9); font-size: .9rem; text-shadow: 0 1px 3px rgba(0,0,0,.8); }
+#spinner.retrying #spinner-msg { display: block; }
 
 /* ── Error overlay ── */
 #error-box {
@@ -215,6 +219,9 @@ button { font-family: inherit; }
 #btn-pip-return:hover, #btn-retry:hover { background: rgba(255,255,255,.2); }
 #btn-retry[hidden] { display: none; }
 #error-msg { color: #fca5a5; font-size: .9rem; max-width: 480px; }
+/* The error as the player got it: for whoever the viewer reports it to. */
+#error-detail { color: rgba(255,255,255,.6); font-size: .72rem; max-width: 480px; overflow-wrap: anywhere; }
+#error-detail:empty { display: none; }
 
 /* ── Bottom bar ── */
 #bottom-bar {
@@ -488,6 +495,7 @@ button { font-family: inherit; }
     <svg viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,.9)" stroke-width="2.5" stroke-linecap="round">
       <path d="M12 2a10 10 0 1 0 10 10"/>
     </svg>
+    <div id="spinner-msg">正在重新連線…</div>
   </div>
 
   <!-- Error -->
@@ -496,6 +504,7 @@ button { font-family: inherit; }
       <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/>
     </svg>
     <div id="error-msg"></div>
+    <div id="error-detail"></div>
     <button id="btn-retry" hidden>重試</button>
   </div>
 
@@ -628,7 +637,7 @@ button { font-family: inherit; }
 </div><!-- /wrap -->
 
 <script type="module">
-import { createPlayback, LIVE_BEHIND_THRESHOLD } from "/player-assets/player/playback.mjs";
+import { createPlayback, SourceUnavailable, LIVE_BEHIND_THRESHOLD } from "/player-assets/player/playback.mjs";
 import { createSurfaceTaps } from "/player-assets/player/taps.mjs";
 import { createShortcuts } from "/player-assets/player/keys.mjs";
 const channelID   = location.pathname.split('/').filter(Boolean).pop();
@@ -642,6 +651,7 @@ const overlay    = document.getElementById('overlay');
 const spinner    = document.getElementById('spinner');
 const errorBox   = document.getElementById('error-box');
 const errorMsg   = document.getElementById('error-msg');
+const errorDetail = document.getElementById('error-detail');
 const unmuteHint = document.getElementById('unmute-hint');
 const btnRetry   = document.getElementById('btn-retry');
 const chanTitle  = document.getElementById('channel-title');
@@ -712,6 +722,9 @@ const channelInfoPromise = fetch(`/v1/channels/${channelID}/health`)
 // The health response selects the Source's output protocol and DRM endpoints.
 async function playbackSource() {
   const info = await channelInfoPromise;
+  // The gateway answers for any id, and says where it would play: one it is
+  // not running has no manifest behind that URL.
+  if (info.running === false) throw new SourceUnavailable('找不到這個頻道，或頻道已停止。');
   if (!info.manifest_url) throw new Error('health 回應沒有 manifest_url');
   const drmServers = {};
   if (info.drm.widevine) drmServers['com.widevine.alpha'] = wvLicURL;
@@ -720,7 +733,7 @@ async function playbackSource() {
 }
 
 let playback = null;
-let playbackState = { live: false, ready: false, phase: 'idle', busy: false };
+let playbackState = { live: false, ready: false, phase: 'idle', busy: false, loading: false, retrying: false };
 
 // Playback owns media work; this is the one place that maps its events onto
 // controls. Quality preferences stay on the page and are restored after load.
@@ -738,7 +751,8 @@ function renderPlaybackEvent(event) {
         btnLive.style.display = isLive ? '' : 'none';
         refreshMediaSessionActions();
       }
-      spinner.classList.toggle('show', playbackState.busy);
+      spinner.classList.toggle('show', playbackState.busy || playbackState.loading);
+      spinner.classList.toggle('retrying', playbackState.retrying);
       break;
     }
     case 'loaded':
@@ -760,7 +774,6 @@ function renderPlaybackEvent(event) {
       refreshPlayIcon();
       break;
     case 'pause':
-      spinner.classList.remove('show');
       refreshPlayIcon();
       showControls(true);
       break;
@@ -780,7 +793,7 @@ function renderPlaybackEvent(event) {
       showToast(event.message, event.duration);
       break;
     case 'error':
-      showError(event.message);
+      showError(event.message, { detail: event.detail });
       break;
   }
 }
@@ -788,12 +801,13 @@ function renderPlaybackEvent(event) {
 function hideError() {
   errorBox.classList.remove('show');
   errorMsg.textContent = '';
+  errorDetail.textContent = '';
 }
 
 async function init() {
   shaka.polyfill.installAll();
   if (!shaka.Player.isBrowserSupported()) {
-    showError('此瀏覽器不支援 Shaka Player，請改用 Chrome 或 Edge。', false);
+    showError('此瀏覽器不支援 Shaka Player，請改用 Chrome 或 Edge。', { retry: false });
     return;
   }
   restoreVolume();
@@ -1760,8 +1774,9 @@ document.addEventListener('keydown', handleShortcutKey);
 
 // ── Error ─────────────────────────────────────────────────────────────────
 // retry offers a button that reloads the page; an unsupported browser gets none.
-function showError(msg, retry = true) {
+function showError(msg, { retry = true, detail = '' } = {}) {
   errorMsg.textContent = msg;
+  errorDetail.textContent = detail;
   btnRetry.hidden = !retry;
   errorBox.classList.add('show');
   setStartOverlayVisible(false);

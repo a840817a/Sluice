@@ -15,8 +15,14 @@ const VOD_STREAMING_CFG = {
   bufferingGoal: 30, rebufferingGoal: 10, liveSync: { enabled: false },
 };
 const STALL_RECOVERY_MSG = '播放卡住，正在嘗試恢復…';
+const LOAD_FAILED_MSG = '影片載入失敗，請稍後再試。';
 const AV_RESYNC_DEFER_MS = 400;
 const disposedError = new Error('Playback disposed');
+
+// What source() throws when there is nothing to load and its message already
+// says so in the viewer's words. Any other failure of the first load is
+// reported as LOAD_FAILED_MSG, with the error itself as the small print.
+export class SourceUnavailable extends Error {}
 
 // source resolves {manifestURL, drmServers}. context reports presentation-only
 // facts (dragging and whether the video is hidden, including PiP). clock is an
@@ -37,6 +43,7 @@ export function createPlayback({ player, video, source, onEvent,
   let live = false;
   let ready = false;
   let failed = false;
+  let retryingLoad = false;
   let startPromise = null;
   let sourceInfo = null;
   let recoveryTimer = null;
@@ -65,6 +72,10 @@ export function createPlayback({ player, video, source, onEvent,
       phase: disposed ? 'disposed' : failed ? 'failed' : reconnecting ? 'recovering' : starting ? 'starting' : ready ? 'ready' : 'idle',
       busy: !disposed && !failed && !!(mediaWaiting || buffering || waitingSince !== null)
         && !video.paused && !video.ended && !context.dragging(),
+      // loading: nothing can play yet, because the first load or a reload is
+      // under way. retrying: a load attempt failed and another one follows.
+      loading: !disposed && !failed && ((starting && !ready) || reconnecting),
+      retrying: !disposed && retryingLoad,
     };
   }
   function publishState() { emit('state', { state: state() }); }
@@ -124,10 +135,13 @@ export function createPlayback({ player, video, source, onEvent,
       try {
         await player.load(sourceInfo.manifestURL, start);
         checkAlive();
+        retryingLoad = false;
         return;
       } catch (err) {
         checkAlive();
+        retryingLoad = i < 4;
         if (i === 4) throw err;
+        publishState();
         console.warn(`[shaka load retry ${i + 1}/5]`, err.message || err);
         await sleep(delay);
         checkAlive();
@@ -146,13 +160,13 @@ export function createPlayback({ player, video, source, onEvent,
     publishState();
   }
   function clearBusy() { buffering = false; clearWaiting(); }
-  function fail(message) {
+  function fail(message, detail = '') {
     failed = true;
     buffering = false;
     clearWaiting();
     resetRecovery();
     stallRecovering = false;
-    emit('error', { message });
+    emit('error', { message, detail });
   }
   function markWaiting() {
     if (!video.paused && !context.dragging() && !reconnecting && !stallRecovering) {
@@ -438,7 +452,9 @@ export function createPlayback({ player, video, source, onEvent,
       }
       resetRecovery();
     } catch (err) {
-      if (!disposed) fail(`載入失敗: ${err.message || err}`);
+      if (disposed) return;
+      if (err instanceof SourceUnavailable) fail(err.message);
+      else fail(LOAD_FAILED_MSG, String(err.message || err));
     } finally {
       starting = false;
       publishState();
