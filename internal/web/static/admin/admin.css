@@ -270,6 +270,18 @@ input, select { font: inherit; }
 }
 #channelList > .empty { grid-column: 1 / -1; }
 
+/* A group's heading: a full-width row of the same grid as its cards. */
+.ch-group {
+  grid-column: 1 / -1; display: flex; align-items: center; gap: 10px;
+  font-size: var(--fs-md); font-weight: 600; letter-spacing: .04em; color: var(--text-2);
+}
+.ch-group::after { content: ""; flex: 1; height: 1px; background: var(--border-subtle); }
+.ch-group .n { font-weight: 400; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.ch-group.attention { color: var(--danger-text); }
+.ch-group.stopped { color: var(--text-muted); }
+/* Room above a heading that follows another group's cards. */
+.ch-card:not([hidden]) ~ .ch-group { margin-top: 12px; }
+
 .ch-card {
   background: var(--surface); border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg); padding: 20px;

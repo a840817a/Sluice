@@ -10,11 +10,14 @@
 // markup. Channel titles and URLs are operator-supplied strings that reach this
 // page unescaped, so they are written exclusively via textContent.
 
-import { cardView, trackRowView } from './card-view.mjs';
+import { cardView, groupChannels, trackRowView } from './card-view.mjs';
 import * as fmt from './format.mjs';
 
 /** id → { root, refs, trackRows } for every card currently in the DOM. */
 const cards = new Map();
+
+/** group key → the heading its cards sit under. A heading is made once and kept. */
+const groupHeads = new Map();
 
 /** id → config, as of the last poll. The edit modal reads from here rather than
  *  from a serialised copy stashed in the DOM. */
@@ -146,6 +149,7 @@ function applyView(card, view) {
   const root = card.root;
   if (root.dataset.mode !== view.root.mode) root.dataset.mode = view.root.mode;
   if (root.dataset.degraded !== view.root.degraded) root.dataset.degraded = view.root.degraded;
+  if (root.dataset.group !== view.root.group) root.dataset.group = view.root.group;
   if (root.dataset.search !== view.root.search) root.dataset.search = view.root.search;
   Object.entries(view.root.classes).forEach(([cls, on]) => root.classList.toggle(cls, on));
 }
@@ -156,13 +160,63 @@ function renderCard(card, id, cfg, status) {
 }
 
 /**
- * Renders the whole channel list from one poll response.
+ * The heading of one group. Its count is the number of cards showing under it,
+ * which depends on the filter, so main.js writes it (and hides a heading with
+ * none) each time it filters.
+ */
+function groupHead(group) {
+  let head = groupHeads.get(group.key);
+  if (!head) {
+    head = document.createElement('h2');
+    head.className = `ch-group ${group.key}`;
+    head.dataset.group = group.key;
+    const count = document.createElement('span');
+    count.className = 'n';
+    head.append(group.label, count);
+    groupHeads.set(group.key, head);
+  }
+  return head;
+}
+
+/**
+ * Puts nodes at the start of container in the order given, moving only the
+ * ones that changed place: a card that stays where it is keeps its focus, its
+ * open menu and its text selection. Any other child ends up after them.
+ *
+ * When the wanted node sits right behind the one in its place, that one is
+ * what moved (a card leaving for a later group), so it steps out to the end
+ * and is put in its own place when its turn comes. Pulling the wanted node
+ * forward instead would move every card the leaving one sat ahead of. A node
+ * that stepped out is the one to move when its turn comes, whatever it is
+ * behind by then.
+ */
+export function placeInOrder(container, nodes) {
+  const steppedOut = new Set();
+  nodes.forEach((node, i) => {
+    while (container.children[i] !== node) {
+      const at = container.children[i];
+      if (at && !steppedOut.has(node) && container.children[i + 1] === node) {
+        steppedOut.add(at);
+        container.insertBefore(at, null);
+      } else {
+        container.insertBefore(node, at || null);
+      }
+    }
+  });
+}
+
+/**
+ * Renders the whole channel list from one poll response: a heading per group
+ * (see groupChannels), each followed by its cards. Headings and cards are all
+ * children of the one grid, so a card changes group by moving, not by being
+ * rebuilt.
  *
  * @param {HTMLElement} container the #channelList element
  * @param {Object} data the /admin/api/channels payload: id → {config, status}
  */
 export function renderCards(container, data) {
-  const ids = Object.keys(data).sort();
+  const groups = groupChannels(data);
+  const ids = groups.flatMap(g => g.ids);
 
   configs.clear();
   restartFields.clear();
@@ -174,6 +228,7 @@ export function renderCards(container, data) {
   if (!ids.length) {
     cards.forEach(card => card.root.remove());
     cards.clear();
+    groupHeads.clear();
     container.textContent = '';
     // Still .empty, so the first render with channels removes it.
     const box = document.createElement('div');
@@ -203,7 +258,6 @@ export function renderCards(container, data) {
       root.dataset.channelId = id;
       card = { root, refs: collectRefs(root), trackRows: new Map() };
       cards.set(id, card);
-      container.appendChild(root);
     }
     renderCard(card, id, data[id].config || {}, data[id].status || {});
   });
@@ -216,13 +270,13 @@ export function renderCards(container, data) {
     }
   });
 
-  // Re-assert order only when it actually changed. Appending an element that is
-  // already in the DOM moves it rather than recreating it, so this keeps focus
-  // and selection intact even when it does run.
-  const domOrder = Array.from(container.children)
-    .filter(el => el.dataset && el.dataset.channelId)
-    .map(el => el.dataset.channelId);
-  if (domOrder.join('\0') !== ids.join('\0')) {
-    ids.forEach(id => container.appendChild(cards.get(id).root));
-  }
+  // Drop the heading of a group that has emptied.
+  groupHeads.forEach((head, key) => {
+    if (!groups.some(g => g.key === key)) {
+      head.remove();
+      groupHeads.delete(key);
+    }
+  });
+
+  placeInOrder(container, groups.flatMap(g => [groupHead(g), ...g.ids.map(id => cards.get(id).root)]));
 }
