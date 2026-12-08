@@ -4,6 +4,7 @@ package channel
 // and in what order.
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"sync"
@@ -67,7 +68,7 @@ type fetchStore struct {
 // sends headers with every request. It sets no protection and no progress:
 // those are its caller's.
 func newFetchStore(chGwCfg gocfg.Config, id string, ci *index.ChannelIndex, headers *fetch.AtomicHeaders) fetchStore {
-	broker := queue.NewBroker(4096)
+	broker := queue.NewBroker(cmp.Or(chGwCfg.Worker.QueueSize, gocfg.DefaultQueueSize))
 	// Every request for the channel's video carries its headers and the
 	// gateway auth header, whatever host it goes to, except the sensitive
 	// headers Go's client drops on a cross-domain redirect (ADR-0009).

@@ -297,6 +297,35 @@ func TestSpaceGauges(t *testing.T) {
 	}
 }
 
+// RefreshSpace hands the listener each reading, a failed one with its error,
+// and a walk's own reading reaches it too.
+func TestRefreshSpaceTellsTheListener(t *testing.T) {
+	f := newFixture(t)
+	type reading struct {
+		free uint64
+		err  error
+	}
+	var got []reading
+	f.tracker.SetOnSpace(func(free uint64, err error) { got = append(got, reading{free, err}) })
+
+	f.tracker.RefreshSpace()
+	unsupported := errors.New("unsupported")
+	f.tracker.SetSpace(func(string) (uint64, uint64, error) { return 0, 0, unsupported })
+	f.tracker.RefreshSpace()
+	f.tracker.SetSpace(func(string) (uint64, uint64, error) { return 7, 100, nil })
+	f.tracker.WalkAll()
+
+	want := []reading{{40, nil}, {0, unsupported}, {7, nil}}
+	if len(got) != len(want) {
+		t.Fatalf("listener heard %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("reading %d = %v, want %v", i, got[i], want[i])
+		}
+	}
+}
+
 func eventually(t *testing.T, what string, ok func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
@@ -426,4 +455,44 @@ func TestSpaceGaugesDoNotWaitForAWalk(t *testing.T) {
 	eventually(t, "a reading taken while the walk is held up", func() bool {
 		return gauge(t, metrics.DataDirFreeBytes) == 5
 	})
+}
+
+// A segment's bytes move the figure and the gauge without asking whether the
+// directory is a channel's: the last walk settled that, and the question
+// would make every stored segment wait on the channel store.
+func TestMeterDoesNotAskTheChannelStore(t *testing.T) {
+	f := newFixture(t, "ask-c")
+	write(t, f.dir, "ask-c/periods/x", 100)
+	asked := 0
+	isChannel := f.tracker.isChannel
+	f.tracker.isChannel = func(id string) bool { asked++; return isChannel(id) }
+	f.tracker.Walk("ask-c")
+
+	before := asked
+	f.tracker.Meter("ask-c").Gained(11)
+	f.tracker.Meter("ask-c").Lost(1)
+	if asked != before {
+		t.Errorf("the channel store was asked %d times for two segments, want 0", asked-before)
+	}
+	if got := gauge(t, metrics.ChannelDiskBytes.WithLabelValues("ask-c", "data")); got != 110 {
+		t.Errorf("data gauge = %v, want 110", got)
+	}
+}
+
+// A segment stored after its channel was deleted, by a pipeline still
+// winding down, does not bring the channel's series back.
+func TestLateSegmentDoesNotBringBackADeletedChannelsSeries(t *testing.T) {
+	f := newFixture(t, "late-c")
+	write(t, f.dir, "late-c/periods/x", 100)
+	f.tracker.Walk("late-c")
+	if got := series(t, "late-c"); got != 2 {
+		t.Fatalf("%d series for a walked channel, want 2", got)
+	}
+
+	delete(f.channels, "late-c")
+	f.tracker.ChannelDeleted("late-c")
+	f.tracker.Meter("late-c").Gained(5)
+	if got := series(t, "late-c"); got != 0 {
+		t.Errorf("a segment stored after the channel was deleted brought back %d series", got)
+	}
 }

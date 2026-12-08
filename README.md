@@ -143,14 +143,52 @@ to a named volume (`DATA_MOUNT=sluice-data`), watch it:
 docker system df -v | grep sluice-data
 ```
 
-Set `cleanup: on_expire` to drop segments as they leave the window. With the
-default `keep_all_segments: true` nothing leaves the window, so `on_expire`
-deletes nothing until a channel also sets `keep_all_segments: false`. Note the
-volume also holds AES-128 content keys, so it is not merely a disposable cache.
+`cleanup: on_expire` deletes a segment when it leaves the live window, and only
+for a channel that sets `keep_all_segments: false`. A channel with the default
+`keep_all_segments: true` keeps every segment, so for it `on_expire` deletes
+nothing. Note the volume also holds AES-128 content keys, so it is not merely a
+disposable cache.
 
 To see the use from the gateway, read `GET /admin/api/disk` or the
 `mpd_channel_disk_bytes` and `mpd_data_dir_free_bytes` metrics (see
-[Disk use](#disk-use)).
+[Disk use](#disk-use)). When free space runs low the gateway warns and then holds
+ingest rather than let writes fail (see [Low free space](#low-free-space)).
+
+### Low free space
+
+The gateway reads the free space of the filesystem under `data_dir` at start and
+every 30 seconds, and acts on two levels, `store.low_space.warn` (default `10GiB`)
+and `store.low_space.stop` (default `2GiB`). A size is an integer followed by `B`,
+`KiB`, `MiB`, `GiB` or `TiB`, or `0`, which turns that level off. A size that does
+not parse, or a `warn` that is not larger than `stop` while both are on, fails at
+start with an error naming the key.
+
+- **Below `warn`:** the gateway only says so: a log line, `low_space.state` `"warn"`
+  in `GET /admin/api/disk`, and the metric below.
+- **Below `stop`:** every channel that ingests (mode `live` or `static_ingesting`)
+  stops fetching and writing segments. A fetch already under way finishes. The
+  channel keeps its mode and shows an `ingest_hold` in its status. A static source
+  loses nothing: its remaining segments are fetched once the hold ends, and a
+  channel whose origin ends meanwhile becomes VOD only then. A live source goes on
+  moving: a segment that leaves the origin's window while the channel is held is not
+  fetched, and is counted in `segments_dropped` (it is not a `segments_failed`),
+  so the channel has a gap where the hold was.
+- **Resuming:** the hold ends when free space is back to **twice** `stop`, so a disk
+  hovering at the level does not start and stop ingest on every reading. A channel
+  created, restarted or restored to live during a hold is held from its first task,
+  and a gateway that starts below `stop` holds its channels before they write a
+  segment.
+- **What keeps working:** everything stored plays as before and `/healthz` still
+  answers 200. No admin action is refused. A manual transition to VOD completes,
+  and writes what the channel had already queued. VOD channels, the fetch of
+  withheld segments into a VOD (key rotation) and Exports are not held. Small
+  files (sidecars, `decrypt.json`, `hls-source.json`, saved manifests) are still
+  written.
+- **Nothing is deleted** because space is low. Freeing room is up to the operator.
+- If the platform cannot report free space the hold never engages. A failed reading
+  leaves the state as it was, and is logged once per run of failed readings: as a
+  warning that low-space protection is off until the space can be read, or, during
+  a hold, that ingest stays held. With `warn` and `stop` both 0 nothing is logged.
 
 ### Configuration
 
@@ -256,6 +294,9 @@ worker:
 store:
   data_dir: "./data"               # Segment cache root directory
   cleanup: "disabled"              # disabled | on_expire; any other value fails at start
+  low_space:
+    warn: "10GiB"                  # Free space below this is reported; 0 = off
+    stop: "2GiB"                   # Below this, ingest is held until free space is twice it; 0 = off
 
 window:
   depth: "120s"                    # Sliding window size (timeShiftBufferDepth)
@@ -316,7 +357,7 @@ credentials instead (`curl -u`), as in the examples below.
 | `POST` | `/admin/api/channels/{channelID}/keys` | Add content keys for new KIDs to a DASH decrypt channel |
 | `POST` | `/admin/api/channels/{channelID}/exports/preflight` | Say whether a selection can be exported, its options, holes and estimated size |
 | `POST` | `/admin/api/channels/{channelID}/exports` | Queue an Export (202; 409 with reasons; 507 when only disk space is short) |
-| `GET` | `/admin/api/disk` | Free and total space of the filesystem under `data_dir`, the bytes the gateway's directories hold, and the directories that belong to no channel |
+| `GET` | `/admin/api/disk` | Free and total space of the filesystem under `data_dir`, the low-space state, the bytes the gateway's directories hold, and the directories that belong to no channel |
 | `GET` | `/admin/api/exports` | List Exports, newest first; `?channel=` limits them to one channel |
 | `GET` | `/admin/api/exports/{exportID}` | One Export |
 | `POST` | `/admin/api/exports/{exportID}/cancel` | Cancel a queued or running Export |
@@ -368,7 +409,14 @@ twice or not at all until then.
   "free_bytes": 52428800000,
   "total_bytes": 250059350016,
   "used_bytes": 1048576,
-  "leftovers": [{"name": "old-channel", "data_bytes": 0, "export_bytes": 1048576}]
+  "leftovers": [{"name": "old-channel", "data_bytes": 0, "export_bytes": 1048576}],
+  "low_space": {
+    "state": "held",
+    "warn_bytes": 10737418240,
+    "stop_bytes": 2147483648,
+    "resume_at_bytes": 4294967296,
+    "since": "2026-12-08T10:15:00Z"
+  }
 }
 ```
 
@@ -378,10 +426,34 @@ request). `used_bytes` adds up every walked directory. `leftovers` lists the
 directories under `data_dir` that are not the directory of a configured channel, such
 as the Exports a deleted channel left behind, sorted by name.
 
+`low_space` says where the free space stands against the two levels of
+[Low free space](#low-free-space): `state` is `ok`, `warn` or `held`, and `since` (when
+the state began) is left out while it is `ok`. A level that is off reports `0`, and
+`resume_at_bytes` (twice `stop_bytes`) is then `0` too.
+
+While a channel's ingest is held, its status (in both `GET /admin/api/channels` and
+`.../{channelID}/status`) has an `ingest_hold` object, and has none otherwise. Its
+`mode` is unchanged, and a channel in `transitioning`, `vod` or `vod_failed` never has one:
+
+```json
+"ingest_hold": {"reason": "low_disk_space", "since": "2026-12-08T10:15:00Z",
+                "free_bytes": 1932735283, "resume_at_bytes": 4294967296}
+```
+
+`free_bytes` is the last reading of the free space.
+
 The admin page shows both: each card has a 「磁碟用量」 line with 「頻道資料」 and 「Export」
 (「計算中」 until the first walk ends), the page head shows 「磁碟已用」 and 「磁碟剩餘」
 (「未知」 when the call fails or the host cannot say), and 「已刪除頻道留下的資料」 lists the
 leftovers. It offers no way to delete them.
+
+Below `store.low_space.warn` the page also shows a notice under its head: 「磁碟空間偏低」
+with the free space and the level, and during a hold 「磁碟空間不足」, in the error tone,
+saying ingest is held for every channel, that stored content still plays, that nothing
+is deleted, and at what free space ingest resumes. Each held channel's card carries
+「擷取暫停：磁碟空間不足」 with the time the hold began, keeps its mode badge, and is not
+counted under 「異常」 or listed under 「需要處理」. The notice is hidden when the disk
+call fails.
 
 #### Create Channel
 
@@ -491,6 +563,8 @@ material are recorded alongside them.
 | `mpd_channel_disk_bytes` | Gauge | `channel`, `kind` | Bytes a configured channel's directory holds; `kind` is `data` or `exports`. Removed when the channel is deleted |
 | `mpd_data_dir_free_bytes` | Gauge | — | Bytes an unprivileged process can still write on the filesystem under `data_dir`; kept as it was where unknown |
 | `mpd_data_dir_total_bytes` | Gauge | — | Size of that filesystem; kept as it was where unknown |
+| `mpd_data_dir_low_space_state` | Gauge | — | `0` ok, `1` below `store.low_space.warn`, `2` below `store.low_space.stop` and not yet back to twice it (ingest held) |
+| `mpd_data_dir_low_space_threshold_bytes` | Gauge | `level` | The two levels, `level` being `warn` or `stop`; `0` for a level that is off |
 
 Metrics are available at `GET /metrics` (no auth required; restrict via firewall in production).
 

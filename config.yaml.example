@@ -77,6 +77,15 @@ store:
   data_dir: "./data"
   # 過期分段的刪除時機：disabled（預設，不刪）| on_expire（滑出視窗即刪）
   cleanup: "disabled"
+  # 剩餘磁碟空間不足時的處理（data_dir 所在檔案系統）。大小寫法：整數加上
+  # B / KiB / MiB / GiB / TiB，例如 "10GiB"；0 表示關閉該門檻。
+  low_space:
+    # 低於此值時，admin UI、/admin/api/disk 與 metrics 會提示空間不足
+    warn: "10GiB"
+    # 低於此值時，所有正在 ingest 的 live / static channel 暫停抓取與寫入分段，
+    # 直到剩餘空間回到此值的兩倍；已存的內容照常播放，也不會因此刪除任何東西。
+    # 必須小於 warn。
+    stop: "2GiB"
 
 window:
   # 滑動視窗深度（timeShiftBufferDepth），live MPD 保留的時間長度

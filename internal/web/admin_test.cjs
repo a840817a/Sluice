@@ -1560,9 +1560,10 @@ test('every ref a view writes exists in its template: card, export row and track
     { running: true, mode: 'vod_failed', progress, actions: all, vod_warnings: ['w'] },
     { running: true, mode: 'vod', progress, actions: all, tracks: [track] },
     { running: true, mode: 'vod', progress, actions: all, disk: { data_bytes: 5, export_bytes: 0 } },
+    { running: true, mode: 'live', progress, actions: all, ingest_hold: { reason: 'low_disk_space', since: '2026-12-08T10:15:00Z', free_bytes: 1, resume_at_bytes: 2 } },
   ];
   const cfg = { title: 'T', source_url: 'u', content_key_ids: ['k'] };
-  check('channelCardTpl', 44, [
+  check('channelCardTpl', 45, [
     ...statuses.map(status => cardView('c', cfg, status).refs),
     ...[[], [job('e', 'completed')]].map(exports => cardView('c', cfg, statuses[1], exports).refs),
   ]);
@@ -2491,6 +2492,103 @@ test('a failed disk call reads 未知 and hides the leftovers, and does not touc
   // The next good answer brings it all back.
   h.disk.renderDisk(diskAnswer([{ name: 'old', data_bytes: 1, export_bytes: 0 }]));
   assert.deepEqual([h.node('diskUsed').textContent, h.node('leftovers').hidden, h.rowEls().length], ['1.0 KiB', false, 1]);
+});
+
+// Low free space: the notice under the page head, and the card of a channel
+// whose ingest is held.
+const lowSpace = (state, extra = {}) => ({ state, warn_bytes: 10 * 2 ** 30, stop_bytes: 2 * 2 ** 30, resume_at_bytes: 4 * 2 ** 30,
+  ...(state === 'ok' ? {} : { since: '2026-12-08T10:15:00Z' }), ...extra });
+const lowNote = (disk) => {
+  const h = diskDom();
+  h.disk.renderDisk(disk);
+  return { shown: !h.node('lowSpaceNote').hidden, text: h.node('lowSpaceNote').textContent, cls: h.node('lowSpaceNote').className };
+};
+
+test('the low-space notice is hidden while the space is fine, absent, or the disk call failed', () => {
+  const { diskView } = dashboard;
+  assert.deepEqual(diskView(diskAnswer([], { low_space: lowSpace('ok') })).lowSpace, { hidden: true });
+  assert.deepEqual(diskView(diskAnswer([])).lowSpace, { hidden: true }, 'an answer without low_space');
+  assert.deepEqual(diskView(null).lowSpace, { hidden: true });
+  assert.match(fs.readFileSync(`${__dirname}/static/admin/index.html`, 'utf8'), /<p class="note warn" id="lowSpaceNote" role="status" hidden><\/p>/);
+  assert.equal(lowNote(diskAnswer([], { low_space: lowSpace('ok') })).shown, false);
+  assert.equal(lowNote(diskAnswer([])).shown, false);
+  assert.equal(lowNote(null).shown, false);
+});
+
+test('below the warn level the notice warns with the free space and the level, in the warning tone', () => {
+  const GiB = 2 ** 30;
+  const warn = lowNote(diskAnswer([], { free_bytes: 6 * GiB, total_bytes: 100 * GiB, low_space: lowSpace('warn') }));
+  assert.deepEqual(warn, { shown: true, text: '磁碟空間偏低：剩餘 6.0 GiB，低於警告門檻 10 GiB', cls: 'note warn' });
+  // The stop level being off does not change it.
+  assert.equal(lowNote(diskAnswer([], { free_bytes: 6 * GiB, low_space: lowSpace('warn', { stop_bytes: 0, resume_at_bytes: 0 }) })).text,
+    '磁碟空間偏低：剩餘 6.0 GiB，低於警告門檻 10 GiB');
+  // A host that cannot say what is free leaves that part out.
+  assert.equal(lowNote({ used_bytes: 1, leftovers: [], low_space: lowSpace('warn') }).text, '磁碟空間偏低：低於警告門檻 10 GiB');
+});
+
+test('with ingest held the notice says so, that content stays and nothing is deleted, and when it resumes, in the error tone', () => {
+  const GiB = 2 ** 30;
+  const held = lowNote(diskAnswer([], { free_bytes: 1.5 * GiB, total_bytes: 100 * GiB, low_space: lowSpace('held') }));
+  assert.deepEqual(held, {
+    shown: true, cls: 'note err',
+    text: '磁碟空間不足（剩餘 1.5 GiB），所有頻道已暫停擷取。已存內容仍可播放，不會刪除任何資料。剩餘空間回到 4.0 GiB 後自動恢復。',
+  });
+  // The warn level being off does not change it.
+  assert.equal(lowNote(diskAnswer([], { free_bytes: 1.5 * GiB, low_space: lowSpace('held', { warn_bytes: 0 }) })).text, held.text);
+
+  // The notice follows the state: held, back to warn, then gone, and a failed call hides it.
+  const h = diskDom();
+  const note = h.node('lowSpaceNote');
+  const draw = (state, free) => h.disk.renderDisk(diskAnswer([], { free_bytes: free * GiB, low_space: lowSpace(state) }));
+  draw('held', 1);
+  assert.deepEqual([note.hidden, note.className], [false, 'note err']);
+  draw('warn', 6);
+  assert.deepEqual([note.hidden, note.className, /^磁碟空間偏低/.test(note.textContent)], [false, 'note warn', true]);
+  draw('ok', 50);
+  assert.equal(note.hidden, true);
+  draw('held', 1);
+  h.disk.renderDisk(null);
+  assert.equal(note.hidden, true);
+});
+
+test('a card says its ingest is held for low disk space and since when, and keeps its mode badge and group', () => {
+  const since = '2026-12-08T10:15:00Z';
+  const hold = (extra = {}) => ({ reason: 'low_disk_space', since, free_bytes: 1, resume_at_bytes: 2, ...extra });
+  const html = fs.readFileSync(`${__dirname}/static/admin/index.html`, 'utf8');
+  assert.match(templateHTML(html, 'channelCardTpl'), /<p class="note warn" data-f="ingestHold" hidden><\/p>/);
+
+  const plainCard = view(diskStatus());
+  assert.deepEqual(plainCard.ingestHold, { hidden: true }, 'no hold, nothing shown');
+
+  const when = fmt.shortTime(since);
+  assert.match(when, /^\d\d-\d\d \d\d:\d\d$/);
+  const held = view(diskStatus({ ingest_hold: hold() }));
+  assert.deepEqual(held.ingestHold, { hidden: false, text: `擷取暫停：磁碟空間不足（自 ${when} 起）` });
+  assert.deepEqual([held.modeBadge.text, held.liveDot.hidden], ['直播', false], 'the mode is still shown');
+  const ingesting = view(diskStatus({ mode: 'static_ingesting', ingest_hold: hold() }));
+  assert.deepEqual([ingesting.modeBadge.text, ingesting.ingestHold.hidden], ['下載中', false]);
+
+  // A reason the page has no words for still reads as held; a missing since is left out.
+  assert.equal(view(diskStatus({ ingest_hold: hold({ reason: 'something_new' }) })).ingestHold.text, `擷取暫停（自 ${when} 起）`);
+  assert.equal(view(diskStatus({ ingest_hold: hold({ since: undefined }) })).ingestHold.text, '擷取暫停：磁碟空間不足');
+
+  // It is not a fault of the channel: not degraded, not in 需要處理, not counted as 異常.
+  const status = diskStatus({ ingest_hold: hold() });
+  assert.equal(cardViewModule.isDegraded(status), false);
+  assert.equal(cardView('c', {}, status).root.degraded, '');
+  assert.deepEqual(plain(cardViewModule.groupChannels({ c: { config: {}, status } })).map(g => g.key), ['healthy']);
+  assert.equal(cardViewModule.summarize({ c: { config: {}, status } }).degraded, 0);
+
+  // On the page's own templates: the box shows while the hold lasts and goes after.
+  const nodes = cardTemplates(html);
+  const cards = domHarness('cards.js', { document: { getElementById: id => nodes[id], createElement: fakeEl }, imports: cardsImports });
+  const list = fakeEl();
+  const draw = s => cards.renderCards(list, plain({ c: { config: { title: 'T' }, status: s } }), null);
+  const ref = name => list.children.find(c => c.dataset && c.dataset.channelId === 'c').querySelectorAll().find(r => r.dataset.f === name);
+  draw(status);
+  assert.deepEqual([ref('ingestHold').hidden, ref('ingestHold').textContent], [false, `擷取暫停：磁碟空間不足（自 ${when} 起）`]);
+  draw(diskStatus());
+  assert.equal(ref('ingestHold').hidden, true);
 });
 
 test('the poll fetches the disk beside the channels, and a disk call that fails still lets the channels draw', async () => {

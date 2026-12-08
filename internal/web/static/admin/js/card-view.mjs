@@ -166,6 +166,7 @@ export function cardView(id, cfg, status, exports) {
   progressView(set, status);
   exportProgressView(set, status.export);
   diskUsageView(set, status.disk);
+  ingestHoldView(set, status.ingest_hold);
 
   const tracks = status.tracks || [];
   set('tracksBox', { hidden: tracks.length === 0 });
@@ -377,6 +378,22 @@ function exportProgressView(set, job) {
   } else {
     set('exportBar', { attrs: { max: '100', value: String(pc) } });
   }
+}
+
+/** Why a channel's ingest is held, by the reason the status gives. */
+const HOLD_REASON = { low_disk_space: '磁碟空間不足' };
+
+/**
+ * A held ingest is the gateway's doing, not a fault of the channel: the card
+ * says so in the warning box and keeps its mode badge and its group. A reason
+ * this page has no words for still reads as held.
+ */
+function ingestHoldView(set, hold) {
+  set('ingestHold', { hidden: !hold });
+  if (!hold) return;
+  const reason = HOLD_REASON[hold.reason];
+  const when = fmt.shortTime(hold.since);
+  set('ingestHold', { text: `擷取暫停${reason ? `：${reason}` : ''}${when ? `（自 ${when} 起）` : ''}` });
 }
 
 /**

@@ -75,6 +75,10 @@ _Avoid_: Static channel, archive
 Where a channel is in its lifecycle: Live (ingesting a live source), Static ingesting (downloading a bounded source), Transitioning (in the VOD transition), VOD, or VOD failed (ingest has stopped and the VOD transition failed, but can be retried).
 _Avoid_: State, status
 
+**Ingest hold**:
+A gateway-wide stop to fetching and writing segments while the data directory's filesystem is below the stop threshold, ended when free space is back to twice that threshold. It is not a channel mode: a held channel is still Live or Static ingesting, its stored content plays, and nothing is deleted. The VOD transition, a decrypt conversion and Export are not held.
+_Avoid_: Pause (a playback session pauses), stopped channel, low-space mode
+
 **Export**:
 A single video file packaged from a VOD channel's chosen Representations, without re-encoding.
 _Avoid_: Output, download (for the file or the act of packaging it)

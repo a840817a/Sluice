@@ -334,6 +334,7 @@
       "disk": "DiskStats",
       "export": "Job",
       "id": "string",
+      "ingest_hold": "IngestHold",
       "mode": "string",
       "periods": "[]PeriodStats",
       "progress": "ProgressStats",
@@ -393,6 +394,12 @@
       "language": "string",
       "rep_id": "string"
     },
+    "IngestHold": {
+      "free_bytes": "number",
+      "reason": "string",
+      "resume_at_bytes": "number",
+      "since": "string"
+    },
     "Job": {
       "channel_id": "string",
       "created_at": "string",
@@ -407,6 +414,13 @@
       "size_bytes": "number",
       "started_at": "string",
       "state": "string"
+    },
+    "LowSpaceStatus": {
+      "resume_at_bytes": "number",
+      "since": "string",
+      "state": "string",
+      "stop_bytes": "number",
+      "warn_bytes": "number"
     },
     "PeriodStats": {
       "committed": "number",
@@ -564,6 +578,7 @@
     "diskResponse": {
       "free_bytes": "number",
       "leftovers": "[]diskLeftover",
+      "low_space": "LowSpaceStatus",
       "total_bytes": "number",
       "used_bytes": "number"
     },

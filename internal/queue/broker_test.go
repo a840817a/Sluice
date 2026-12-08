@@ -296,3 +296,62 @@ func TestBrokerIdleAfterRequeueDiscardsTask(t *testing.T) {
 		t.Error("broker is not idle after its only task was discarded")
 	}
 }
+
+// PruneExpired removes what Pop would drop, counts it as Pop does, and
+// leaves everything else queued, still in priority order: a task with no
+// deadline never expires. The priorities are laid out so that removing the
+// root and a leaf of the heap without restoring it would change the order.
+func TestBroker_PruneExpired(t *testing.T) {
+	b := NewBroker(0)
+	now := time.Now()
+	for _, tc := range []struct {
+		segNo    uint64
+		priority int
+		deadline time.Time
+	}{
+		{1, 1, now.Add(time.Second)},     // expired by the pruning time below
+		{2, 5, now.Add(time.Hour)},       // not yet
+		{3, 2, time.Time{}},              // never
+		{4, 3, now.Add(time.Hour)},       // not yet
+		{5, 4, now.Add(2 * time.Second)}, // expired by the pruning time below
+	} {
+		task := makeTask(tc.segNo, tc.priority)
+		task.Deadline = tc.deadline
+		b.Push(task)
+	}
+
+	b.PruneExpired(now.Add(10 * time.Second))
+
+	if got := b.Dropped(); got != 2 {
+		t.Errorf("Dropped() = %d, want 2", got)
+	}
+	if got := b.Len(); got != 3 {
+		t.Fatalf("Len() = %d, want 3", got)
+	}
+	for _, want := range []uint64{3, 4, 2} {
+		a := b.Pop()
+		if a == nil || a.SegNo != want {
+			t.Fatalf("Pop after prune = %v, want segment %d", a, want)
+		}
+		a.Finish()
+	}
+	// A pruned task's key is free again.
+	if !b.Push(makeTask(1, 1)) {
+		t.Error("a pruned task could not be queued again")
+	}
+}
+
+// With nothing expired PruneExpired changes nothing, and it is safe on an
+// empty queue.
+func TestBroker_PruneExpiredKeepsWhatIsLive(t *testing.T) {
+	b := NewBroker(0)
+	b.PruneExpired(time.Now())
+	b.Push(makeTask(1, 1))
+	late := makeTask(2, 2)
+	late.Deadline = time.Now().Add(time.Hour)
+	b.Push(late)
+	b.PruneExpired(time.Now())
+	if b.Len() != 2 || b.Dropped() != 0 {
+		t.Errorf("Len() = %d, Dropped() = %d, want 2 and 0", b.Len(), b.Dropped())
+	}
+}

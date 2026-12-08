@@ -55,4 +55,18 @@ var (
 		Name: "mpd_data_dir_total_bytes",
 		Help: "Size in bytes of the filesystem that holds the data directory.",
 	})
+
+	// DataDirLowSpaceState is where the data directory's free space stands
+	// against the low-space levels: 0 ok, 1 warn, 2 ingest held.
+	DataDirLowSpaceState = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "mpd_data_dir_low_space_state",
+		Help: "Free-space state of the data directory: 0 ok, 1 below the warn level, 2 below the stop level (ingest held).",
+	})
+
+	// DataDirLowSpaceThresholdBytes holds the two levels, 0 for one that is
+	// turned off.
+	DataDirLowSpaceThresholdBytes = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "mpd_data_dir_low_space_threshold_bytes",
+		Help: "Free bytes below which the data directory is in the warn or stop state; 0 when that level is off.",
+	}, []string{"level"})
 )

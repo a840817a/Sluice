@@ -5,6 +5,7 @@ package channel
 import (
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/a840817a/sluice/internal/dashdecrypt"
 	"github.com/a840817a/sluice/internal/diskusage"
@@ -29,6 +30,7 @@ func (m *Manager) info(id string, cfg Config, rt *channelRuntime) ChannelInfo {
 	st := ChannelStatus{ID: id, SourceURL: cfg.SourceURL, Running: false}
 	if rt != nil {
 		st = buildStatus(rt)
+		st.IngestHold = m.ingestHold(rt)
 	}
 	st.Export = m.latestExport(id)
 	if f, ok := m.usage.Figures(id); ok {
@@ -73,6 +75,11 @@ func (m *Manager) DiskUsage() diskusage.Report { return m.usage.Report() }
 // SetSpaceFunc replaces how the manager reads the filesystem's free and total
 // bytes; tests use it to inject a size, or that the size is unknown.
 func (m *Manager) SetSpaceFunc(space diskusage.SpaceFunc) { m.usage.SetSpace(space) }
+
+// RefreshSpace reads the filesystem's space now. The background reading does
+// it every 30 seconds; tests use it to drive the low-space hold after
+// SetSpaceFunc says what the space is.
+func (m *Manager) RefreshSpace() { m.usage.RefreshSpace() }
 
 // hasChannel reports whether a channel with this ID is configured, running or
 // not, without building its status.
@@ -125,10 +132,77 @@ type ChannelStatus struct {
 	// configured channel, whatever its mode; absent until the first walk of
 	// its directory has finished.
 	Disk *DiskStats `json:"disk,omitempty"`
+	// IngestHold is present while the channel's ingest is held for want of
+	// disk space: it fetches and stores nothing until free space recovers.
+	// Its mode is unchanged. Absent otherwise, and for a channel that does not
+	// ingest (VOD, Transitioning, VOD failed).
+	IngestHold *IngestHold `json:"ingest_hold,omitempty"`
 	// Actions is what the manager would accept for this channel now. Absent
 	// when there is none (an export is running on a stopped channel), and on
 	// a status that info did not put together.
 	Actions []Action `json:"actions,omitempty"`
+}
+
+// IngestHoldReasonLowDiskSpace is the reason of an IngestHold made by a low
+// free space.
+const IngestHoldReasonLowDiskSpace = "low_disk_space"
+
+// IngestHold says that a channel's ingest is held and when it resumes.
+type IngestHold struct {
+	Reason string `json:"reason"`
+	// Since is when the hold began.
+	Since time.Time `json:"since"`
+	// FreeBytes is the free space the data directory's filesystem had at the
+	// last reading, and ResumeAtBytes what it must reach for the hold to end.
+	FreeBytes     uint64 `json:"free_bytes"`
+	ResumeAtBytes uint64 `json:"resume_at_bytes"`
+}
+
+// LowSpaceStatus is where the data directory's free space stands against the
+// low-space levels. A level that is off reports 0.
+type LowSpaceStatus struct {
+	// State is "ok", "warn" (below the warn level) or "held" (below the stop
+	// level, or not yet back to twice it).
+	State         string `json:"state"`
+	WarnBytes     uint64 `json:"warn_bytes"`
+	StopBytes     uint64 `json:"stop_bytes"`
+	ResumeAtBytes uint64 `json:"resume_at_bytes"`
+	// Since is when State began; absent while it is ok.
+	Since *time.Time `json:"since,omitempty"`
+}
+
+// LowSpace reports where the data directory's free space stands.
+func (m *Manager) LowSpace() LowSpaceStatus {
+	r := m.lowSpace.Report()
+	out := LowSpaceStatus{State: r.State.String(), WarnBytes: r.WarnBytes, StopBytes: r.StopBytes, ResumeAtBytes: r.ResumeAtBytes}
+	if !r.Since.IsZero() {
+		out.Since = &r.Since
+	}
+	return out
+}
+
+// ingestHeld reports whether rt's ingest is held: the data directory is below
+// its stop level and rt ingests. A channel in the VOD transition or in VOD
+// is never held, so that the transition drains what it has admitted and a
+// VOD's own fetches (fetchBack) are not stopped.
+func (m *Manager) ingestHeld(rt *channelRuntime) bool {
+	if !m.lowSpace.Held() {
+		return false
+	}
+	mode := rt.Mode()
+	return mode == ModeLive || mode == ModeStaticIngesting
+}
+
+// ingestHold is rt's IngestHold, or nil when its ingest is not held.
+func (m *Manager) ingestHold(rt *channelRuntime) *IngestHold {
+	if !m.ingestHeld(rt) {
+		return nil
+	}
+	r := m.lowSpace.Report()
+	if r.State != lowSpaceHeld {
+		return nil
+	}
+	return &IngestHold{Reason: IngestHoldReasonLowDiskSpace, Since: r.Since, FreeBytes: r.Free, ResumeAtBytes: r.ResumeAtBytes}
 }
 
 // DiskStats is what one directory under the data dir holds: the Exports'
