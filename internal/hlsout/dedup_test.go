@@ -16,7 +16,7 @@ func run(segs []index.SegmentState) []uint64 {
 	return out
 }
 
-// contiguousRun walks the sorted segments looking for a break in numbering. A
+// ContiguousRun walks the sorted segments looking for a break in numbering. A
 // repeated segment number is not a break in coverage, but it fails the
 // "next == prev+1" test, which silently truncated the playlist to a couple of
 // segments and stalled every player. The index now collapses duplicates before
@@ -32,7 +32,7 @@ func TestContiguousRunToleratesDuplicates(t *testing.T) {
 	}
 
 	t.Run("live keeps the whole trailing run", func(t *testing.T) {
-		got := run(contiguousRun(segs, false))
+		got := run(index.ContiguousRun(segs, false))
 		want := []uint64{5, 6, 7, 8}
 		if !equal(got, want) {
 			t.Errorf("live run = %v, want %v (a duplicate must not truncate the window)", got, want)
@@ -40,7 +40,7 @@ func TestContiguousRunToleratesDuplicates(t *testing.T) {
 	})
 
 	t.Run("vod keeps the whole leading run", func(t *testing.T) {
-		got := run(contiguousRun(segs, true))
+		got := run(index.ContiguousRun(segs, true))
 		want := []uint64{5, 6, 7, 8}
 		if !equal(got, want) {
 			t.Errorf("vod run = %v, want %v", got, want)
@@ -51,10 +51,10 @@ func TestContiguousRunToleratesDuplicates(t *testing.T) {
 		gapped := []index.SegmentState{
 			{SegNo: 5}, {SegNo: 6}, {SegNo: 9}, {SegNo: 10},
 		}
-		if got, want := run(contiguousRun(gapped, false)), []uint64{9, 10}; !equal(got, want) {
+		if got, want := run(index.ContiguousRun(gapped, false)), []uint64{9, 10}; !equal(got, want) {
 			t.Errorf("live run across a gap = %v, want %v", got, want)
 		}
-		if got, want := run(contiguousRun(gapped, true)), []uint64{5, 6}; !equal(got, want) {
+		if got, want := run(index.ContiguousRun(gapped, true)), []uint64{5, 6}; !equal(got, want) {
 			t.Errorf("vod run across a gap = %v, want %v", got, want)
 		}
 	})
