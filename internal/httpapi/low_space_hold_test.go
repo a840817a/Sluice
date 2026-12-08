@@ -17,6 +17,7 @@ import (
 
 	ch "github.com/a840817a/sluice/internal/channel"
 	"github.com/a840817a/sluice/internal/config"
+	"github.com/a840817a/sluice/internal/export"
 	"github.com/a840817a/sluice/internal/store"
 )
 
@@ -552,6 +553,113 @@ func TestManualVODTransitionCompletesDuringAHold(t *testing.T) {
 	}
 	if st := f.status("c"); st.IngestHold != nil {
 		t.Errorf("a VOD reports ingest_hold %+v", st.IngestHold)
+	}
+	if got := f.lowSpace().State; got != "held" {
+		t.Errorf("low_space.state = %q, want held: the space is still low", got)
+	}
+}
+
+// Everything a held live channel stored plays: the HLS media playlist and each
+// segment and init section it lists, the DASH manifest and each segment it
+// lists, numbered the way a client numbers them. A hold stops fetching, not
+// serving.
+func TestStoredContentPlaysDuringAHold(t *testing.T) {
+	f, space := holdFixture(t)
+	o := startLiveDASHOrigin(t, 3, 3)
+	f.createChannel("c", ch.Config{SourceURL: o.srv.URL + "/manifest.mpd", Enabled: true})
+	f.waitPlaylist("/v1/channels/c/media/v0.m3u8", 3)
+
+	space.set(spaceLow)
+	st := f.status("c")
+	if st.IngestHold == nil || st.Mode != ch.ModeLive.String() {
+		t.Fatalf("mode %q, ingest_hold %v: want a live channel that is held", st.Mode, st.IngestHold)
+	}
+
+	code, pl := f.get("/v1/channels/c/media/v0.m3u8")
+	if code != http.StatusOK {
+		t.Fatalf("the media playlist answers %d during a hold", code)
+	}
+	var hls int
+	for _, line := range strings.Split(string(pl), "\n") {
+		url := line
+		if rest, ok := strings.CutPrefix(line, "#EXT-X-MAP:URI=\""); ok {
+			url = strings.TrimSuffix(rest, "\"")
+		}
+		if !strings.HasPrefix(url, "http") {
+			continue
+		}
+		hls++
+		if code, _ := f.get(strings.TrimPrefix(url, "http://gw.test")); code != http.StatusOK {
+			t.Errorf("the playlist lists %s, which answers %d during a hold", url, code)
+		}
+	}
+	if hls < 3 {
+		t.Fatalf("the playlist lists %d URLs, want at least its 3 segments:\n%s", hls, pl)
+	}
+
+	code, mpd := f.get("/v1/channels/c/manifest.mpd")
+	if code != http.StatusOK {
+		t.Fatalf("the DASH manifest answers %d during a hold", code)
+	}
+	media, listed := listedSegments(t, mpd)
+	if len(listed) < 3 {
+		t.Fatalf("the manifest lists %d segments, want at least 3:\n%s", len(listed), mpd)
+	}
+	for _, s := range listed {
+		url := strings.Replace(media, "$Number%09d$", fmt.Sprintf("%09d", s.number), 1)
+		if code, _ := f.get(url); code != http.StatusOK {
+			t.Errorf("the manifest lists segment %d (%s), which answers %d during a hold", s.number, url, code)
+		}
+	}
+}
+
+// An Export asked for while the disk is low runs to the end while it is still
+// low: it writes one bounded file and is not held.
+func TestExportRunsToCompletionDuringAHold(t *testing.T) {
+	o := startCENCOrigin(t, "clear", nil)
+	f, space := holdFixture(t)
+	f.createChannel("c", ch.Config{SourceURL: o.srv.URL + "/manifest.mpd", Enabled: true})
+	f.waitMode("c", ch.ModeVOD.String())
+
+	space.set(spaceLow)
+	if got := f.lowSpace().State; got != "held" {
+		t.Fatalf("low_space.state = %q, want held", got)
+	}
+	p := decode[export.Preflight](t, f.admin(http.MethodPost, "/admin/api/channels/c/exports/preflight", nil))
+	w := f.admin(http.MethodPost, "/admin/api/channels/c/exports", p.Default)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("create export = %d %s", w.Code, w.Body)
+	}
+	job := f.waitExport(decode[export.Job](t, w).ID)
+	if job.State != export.StateCompleted || job.SizeBytes == 0 {
+		t.Fatalf("export ended as %+v, want completed with a file", job)
+	}
+	if got := f.lowSpace().State; got != "held" {
+		t.Errorf("low_space.state = %q after the export, want it held throughout", got)
+	}
+}
+
+// A channel that decrypts, held from its start, is moved to VOD by hand while
+// the disk is still low: the transition converts what was queued and the
+// channel becomes VOD.
+func TestDecryptingChannelTransitionCompletesDuringAHold(t *testing.T) {
+	o := startCENCOrigin(t, "cenc", nil)
+	f, space := holdFixture(t, withConfig(func(c *config.Config) { c.Worker.QueueSize = 4096 }))
+	space.set(spaceLow)
+	f.createChannel("c", cencChannelConfig(o, cencVideoKey, cencAudioKey))
+	f.waitStatus("c", "the held queue to fill", func(st ch.ChannelStatus) bool {
+		return st.IngestHold != nil && st.Progress != nil && st.Progress.QueueDepth > 0
+	})
+	if n := len(segmentNumbers(t, f.DataDir, "c")); n != 0 {
+		t.Fatalf("%d segments stored while held before the transition, want none", n)
+	}
+	queued := settled(t, "the queue", 300*time.Millisecond, func() int32 { return int32(f.status("c").Progress.QueueDepth) })
+
+	postAdmin(f, "transition-to-vod", http.StatusAccepted)
+	f.waitVODReady("c")
+	f.waitMode("c", ch.ModeVOD.String())
+	if n := len(segmentNumbers(t, f.DataDir, "c")); n != int(queued) {
+		t.Errorf("the transition stored %d segments, want the %d it had queued", n, queued)
 	}
 	if got := f.lowSpace().State; got != "held" {
 		t.Errorf("low_space.state = %q, want held: the space is still low", got)
