@@ -266,6 +266,12 @@ export function includedText(t) {
 // ── API errors ──────────────────────────────────────────────────────────────
 
 /**
+ * What the operator reads when a request is answered 401: api.js is already
+ * taking the page to the login page, and this shows until it arrives.
+ */
+export const SESSION_ENDED_TEXT = '登入已失效，正在前往登入頁…';
+
+/**
  * The admin API's errors as text an operator can read, keyed by the error
  * body's field and code (`field/code`), or by code alone for an error about no
  * field. A function takes the body's item: the 1-based position in the list
@@ -289,6 +295,7 @@ const ERROR_TEXT = {
   'content_keys/duplicate_kid': it => `第 ${it} 組 key 的 KID 和前面重複。`,
   'content_keys/key_exists': it => `第 ${it} 組 key 的 KID 已經有 key，已存在的 KID 不能更改。`,
   'id/invalid_channel_id': '頻道 ID 只能用英數字、- 和 _，最多 64 個字。',
+  unauthorized: SESSION_ENDED_TEXT,
   channel_not_found: '找不到這個頻道，可能已經被刪除。',
   channel_exists: '已經有相同 ID 的頻道。',
   channel_not_running: '這個頻道沒有在執行。',

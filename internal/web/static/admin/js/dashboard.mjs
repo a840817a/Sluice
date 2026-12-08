@@ -32,7 +32,7 @@ export function retryDelay(n) {
 function pollReason(err, timedOut) {
   if (timedOut) return '取得頻道狀態逾時';
   if (err instanceof TypeError) return '無法連線到 gateway（可能正在重啟或已停止）';
-  if (err.status === 401) return '登入已失效，正在前往登入頁…';
+  if (err.status === 401) return fmt.SESSION_ENDED_TEXT;
   // A proxy in front of the gateway answers with a bare status and no JSON
   // body, which api.js reports as just "HTTP 502".
   if (/^HTTP \d+$/.test(err.message)) return `gateway 回應異常（${err.message}）`;
