@@ -117,6 +117,7 @@ func Generate(
 		Profiles:      profiles,
 		MinBufferTime: xsdDurationPtr(2 * time.Second),
 	}
+	run := serveRun(orig, snap, cfg)
 
 	mpdType := "static"
 	switch cfg.Mode {
@@ -154,12 +155,16 @@ func Generate(
 		var dur time.Duration
 		switch cfg.Mode {
 		case ModeVOD:
-			dur = vodDuration(orig, snap)
+			dur = vodDuration(orig, run)
 			if dur <= 0 && cfg.FinalDuration > 0 {
 				dur = cfg.FinalDuration
 			}
-		default:
-			dur = orig.MediaPresentationDuration
+		case ModeStatic:
+			// The origin's duration is that of the whole presentation, which a
+			// cut ends sooner; the timeline says where it ends.
+			if len(run.cut) == 0 {
+				dur = orig.MediaPresentationDuration
+			}
 		}
 		if dur > 0 {
 			m.MediaPresentationDuration = xsdDurationPtr(dur)
@@ -179,7 +184,7 @@ func Generate(
 	var layout map[string]time.Duration
 	var layoutEnd time.Duration
 	if cfg.Mode == ModeVOD {
-		layout, layoutEnd = vodPeriodLayout(orig, snap)
+		layout, layoutEnd = vodPeriodLayout(orig, run)
 	}
 
 	slots, err := newPassthrough(cfg)
@@ -187,6 +192,9 @@ func Generate(
 		return nil, err
 	}
 	for _, origPeriod := range orig.Periods {
+		if run.dropped[origPeriod.ID] {
+			continue
+		}
 		period := &gompeg.Period{}
 		if origPeriod.ID != "" {
 			period.ID = &origPeriod.ID
@@ -198,12 +206,12 @@ func Generate(
 		}
 		// In VOD mode the origin's static MPD may only reflect the last live
 		// window (~30s), so skip its period duration; the segment timeline is authoritative.
-		if (cfg.Mode == ModeStatic || cfg.Mode == ModeStaticIngesting) && origPeriod.Duration > 0 {
+		if (cfg.Mode == ModeStatic || cfg.Mode == ModeStaticIngesting) && origPeriod.Duration > 0 && !run.cut[origPeriod.ID] {
 			period.Duration = xsdDurationPtr(origPeriod.Duration)
 		}
 
 		for _, origAS := range origPeriod.AdaptationSets {
-			as, err := buildAdaptationSet(orig, origAS, origPeriod, snap, cfg, slots)
+			as, err := buildAdaptationSet(orig, origAS, origPeriod, run, cfg, slots)
 			if err != nil {
 				return nil, err
 			}
@@ -265,7 +273,7 @@ func buildAdaptationSet(
 	orig *imdp.ParsedMPD,
 	origAS *imdp.ParsedAdaptationSet,
 	origPeriod *imdp.ParsedPeriod,
-	snap index.Snapshot,
+	run servedRun,
 	cfg GeneratorConfig,
 	slots *passthrough,
 ) (*gompeg.AdaptationSet, error) {
@@ -282,7 +290,7 @@ func buildAdaptationSet(
 	}
 
 	for _, origRep := range origAS.Representations {
-		rep, segTmpl, err := buildRepresentation(orig, origRep, origAS, origPeriod, snap, cfg)
+		rep, segTmpl, err := buildRepresentation(orig, origRep, origAS, origPeriod, run, cfg)
 		if err != nil {
 			return nil, err
 		}
@@ -310,7 +318,7 @@ func buildRepresentation(
 	origRep *imdp.ParsedRepresentation,
 	origAS *imdp.ParsedAdaptationSet,
 	origPeriod *imdp.ParsedPeriod,
-	snap index.Snapshot,
+	run servedRun,
 	cfg GeneratorConfig,
 ) (*gompeg.Representation, *gompeg.SegmentTemplate, error) {
 	rep := &gompeg.Representation{
@@ -336,12 +344,16 @@ func buildRepresentation(
 	// (relative URLs, resolved against the manifest's own URL), and skipping
 	// the timeline there emitted a representation carrying no segment info,
 	// which players reject outright.
-	published := snap.Published(origPeriod.ID, origAS.ID, origRep.ID)
-	if cfg.Mode == ModeLive {
-		published = projectPublishedSegments(published, cfg)
-	}
+	list := run.lists[repKey{origPeriod.ID, origAS.ID, origRep.ID}]
+	published := list.segs
 	if len(published) > 0 && published[0].Timescale > 0 {
-		return rep, timelineTemplate(cfg, origPeriod.ID, origAS.ID, origRep.ID, published), nil
+		return rep, timelineTemplate(cfg, origPeriod.ID, origAS.ID, origRep.ID, published, list.anchorPTS), nil
+	}
+
+	// A cut period announces nothing from the origin's template: it would
+	// number segments the gateway never stored under the numbers it did.
+	if run.cut[origPeriod.ID] {
+		return nil, nil, nil
 	}
 
 	// Nothing published yet. Only a SegmentTemplate origin has something to
@@ -374,9 +386,9 @@ func buildRepresentation(
 }
 
 // timelineTemplate is the SegmentTemplate of a representation with published
-// segments, whatever scheme the origin used: the gateway's own paths and a
+// segments to list, whatever scheme the origin used: the gateway's own paths and a
 // SegmentTimeline of what is stored, in the timescale ingest recorded for it.
-func timelineTemplate(cfg GeneratorConfig, periodID, asID, repID string, published []index.SegmentState) *gompeg.SegmentTemplate {
+func timelineTemplate(cfg GeneratorConfig, periodID, asID, repID string, published []index.SegmentState, anchorPTS int64) *gompeg.SegmentTemplate {
 	mediaPath, initPath := templatePaths(cfg, periodID, asID, repID)
 	timescale := uint64(published[0].Timescale)
 	startNo := published[0].SegNo
@@ -389,9 +401,10 @@ func timelineTemplate(cfg GeneratorConfig, periodID, asID, repID string, publish
 	}
 	// Align PresentationTimeOffset with the actual media StartPTS so that
 	// players compute (T - PTO) / timescale = seconds from window start, not
-	// seconds since epoch (which would show seekbar as "N years").
-	if published[0].StartPTS > 0 {
-		pto := uint64(published[0].StartPTS)
+	// seconds since epoch (which would show seekbar as "N years"). It is the
+	// start of the first segment before any cut (servedList.anchorPTS).
+	if anchorPTS > 0 {
+		pto := uint64(anchorPTS)
 		st.PresentationTimeOffset = &pto
 	}
 	return st
@@ -620,28 +633,32 @@ func injectNamespaces(b []byte) []byte {
 // (ADR-0008), and a period an origin restart started usually carries the same
 // start as the one it ended. Each period therefore starts at the start its
 // origin gave it, or where the period before it ends if that is later, and
-// lasts as long as its stored segments span (periodSpan). With fewer than two
-// periods it returns nil: one period keeps its origin start, and vodDuration
-// already measures it.
-func vodPeriodLayout(orig *imdp.ParsedMPD, snap index.Snapshot) (map[string]time.Duration, time.Duration) {
+// lasts as long as the segments it lists span (periodSpan). A period the run
+// drops (servedRun) is left out, so that it does not stretch what follows.
+// With fewer than two periods it returns nil: one period keeps its origin
+// start, and vodDuration already measures it.
+func vodPeriodLayout(orig *imdp.ParsedMPD, run servedRun) (map[string]time.Duration, time.Duration) {
 	if len(orig.Periods) < 2 {
 		return nil, 0
 	}
 	starts := make(map[string]time.Duration, len(orig.Periods))
 	var end time.Duration
 	for _, p := range orig.Periods {
+		if run.dropped[p.ID] {
+			continue
+		}
 		start := max(p.Start, end)
 		starts[p.ID] = start
-		end = start + periodSpan(snap, p.ID)
+		end = start + periodSpan(run, p.ID)
 	}
 	return starts, end
 }
 
-// periodSpan is how long period periodID's stored segments last, measured
-// as vodDuration measures a whole channel.
-func periodSpan(snap index.Snapshot, periodID string) time.Duration {
+// periodSpan is how long the segments the run lists of period periodID last,
+// measured as vodDuration measures a whole channel.
+func periodSpan(run servedRun, periodID string) time.Duration {
 	return segmentSpan(func(fn func(index.RepRef, []index.SegmentState)) {
-		snap.ForEachRep(func(ref index.RepRef, published []index.SegmentState) {
+		run.forEachRep(func(ref index.RepRef, published []index.SegmentState) {
 			if ref.PeriodID == periodID {
 				fn(ref, published)
 			}
@@ -654,8 +671,8 @@ func periodSpan(snap index.Snapshot, periodID string) time.Duration {
 // returning the longest span. This correctly handles live streams where PTS
 // values are large absolute timestamps — using maxEndPTS alone would yield
 // decades; the span gives the actual recording length.
-func vodDuration(orig *imdp.ParsedMPD, snap index.Snapshot) time.Duration {
-	if d := segmentSpan(snap.ForEachRep); d > 0 {
+func vodDuration(orig *imdp.ParsedMPD, run servedRun) time.Duration {
+	if d := segmentSpan(run.forEachRep); d > 0 {
 		return d
 	}
 	return orig.MediaPresentationDuration
