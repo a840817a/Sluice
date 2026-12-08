@@ -89,6 +89,11 @@ type channelRuntime struct {
 	// Written by the watcher goroutine while HTTP handlers read it
 	// concurrently, so it is an atomic rather than a plain field.
 	staticIngestStart atomic.Pointer[time.Time] // set when a static origin is first detected
+	// finishedRunReturned is set once a run of the source has returned with
+	// the origin finished. From then on what the source says about the origin
+	// can be what that run read rather than what the origin is now, so only
+	// superviseSource promotes the channel, when a run returns.
+	finishedRunReturned atomic.Bool
 }
 
 // newRuntime builds the runtime for a channel from its ingest pipeline. It
