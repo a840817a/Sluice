@@ -588,6 +588,8 @@ When the origin ends, the gateway transitions the channel to VOD. This is not op
 
 On restart, channels with `is_vod: true` are restored as VOD directly — no re-ingestion needed.
 
+A VOD serves one run of consecutive segment numbers (the oldest run) of each rendition, so a hole in its stored audio or video ends playback there while what is stored after the hole stays on disk, in `local.*` and in an Export. The channel status says so in `vod_warnings`: one line for the DASH manifest and one per HLS playlist (renditions that end at the same place share a line), each naming how far into the VOD it ends and the period. A hole in text, or in a Representation that carries no timing, does not shorten what is served and is not reported. The lines are recomputed whenever the VOD is published again (after withheld segments are fetched or an AdaptationSet is converted) and when it is restored, so filling the hole clears them.
+
 How much history the VOD covers is decided long before the transition, by `keep_all_segments` (default true) and `store.cleanup`: the rebuild can only find what is still on disk.
 
 To undo a transition that fired on an origin hiccup, `POST .../restore-to-live` (「還原直播」 in the admin UI). Segments are kept, the channel goes back to live ingest, and the automatic transition is suppressed until the origin delivers a new segment — otherwise the still-finished origin would send it straight back to VOD.

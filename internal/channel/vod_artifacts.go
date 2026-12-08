@@ -74,6 +74,9 @@ type vodArtifacts struct {
 	// periods it had to leave out (dashingest.Description.VOD).
 	originMPD      *imdp.ParsedMPD
 	periodWarnings []string
+	// playbackWarnings say where the VOD ends short of what it stores, from
+	// the serving and snapshot above (presentation.Generator.VODCuts).
+	playbackWarnings []string
 }
 
 // capture freezes the candidate index publishVOD is about to serve: the one
@@ -112,6 +115,7 @@ func (v vodAsset) capture(rt *channelRuntime, candidate *index.ChannelIndex) (vo
 		periodWarnings: periodWarnings,
 	}
 	a.keys = rt.keys
+	a.playbackWarnings = v.render.VODCuts(sv.Channel, snapshot)
 	return a, nil
 }
 

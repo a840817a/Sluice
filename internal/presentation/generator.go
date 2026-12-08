@@ -76,8 +76,22 @@ func (g *Generator) DASHNow(ch Channel) ([]byte, error) {
 // fMP4 HLS source has one only once a segment is published, because its MPD is
 // synthesized from the discovered variants and the index (ADR-0002).
 func (g *Generator) DASH(ch Channel, snap index.Snapshot) ([]byte, error) {
-	if err := servesDASH(ch); err != nil {
+	p, cfg, err := g.dashInput(ch, snap)
+	if err != nil {
 		return nil, err
+	}
+	if p == nil {
+		return nil, notReady("manifest not yet available")
+	}
+	return manifest.Generate(p, snap, cfg)
+}
+
+// dashInput is the description and configuration DASH generates ch's manifest
+// from, with the description nil while there is none yet. VODCuts asks the
+// same, so what it reports is what the manifest does.
+func (g *Generator) dashInput(ch Channel, snap index.Snapshot) (*imdp.ParsedMPD, manifest.GeneratorConfig, error) {
+	if err := servesDASH(ch); err != nil {
+		return nil, manifest.GeneratorConfig{}, err
 	}
 	w := g.window
 	if ch.KeepAll {
@@ -91,11 +105,8 @@ func (g *Generator) DASH(ch Channel, snap index.Snapshot) ([]byte, error) {
 	} else if p != nil {
 		origType = p.Type
 	}
-	if p == nil {
-		return nil, notReady("manifest not yet available")
-	}
 
-	cfg := manifest.GeneratorConfig{
+	return p, manifest.GeneratorConfig{
 		GatewayBaseURL:              g.baseURL,
 		ChannelID:                   ch.ID,
 		LicenseURL:                  licenseURL(g.baseURL, ch.ID, "playready", ch.PlayReady),
@@ -108,8 +119,7 @@ func (g *Generator) DASH(ch Channel, snap index.Snapshot) ([]byte, error) {
 		FinalDuration:               ch.FinalDuration,
 		StaticIngestStart:           ch.StaticIngestStart,
 		URLVersion:                  ch.URLVersion,
-	}
-	return manifest.Generate(p, snap, cfg)
+	}, nil
 }
 
 // describeHLSTracks lays out the tracks of an fMP4 HLS channel, or nil

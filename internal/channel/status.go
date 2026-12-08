@@ -117,7 +117,8 @@ type ChannelStatus struct {
 	// a status with nothing to say serialises to the same keys it always had.
 	Source *SourceStatus `json:"source_status,omitempty"`
 	// VODWarnings lists restart-safety steps that failed while this channel
-	// completed as VOD. Absent when there were none.
+	// completed as VOD, and where a hole in its stored media ends playback
+	// short of what is stored. Absent when there were none.
 	VODWarnings []string `json:"vod_warnings,omitempty"`
 	// DecryptWarnings says, for a DASH channel in key mode decrypt, what is
 	// stored encrypted and why, and why the channel is not served as HLS.
