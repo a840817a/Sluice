@@ -155,3 +155,66 @@ func TestCheckpointVODMediaAggregatesMissingMetadataPerDirectory(t *testing.T) {
 		t.Fatalf("checkpointMedia warnings = %d entries, first %q; want one naming all 500", len(w), w)
 	}
 }
+
+// Each representation's sidecar is repaired from the segments the index holds
+// for that representation alone, and holds a record only for a segment file
+// that is still on disk: the index's record beats the old sidecar's, an old
+// record for a file still there is kept, and one for a file that is gone is
+// dropped.
+func TestCheckpointVODMediaRepairsEachSidecarFromItsOwnSegments(t *testing.T) {
+	dir := t.TempDir()
+	m := newTestManager(t, gocfg.Config{Store: gocfg.StoreConfig{DataDir: dir}})
+	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
+	rt := completeRuntime(t, "channel", Config{}, withIndex(ci), withSource(hlsSource{w: &hlsingest.Watcher{}}))
+	videoLoc := store.RepLocation{DataDir: dir, ChannelID: rt.ID, PeriodID: "p0", MediaType: index.MediaVideo, ASID: "0", RepID: "v0"}
+	audioLoc := store.RepLocation{DataDir: dir, ChannelID: rt.ID, PeriodID: "p0", MediaType: index.MediaAudio, ASID: "1", RepID: "a0"}
+	write := func(loc store.RepLocation, segNo uint64) string {
+		t.Helper()
+		path := loc.SegmentPath(segNo, store.ExtTS)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("segment"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	// Segment 7 is on disk in both representations, but only the video one is
+	// in the index. Segment 5 is on disk and in the old sidecar only; segment 3
+	// is in the old sidecar only, its file gone.
+	videoPath := write(videoLoc, 7)
+	write(videoLoc, 5)
+	write(audioLoc, 7)
+	for _, rec := range []store.SegmentMeta{
+		{SegNo: 7, StartPTS: 1, EndPTS: 2, Timescale: 90_000},
+		{SegNo: 5, StartPTS: 50, EndPTS: 60, Timescale: 90_000},
+		{SegNo: 3, StartPTS: 30, EndPTS: 40, Timescale: 90_000},
+	} {
+		if err := videoLoc.AppendRecord(rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	indextest.Publish(t, ci, indextest.Segs(index.RepRef{PeriodID: "p0", ASID: "0", RepID: "v0", MediaType: index.MediaVideo}, index.SegmentState{
+		SegNo: 7, Path: videoPath, StartPTS: 100, EndPTS: 200, Timescale: 90_000,
+	})...)
+
+	w := m.vod.checkpointMedia(rt)
+	if len(w) != 1 || !strings.Contains(w[0], audioLoc.Dir()) || !strings.Contains(w[0], "first: segment 7") {
+		t.Fatalf("checkpointMedia warnings = %q, want one for the audio segment the index does not hold", w)
+	}
+
+	video, err := videoLoc.Records()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(video) != 2 || video[7].StartPTS != 100 || video[5].StartPTS != 50 {
+		t.Errorf("video sidecar = %+v, want segment 7 from the index (start 100) and segment 5 kept (start 50), nothing else", video)
+	}
+	audio, err := audioLoc.Records()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(audio) != 0 {
+		t.Errorf("audio sidecar = %+v, want no record: the index holds nothing for it", audio)
+	}
+}

@@ -2,6 +2,7 @@ package channel
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -139,6 +140,51 @@ func TestVODTransitionCheckpointsTheSource(t *testing.T) {
 	}
 	if deadline, ok := src.checkpointCtx.Deadline(); !ok || time.Until(deadline) > keyCheckpointTimeout {
 		t.Errorf("checkpoint context deadline = %v (set %v), want within %v", deadline, ok, keyCheckpointTimeout)
+	}
+}
+
+// checkpointWaitSource is a Source whose checkpoint waits for its context to
+// end, as one stuck on an unreachable key server does.
+type checkpointWaitSource struct {
+	fakeSource
+	entered chan struct{}
+	// endedBy is how the wait ended: the context's error, or nil if it gave up.
+	endedBy error
+}
+
+func (c *checkpointWaitSource) Checkpoint(ctx context.Context, _ index.Snapshot) []string {
+	close(c.entered)
+	select {
+	case <-ctx.Done():
+		c.endedBy = ctx.Err()
+	case <-time.After(2 * time.Second):
+	}
+	return nil
+}
+
+// Stopping the channel ends a source checkpoint already under way: the
+// checkpoint runs on the runtime's lifecycle context, so Stop does not wait out
+// an unreachable key server.
+func TestVODTransitionSourceCheckpointEndsWhenTheChannelStops(t *testing.T) {
+	m, rt, _ := claimedRuntime(t)
+	src := &checkpointWaitSource{entered: make(chan struct{})}
+	rt.Source = src
+
+	result := make(chan vodOutcome, 1)
+	go func() { result <- newVODTransition(m, rt).Run(context.Background()) }()
+	<-src.entered
+	rt.cancel()
+
+	select {
+	case got := <-result:
+		if got != vodCompleted {
+			t.Errorf("outcome = %v, want completed: a cancelled checkpoint is only a warning", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the transition did not return")
+	}
+	if !errors.Is(src.endedBy, context.Canceled) {
+		t.Errorf("checkpoint ended by %v, want the cancelled lifecycle context", src.endedBy)
 	}
 }
 
