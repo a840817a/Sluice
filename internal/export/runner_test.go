@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -438,6 +439,46 @@ func TestFileStoresAnExportWhoseFileIsGoneAsFailed(t *testing.T) {
 	}
 	if names := listDir(t, exportsDir(dir)); len(names) != 0 {
 		t.Fatalf("exports/ after delete = %v", names)
+	}
+}
+
+// Only a file that is not there makes the Export failed. One File cannot
+// look at (here a symlink to itself, which no stat resolves) may be back
+// later, so the Export stays completed and the caller meets the trouble
+// when it opens the path.
+func TestFileLeavesAnExportItCannotLookAtCompleted(t *testing.T) {
+	dir, view := bigChannel(t, 3)
+	r := directRunner(t, dir, view)
+	job, err := r.enqueue("c", sel("v", "a"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, r, job.ID)
+	path, _, err := r.File(job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(path, path); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+	if _, err := os.Stat(path); err == nil || errors.Is(err, fs.ErrNotExist) {
+		t.Skipf("stat of a symlink to itself = %v, want an error other than not-exist", err)
+	}
+
+	p, j, err := r.File(job.ID)
+	if err != nil || p != path || j.State != StateCompleted {
+		t.Fatalf("File = %q, %+v, %v; want the path of the completed job", p, j, err)
+	}
+	if j, _ := r.Get(job.ID); j.State != StateCompleted || j.Error != nil {
+		t.Fatalf("job = %+v %+v", j, j.Error)
+	}
+	var onDisk Job
+	raw, _ := os.ReadFile(filepath.Join(exportsDir(dir), job.ID+".json"))
+	if err := json.Unmarshal(raw, &onDisk); err != nil || onDisk.State != StateCompleted {
+		t.Fatalf("metadata on disk = %s (%v)", raw, err)
 	}
 }
 
