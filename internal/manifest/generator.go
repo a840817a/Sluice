@@ -155,10 +155,7 @@ func Generate(
 		var dur time.Duration
 		switch cfg.Mode {
 		case ModeVOD:
-			dur = vodDuration(orig, run)
-			if dur <= 0 && cfg.FinalDuration > 0 {
-				dur = cfg.FinalDuration
-			}
+			dur = vodEnd(orig, run, cfg.FinalDuration)
 		case ModeStatic:
 			// The origin's duration is that of the whole presentation, which a
 			// cut ends sooner: then it is measured on what is listed.
@@ -673,6 +670,48 @@ func periodSpan(run servedRun, periodID string) time.Duration {
 			}
 		})
 	})
+}
+
+// vodEnd is where a VOD manifest's presentation ends, which is its
+// mediaPresentationDuration: where the last period ends when the periods are
+// laid out one after another (vodPeriodLayout), else what the listed segments
+// span (vodDuration), else finalDuration, the origin's own, as a last resort.
+func vodEnd(orig *imdp.ParsedMPD, run servedRun, finalDuration time.Duration) time.Duration {
+	if _, end := vodPeriodLayout(orig, run); end > 0 {
+		return end
+	}
+	if d := vodDuration(orig, run); d > 0 {
+		return d
+	}
+	return finalDuration
+}
+
+// VODCut says that the DASH manifest of a VOD ends where a hole in its stored
+// audio or video cuts it.
+type VODCut struct {
+	// PeriodID is the period the manifest is cut in; none after it is listed.
+	PeriodID string
+	// End is where the manifest ends: its mediaPresentationDuration.
+	End time.Duration
+}
+
+// ServedVODCut reports whether the VOD manifest Generate would build from
+// orig, snap and cfg is shortened by a hole in the segment numbers of timed
+// audio or video (see serveRun), and where it ends. cfg.Mode must be ModeVOD.
+// A hole in text, or in a Representation that says nothing of time, does not
+// cut the manifest and is not reported. It is the same decision and the same
+// end Generate uses.
+func ServedVODCut(orig *imdp.ParsedMPD, snap index.Snapshot, cfg GeneratorConfig) (VODCut, bool) {
+	if cfg.Mode != ModeVOD {
+		return VODCut{}, false
+	}
+	run := serveRun(orig, snap, cfg)
+	for _, p := range orig.Periods {
+		if run.cut[p.ID] {
+			return VODCut{PeriodID: p.ID, End: vodEnd(orig, run, cfg.FinalDuration)}, true
+		}
+	}
+	return VODCut{}, false
 }
 
 // vodDuration computes total content duration from the channel index by

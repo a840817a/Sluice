@@ -17,6 +17,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/a840817a/sluice/internal/gwurl"
 	"github.com/a840817a/sluice/internal/hlsdesc"
@@ -127,6 +128,47 @@ func consecutiveRun(entries []playlistEntry, vod bool) []playlistEntry {
 		start--
 	}
 	return entries[start:]
+}
+
+// VODCut says that the VOD media playlist built from periods ends before
+// the segments stored.
+type VODCut struct {
+	// PeriodID is the period of the last segment the playlist lists.
+	PeriodID string
+	// End is how long the segments the playlist lists last.
+	End time.Duration
+}
+
+// ServedVODCut reports whether the VOD playlist Media renders from periods
+// lists fewer segments than are stored, because a number is missing, and what
+// it lists. It runs the numbering and the run Media runs. A playlist whose
+// listed segments carry no time says nothing of where it ends, so it is not
+// reported, as DASH does not report a Representation with no timing.
+func ServedVODCut(periods []index.TimelinePeriod) (VODCut, bool) {
+	stored := 0
+	for _, p := range periods {
+		seen := make(map[uint64]bool, len(p.Segments))
+		for _, s := range p.Segments {
+			seen[s.SegNo] = true
+		}
+		stored += len(seen)
+	}
+	run := consecutiveRun(numberPeriods(periods, true), true)
+	if len(run) >= stored {
+		return VODCut{}, false
+	}
+	var sec float64
+	for _, e := range run {
+		sec += segmentDuration(e.seg)
+	}
+	if sec <= 0 {
+		return VODCut{}, false
+	}
+	cut := VODCut{End: time.Duration(sec * float64(time.Second))}
+	if len(run) > 0 {
+		cut.PeriodID = periods[run[len(run)-1].periodIdx].PeriodID
+	}
+	return cut, true
 }
 
 // Master renders the multivariant playlist. Every variant URI points at this

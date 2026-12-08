@@ -27,10 +27,11 @@ type channelVOD struct {
 	// restoredDesc is the DASH description a runtime restored in VOD read
 	// back from disk; its watcher never runs (channelRuntime.description).
 	restoredDesc atomic.Pointer[dashingest.Description]
-	// vodWarnings lists the restart-safety steps that failed, by group
-	// (vodWarningGroup), and is nil until one is recorded. They do not block
-	// completion, which is served from the in-memory index regardless; they
-	// tell an operator what a restart may lose. warnMu orders its writers.
+	// vodWarnings lists what an operator should know about the VOD, by group
+	// (vodWarningGroup): the restart-safety steps that failed, and where a
+	// hole ends playback short of what is stored. It is nil until one is
+	// recorded. None blocks completion, which is served from the in-memory
+	// index regardless. warnMu orders its writers.
 	warnMu        sync.Mutex
 	vodWarnings   atomic.Pointer[[vodWarningGroups][]string]
 	vodIndex      atomic.Pointer[index.ChannelIndex] // non-nil after a successful VOD transition
@@ -77,6 +78,11 @@ const (
 	// so a republish that saved the files clears a failure an earlier one
 	// reported.
 	manifestWarnings
+	// playbackWarnings are about what the VOD serves of what it stores:
+	// where a hole in the stored audio or video ends playback short of the
+	// rest. Every publication, and a restore, records them, so filling the
+	// hole clears the line.
+	playbackWarnings
 	vodWarningGroups
 )
 
@@ -133,6 +139,16 @@ func (rt *channelRuntime) enterVOD(vodCI *index.ChannelIndex, transitioned bool)
 		rt.Progress.MarkIngestComplete()
 		close(v.vodDone)
 	})
+}
+
+// recordPlaybackWarnings publishes in the channel status where the VOD it
+// serves ends short of what it stores (presentation.Generator.VODCuts), and
+// logs each line. An empty list clears what an earlier publication said.
+func recordPlaybackWarnings(rt *channelRuntime, warnings []string) {
+	for _, w := range warnings {
+		slog.Warn("VOD playback ends before the stored media", "channel", rt.ID, "warning", w)
+	}
+	rt.vod.recordWarnings(playbackWarnings, warnings)
 }
 
 // recordVODWarnings logs a VOD transition attempt's warnings of group g and
@@ -283,16 +299,19 @@ func (m *Manager) publishVOD(ctx context.Context, rt *channelRuntime, kind vodPu
 	case publishFirst:
 		recordVODWarnings(rt, transitionWarnings, warnings)
 		recordVODWarnings(rt, manifestWarnings, manifests)
+		recordPlaybackWarnings(rt, a.playbackWarnings)
 	case publishRefetched:
 		for _, w := range manifests {
 			slog.Warn("VOD republished after fetching withheld segments: "+w, "channel", rt.ID)
 		}
 		rt.vod.recordWarnings(manifestWarnings, manifests)
+		recordPlaybackWarnings(rt, a.playbackWarnings)
 	case publishConverted:
 		for _, w := range manifests {
 			slog.Warn("VOD republished after conversion: "+w, "channel", rt.ID)
 		}
 		rt.vod.recordWarnings(manifestWarnings, manifests)
+		recordPlaybackWarnings(rt, a.playbackWarnings)
 	}
 	if a.originMPD != nil {
 		rt.vod.setMPD(a.originMPD)
@@ -365,6 +384,10 @@ func (m *Manager) restoreVOD(rt *channelRuntime) ChannelMode {
 			rt.vod.recordWarnings(manifestWarnings, warnings)
 			rt.vod.setMPD(merged)
 		}
+	}
+	if vod := rt.VODIndex(); vod != nil {
+		sv := rt.servingAs(ModeVOD, vod)
+		recordPlaybackWarnings(rt, m.vod.render.VODCuts(sv.Channel, vod.Snapshot()))
 	}
 
 	slog.Info("channel restored in VOD mode", "id", rt.ID)
