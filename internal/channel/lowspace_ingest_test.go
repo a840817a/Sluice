@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -66,7 +67,7 @@ func TestIngestHoldReport(t *testing.T) {
 	rt := completeRuntime(t, "c", Config{SourceURL: "http://127.0.0.1:1/m.m3u8", SourceType: SourceHLS})
 	m.lowSpace.Observe(700, nil)
 	hold := m.ingestHold(rt)
-	if hold == nil || hold.Reason != IngestHoldReasonLowDiskSpace || hold.FreeBytes != 700 ||
+	if hold == nil || hold.Reason != "low_disk_space" || hold.FreeBytes != 700 ||
 		hold.ResumeAtBytes != 2000 || hold.Since.IsZero() {
 		t.Fatalf("ingest_hold = %+v", hold)
 	}
@@ -138,5 +139,53 @@ func TestSpaceUnknownNeverHolds(t *testing.T) {
 	eventuallyUsage(t, "ingest to fetch its segments", func() bool { return atomic.LoadInt32(&fetched) >= 3 })
 	if info, _ := m.Channel("c"); info.Status.IngestHold != nil {
 		t.Errorf("ingest_hold = %+v with the space unknown", info.Status.IngestHold)
+	}
+}
+
+// Boot reads the space itself, and waits for the reading, before it starts any
+// channel: a space function that blocks keeps Boot from returning, so no
+// channel can have started and fetched before the hold knew the space.
+func TestBootTakesItsOwnReadingBeforeStartingChannels(t *testing.T) {
+	m := newTestManager(t, holdConfig(t))
+	if err := m.store.Put("c", deadChannel()); err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	m.SetSpaceFunc(func(string) (uint64, uint64, error) {
+		once.Do(func() { close(entered) })
+		<-release
+		return 500, 1 << 40, nil
+	})
+	t.Cleanup(m.StopAll)
+	// Registered after StopAll, so it runs first: the readers must not stay
+	// blocked while StopAll waits for the tracker.
+	var releaseOnce sync.Once
+	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { m.Boot(ctx); close(done) }()
+
+	<-entered
+	select {
+	case <-done:
+		t.Fatal("Boot returned before the space reading it waits for was given")
+	case <-time.After(300 * time.Millisecond):
+	}
+	if m.running("c") != nil {
+		t.Error("a channel started before the first reading")
+	}
+
+	releaseOnce.Do(func() { close(release) })
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Boot did not return after the reading")
+	}
+	if info, _ := m.Channel("c"); info.Status.IngestHold == nil {
+		t.Errorf("channel status after Boot: %+v, want it held", info.Status)
 	}
 }

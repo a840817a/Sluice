@@ -170,9 +170,6 @@ func (h *lowSpaceHold) Report() lowSpaceReport {
 		StopBytes:     h.stop,
 		ResumeAtBytes: h.resumeAt(),
 	}
-	if h.stop == 0 {
-		r.ResumeAtBytes = 0
-	}
 	if h.state != lowSpaceOK {
 		r.Since = h.since
 	}
