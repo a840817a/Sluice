@@ -141,7 +141,9 @@ type VODCut struct {
 
 // ServedVODCut reports whether the VOD playlist Media renders from periods
 // lists fewer segments than are stored, because a number is missing, and what
-// it lists. It runs the numbering and the run Media runs.
+// it lists. It runs the numbering and the run Media runs. A playlist whose
+// listed segments carry no time says nothing of where it ends, so it is not
+// reported, as DASH does not report a Representation with no timing.
 func ServedVODCut(periods []index.TimelinePeriod) (VODCut, bool) {
 	stored := 0
 	for _, p := range periods {
@@ -158,6 +160,9 @@ func ServedVODCut(periods []index.TimelinePeriod) (VODCut, bool) {
 	var sec float64
 	for _, e := range run {
 		sec += segmentDuration(e.seg)
+	}
+	if sec <= 0 {
+		return VODCut{}, false
 	}
 	cut := VODCut{End: time.Duration(sec * float64(time.Second))}
 	if len(run) > 0 {

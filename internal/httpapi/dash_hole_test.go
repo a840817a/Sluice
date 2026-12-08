@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -209,6 +211,22 @@ func TestVODStatusSaysWhereAStoredHoleEndsPlayback(t *testing.T) {
 		}
 		if !strings.Contains(lines[0], "not served") {
 			t.Errorf("line %q does not say what is not served", lines[0])
+		}
+
+		// The HLS playlist's line ends where the playlist served does: the
+		// sum of its EXTINF durations.
+		code, pl := f.get("/v1/channels/hole/media/v0.m3u8")
+		if code != http.StatusOK {
+			t.Fatalf("media playlist: %d", code)
+		}
+		var sec float64
+		for _, m := range regexp.MustCompile(`#EXTINF:([0-9.]+),`).FindAllStringSubmatch(string(pl), -1) {
+			d, _ := strconv.ParseFloat(m[1], 64)
+			sec += d
+		}
+		wantHLS := fmt.Sprintf(`HLS playlist of v0 ends %s into the VOD, in period "p0"`, time.Duration(sec*float64(time.Second)).Round(time.Millisecond))
+		if !slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, wantHLS) }) {
+			t.Errorf("vod_warnings = %q, want a line starting %q (served playlist:\n%s)", lines, wantHLS, pl)
 		}
 
 		// A gateway that restarts with the VOD says the same: the line is

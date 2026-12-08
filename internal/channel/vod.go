@@ -27,10 +27,11 @@ type channelVOD struct {
 	// restoredDesc is the DASH description a runtime restored in VOD read
 	// back from disk; its watcher never runs (channelRuntime.description).
 	restoredDesc atomic.Pointer[dashingest.Description]
-	// vodWarnings lists the restart-safety steps that failed, by group
-	// (vodWarningGroup), and is nil until one is recorded. They do not block
-	// completion, which is served from the in-memory index regardless; they
-	// tell an operator what a restart may lose. warnMu orders its writers.
+	// vodWarnings lists what an operator should know about the VOD, by group
+	// (vodWarningGroup): the restart-safety steps that failed, and where a
+	// hole ends playback short of what is stored. It is nil until one is
+	// recorded. None blocks completion, which is served from the in-memory
+	// index regardless. warnMu orders its writers.
 	warnMu        sync.Mutex
 	vodWarnings   atomic.Pointer[[vodWarningGroups][]string]
 	vodIndex      atomic.Pointer[index.ChannelIndex] // non-nil after a successful VOD transition

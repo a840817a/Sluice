@@ -65,3 +65,27 @@ func TestVODPlaybackWarningFollowsTheHole(t *testing.T) {
 		t.Errorf("after the hole was filled, playback warnings = %q, want none", got)
 	}
 }
+
+// Each group of vod_warnings is replaced on its own: recording the playback
+// lines leaves the transition and manifest lines in place, and recording
+// those leaves the playback lines.
+func TestVODWarningGroupsAreRecordedApart(t *testing.T) {
+	v := newChannelVOD()
+	v.recordWarnings(transitionWarnings, []string{"t"})
+	v.recordWarnings(manifestWarnings, []string{"m"})
+	v.recordWarnings(playbackWarnings, []string{"p"})
+	if got, want := strings.Join(v.warnings(), ","), "t,m,p"; got != want {
+		t.Fatalf("warnings = %q, want %q", got, want)
+	}
+
+	v.recordWarnings(playbackWarnings, nil)
+	if got, want := strings.Join(v.warnings(), ","), "t,m"; got != want {
+		t.Errorf("after clearing playback, warnings = %q, want %q", got, want)
+	}
+	v.recordWarnings(playbackWarnings, []string{"p2"})
+	v.recordWarnings(transitionWarnings, nil)
+	v.recordWarnings(manifestWarnings, []string{"m2"})
+	if got, want := strings.Join(v.warnings(), ","), "m2,p2"; got != want {
+		t.Errorf("after recording the others, warnings = %q, want %q", got, want)
+	}
+}

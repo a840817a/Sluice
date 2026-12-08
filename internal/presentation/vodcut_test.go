@@ -38,6 +38,13 @@ func numbers(pairs ...int) []int {
 // AdaptationSets by position, so video is "0", audio "1" and text "2".
 func vodCutChannel(t *testing.T, held map[string][]int, periods ...string) (Channel, index.Snapshot) {
 	t.Helper()
+	return vodCutChannelUntimed(t, held, "", periods...)
+}
+
+// vodCutChannelUntimed is vodCutChannel whose Representation untimed (by id)
+// has segments that carry no timescale and no end.
+func vodCutChannelUntimed(t *testing.T, held map[string][]int, untimed string, periods ...string) (Channel, index.Snapshot) {
+	t.Helper()
 	var doc strings.Builder
 	doc.WriteString(`<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" minBufferTime="PT2S" mediaPresentationDuration="PT20S" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011">`)
 	for i, p := range periods {
@@ -65,6 +72,11 @@ func vodCutChannel(t *testing.T, held map[string][]int, periods ...string) (Chan
 					SegNo: uint64(n), StartPTS: start, EndPTS: start + 2*r.timescale, Timescale: uint32(r.timescale),
 					Path: "/d/" + period + "/" + r.id + "/" + strconv.Itoa(n) + ".m4s", InitPath: "/d/init.mp4",
 				})
+			}
+			if r.id == untimed {
+				for i := range states {
+					states[i].EndPTS, states[i].Timescale = 0, 0
+				}
 			}
 			indextest.Publish(t, ci, indextest.Segs(ref, states...)...)
 		}
@@ -126,6 +138,17 @@ func TestVODCuts(t *testing.T) {
 				t.Errorf("VODCuts =\n%q\nwant\n%q", got, tc.want)
 			}
 		})
+	}
+}
+
+// A Representation whose segments carry no time says nothing of where
+// playback ends: DASH does not cut by it, and an HLS playlist that is cut by
+// its hole is not reported either, rather than as ending 0s in.
+func TestVODCutsSayNothingOfAnUntimedHole(t *testing.T) {
+	all := numbers(1, 9)
+	ch, snap := vodCutChannelUntimed(t, allHeld("p0", numbers(1, 3, 7, 9), all, all), "v0", "p0")
+	if got := testGenerator().VODCuts(ch, snap); len(got) != 0 {
+		t.Errorf("VODCuts = %q, want none for a hole in an untimed video", got)
 	}
 }
 
