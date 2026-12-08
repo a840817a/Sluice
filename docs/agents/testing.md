@@ -62,7 +62,9 @@ rather than screenshots, and find forms by id (`addForm`, `editForm`).
 `channel-form.mjs`, `dashboard.mjs`, `export-drawer.mjs`) natively. The poll
 loop runs on a fake clock and a fetch the test controls, and the Export
 drawer on a `readSelection` the test edits. Code that touches the DOM runs
-through `domHarness(file, {document, imports})`, which binds each import line
+through `domHarness(file, {document, imports})` (the harness and `fakeEl` live in
+`internal/web/domharness.cjs`, which `admin_test.cjs` and `player_test.cjs`
+both use), which binds each import line
 to the namespace given for its path and throws when one is missing. Do not fake a
 module as `globalThis` or replace a function inside one; give a fake document
 or a fake import instead. `cardView`, `exportRowView` and `trackRowView`
@@ -88,17 +90,29 @@ Quality preference rules are tested through `createQuality` in
 the hand-check stub below must also serve `/player-assets/player/quality.mjs`
 (it is already under the same static directory).
 
+The page script is `static/player/page.js`. Page tests load all of it with
+`pageHarness` in `player_test.cjs`, which builds the fake document from
+`player.html`'s own `<body>` (an id the markup lacks throws), gives the page a
+fake playback (events go in through the `onEvent` it was given, and the calls it
+received are read back; one test uses the real `playback.mjs` on a fake Shaka),
+the real `taps.mjs` and `keys.mjs`, and a clock the test moves. Start-up is the
+page's own: the health fetch is answered and `DOMContentLoaded` is dispatched.
+Send DOM events with `fire` and read the DOM. Do not cut functions out of
+`page.js` or compare its text; a test that needs a page function by name means
+the behaviour is not observable at the page's edge.
+
 To check the player by hand, serve a stub rather than a gateway: answer
 `/player/{id}` with `internal/web/static/player.html`,
-`/player-assets/*` from `internal/web/static/`, and
+`/player-assets/*` from `internal/web/static/` (that includes
+`/player-assets/player/page.js`, which the page loads), and
 `/v1/channels/{id}/health` with `{"manifest_url": ..., "drm": {"playready":
 false, "widevine": false}}` pointing at an HLS stream from ffmpeg (`-f lavfi
 -i testsrc2` plus `anullsrc`, since a browser plays a `sine` tone out loud; add
 `-re` and `-hls_flags delete_segments` for a live one). For a channel that does
 not exist, answer as the gateway does: 200 with `"running": false` and a
-`manifest_url` that returns 404, not a 404 health. The player imports its
-lifecycle module from `/player-assets/player/playback.mjs`; serve that path
-with a JavaScript MIME type.
+`manifest_url` that returns 404, not a 404 health. `page.js` imports
+its lifecycle module as `./playback.mjs`, next to it; serve `page.js` and the
+`.mjs` files with a JavaScript MIME type.
 Use the controls to check pause/play, seek, Live position and quality selection.
 The page uses an ES module, so its lifecycle functions are not window globals.
 For recovery checks, the stub can insert a test-only button and capture the

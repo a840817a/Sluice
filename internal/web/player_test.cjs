@@ -2,14 +2,9 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const vm = require('node:vm');
+const { domHarness, fakeEl, deferred } = require('./domharness.cjs');
 const playbackModule = import('./static/player/playback.mjs');
 const settle = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
-const deferred = () => {
-  let resolve, reject;
-  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
-  return { promise, resolve, reject };
-};
 
 class Clock {
   time = 0;
@@ -396,215 +391,387 @@ for (const stage of ['source', 'attach', 'load', 'load retry delay', 'recovery d
   });
 }
 
-// The control-row regression remains separate from playback's lifecycle seam.
-test('pointer release applies its final position before a queued frame', () => {
-  const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
-  const script = fs.readFileSync(`${__dirname}/static/player/page.js`, 'utf8').replace(/^import .*;\n/gm, '');
-  new vm.Script(script);
-  const seeks = [], listeners = {};
-  let frame;
-  const context = vm.createContext({
-    pendingSeekX: null, rafSeekPending: false, dragging: true, activePointerId: 1,
-    progressHovering: true, progWrap: { classList: { remove() {} },
-      addEventListener: (type, callback) => { listeners[type] = callback; } },
-    refreshProgress() {}, seekFromPointer: x => seeks.push(x),
-    requestAnimationFrame: callback => { frame = callback; },
-  });
-  for (const name of ['scheduleSeek', 'endProgressDrag']) {
-    const match = script.match(new RegExp(`function ${name}\\(`));
-    vm.runInContext(script.slice(match.index, script.indexOf('\n}\n', match.index) + 3), context);
+
+// ── The player page, whole ──────────────────────────────────────────────────
+// pageHarness runs all of static/player/page.js on a document built from
+// player.html's own <body>, with a fake playback in place of playback.mjs (the
+// real taps.mjs and keys.mjs). A test sends playback events in and reads the
+// DOM, or sends DOM events in and reads the calls playback received. The page
+// starts the way a browser starts it: the script runs, the health request is
+// answered, DOMContentLoaded is dispatched. Nothing here calls a page function.
+const PLAYER_HTML = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
+const PLAYER_BODY = PLAYER_HTML.slice(PLAYER_HTML.indexOf('<body>') + 6, PLAYER_HTML.indexOf('<script type="module"'));
+
+// What the page's markup attributes set on an element, besides the attribute.
+const MARKUP_PROPS = {
+  id: (e, v) => { e.id = v; }, class: (e, v) => v.split(/\s+/).forEach(c => e.classList.add(c)),
+  hidden: e => { e.hidden = true; }, title: (e, v) => { e.title = v; }, value: (e, v) => { e.value = v; },
+  type: (e, v) => { e.type = v; }, tabindex: (e, v) => { e.tabIndex = Number(v); },
+  style: (e, v) => v.split(';').filter(Boolean).forEach(d => { const [k, x] = d.split(':'); e.style[k.trim()] = x.trim(); }),
+};
+// Builds elements from markup: tag, attributes and nesting come from the text.
+// Enough for player.html (no entities, no '>' inside an attribute); returns a
+// root holding the top-level elements.
+function parseMarkup(html, make) {
+  const root = make('#root'), open = [root], VOID = new Set(['path', 'input']);
+  for (const [, close, tag, attrs, selfClosed, text] of html.matchAll(/<!--[\s\S]*?-->|<(\/?)([a-z][\w-]*)([^>]*?)(\/?)>|([^<]+)/g)) {
+    if (text !== undefined) { if (text.trim()) open.at(-1).textContent += text.trim(); continue; }
+    if (!tag) continue; // a comment
+    if (close) { open.pop(); continue; }
+    const el = make(tag);
+    for (const [, name, value = ''] of attrs.matchAll(/([\w-]+)(?:="([^"]*)")?/g)) {
+      el.setAttribute(name, value);
+      MARKUP_PROPS[name]?.(el, value);
+    }
+    open.at(-1).appendChild(el);
+    if (!selfClosed && !VOID.has(tag)) open.push(el);
   }
-  vm.runInContext(script.match(/^progWrap.addEventListener\('pointerup'.*$/m)[0], context);
-  context.scheduleSeek(800);
-  listeners.pointerup({ pointerId: 1, clientX: 900 }); frame();
-  assert.deepEqual(seeks, [900]);
+  return root;
+}
+
+// An element matches a comma-separated list of #id, .class and tag selectors.
+const matchesSelector = (el, selector) => selector.split(',').some(part => {
+  const s = part.trim();
+  return s[0] === '#' ? el.id === s.slice(1) : s[0] === '.' ? el.classList.contains(s.slice(1)) : el.tag === s;
+});
+const NO_BUBBLE = new Set(['pause', 'play', 'volumechange', 'webkitbeginfullscreen', 'webkitendfullscreen',
+  'enterpictureinpicture', 'leavepictureinpicture', 'pointerenter', 'pointerleave', 'mouseleave']);
+// What document and window are: handlers by type, the capture ones apart.
+function eventTarget() {
+  const target = { handlers: {}, captured: {} };
+  target.addEventListener = (type, fn, options) => {
+    const into = options === true || options?.capture ? target.captured : target.handlers;
+    (into[type] ||= []).push(fn);
+  };
+  return target;
+}
+
+async function pageHarness(t, {
+  health = { title: 'Channel One', running: true, manifest_url: '/v1/channels/c1/manifest.m3u8', drm: { playready: false, widevine: false } },
+  healthFails = false, supported = true, pip = false, real = false, deferStart = false, refusePlay = false,
+  storage = mapStorage(),
+} = {}) {
+  const { SourceUnavailable, LIVE_BEHIND_THRESHOLD } = await playbackModule;
+  const { createSurfaceTaps } = await tapsModule, { createShortcuts } = await keysModule;
+  const clock = new Clock(), frames = [], warnings = [], players = [], calls = [];
+  const window = eventTarget(), document = eventTarget();
+  Object.assign(document, { title: '', hidden: false, activeElement: null, fullscreenElement: null,
+    pictureInPictureElement: null, pictureInPictureEnabled: pip });
+  const ids = new Map();
+  const pageEl = tag => {
+    const e = fakeEl(tag), classes = new Set();
+    let html = '';
+    Object.assign(e, { isFakeEl: true, tagName: tag.toUpperCase(), style: {}, tabIndex: -1, id: '', title: '',
+      isContentEditable: false, clientWidth: 0, rect: { left: 0, top: 0, width: 0, height: 0 }, captures: [],
+      classList: { add: x => classes.add(x), remove: x => classes.delete(x), contains: x => classes.has(x),
+        toggle(x, on) { if (on === undefined ? !classes.has(x) : on) classes.add(x); else classes.delete(x); } },
+      focus() { document.activeElement = e; },
+      contains(n) { for (let x = n; x; x = x.parent) if (x === e) return true; return false; },
+      closest(selector) { for (let x = e; x && x.isFakeEl; x = x.parent) if (matchesSelector(x, selector)) return x; return null; },
+      querySelectorAll(selector) {
+        const out = [];
+        const walk = n => n.children.forEach(c => { if (matchesSelector(c, selector)) out.push(c); walk(c); });
+        walk(e);
+        return out;
+      },
+      getBoundingClientRect: () => e.rect,
+      setPointerCapture(id) { e.captures.push(['set', id]); },
+      releasePointerCapture(id) { e.captures.push(['release', id]); },
+      removeEventListener(type, fn) {
+        e.handlers[type] = (e.handlers[type] || []).filter(x => x !== fn);
+        e.listeners[type] = e.handlers[type].at(-1);
+      },
+    });
+    Object.defineProperties(e, {
+      className: { get: () => [...classes].join(' '), set: v => { classes.clear(); v.split(/\s+/).filter(Boolean).forEach(c => classes.add(c)); }, configurable: true },
+      firstElementChild: { get: () => e.children[0] || null },
+      innerHTML: { get: () => html, configurable: true,
+        set(v) { html = v; e.children = []; if (v) parseMarkup(v, pageEl).children.forEach(c => e.appendChild(c)); } },
+    });
+    return e;
+  };
+  const body = parseMarkup(PLAYER_BODY, pageEl);
+  const index = n => { if (n.id) ids.set(n.id, n); n.children.forEach(index); };
+  index(body);
+  body.parent = document;
+  const el = id => {
+    if (!ids.has(id)) throw new Error(`player.html declares no element with id ${id}`);
+    return ids.get(id);
+  };
+  document.getElementById = el;
+  document.createElement = pageEl;
+
+  // Events go the way a browser sends them: capturing handlers of window and
+  // document, then the target and its ancestors, then document and window.
+  const fire = (target, type, init = {}) => {
+    if (typeof target === 'string') target = el(target);
+    const event = { type, target, defaultPrevented: false, stopped: false,
+      preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }, ...init };
+    const chain = [];
+    if (target !== window && target !== document) for (let n = target; n && n.isFakeEl; n = n.parent) chain.push(n);
+    if (target !== window) chain.push(document);
+    chain.push(window);
+    for (const n of [window, document]) if (chain.includes(n)) for (const fn of [...(n.captured[type] || [])]) fn.call(n, event);
+    for (const [i, n] of chain.entries()) {
+      if (i && (NO_BUBBLE.has(type) || init.bubbles === false)) break;
+      for (const fn of [...(n.handlers[type] || [])]) fn.call(n, event);
+      if (event.stopped) break;
+    }
+    return event;
+  };
+
+  // The video: media properties and methods, and the events a real one sends.
+  const video = el('video');
+  let muted = false, volume = 1;
+  Object.defineProperties(video, {
+    muted: { get: () => muted, set(v) { if (v !== muted) { muted = v; fire(video, 'volumechange'); } }, configurable: true },
+    volume: { get: () => volume, set(v) { if (v !== volume) { volume = v; fire(video, 'volumechange'); } }, configurable: true },
+  });
+  Object.assign(video, { paused: true, ended: false, seeking: false, readyState: 4, currentTime: 0, duration: 100, pauses: 0, buffered: { length: 0, end: () => 0 },
+    async play() { video.paused = false; fire(video, 'play'); fire(video, 'playing'); },
+    pause() { video.paused = true; video.pauses++; fire(video, 'pause'); },
+  });
+  if (pip) video.requestPictureInPicture = async () => { calls.push(['requestPictureInPicture']); };
+
+  // The fake playback: it records what the page asks of it, and the test
+  // sends it events through the page's own onEvent.
+  let options = null;
+  const playbackFake = {
+    SourceUnavailable, LIVE_BEHIND_THRESHOLD,
+    createPlayback(o) {
+      options = o;
+      return {
+        async start() { calls.push(['start']); },
+        async play(hint) { calls.push(['play', hint]); if (!refusePlay) video.paused = false; return { ok: !refusePlay }; },
+        seek(to) { calls.push(['seek', to]); video.currentTime = to; },
+        chooseQuality(height) { calls.push(['chooseQuality', height]); },
+        visibilityChanged() { calls.push(['visibilityChanged']); },
+        dispose() { calls.push(['dispose']); return Promise.resolve(); },
+      };
+    },
+  };
+  const playback = {
+    calls,
+    get options() { return options; },
+    emit: event => options.onEvent(event),
+    seeks: () => calls.filter(c => c[0] === 'seek').map(c => c[1]),
+    plays: () => calls.filter(c => c[0] === 'play'),
+  };
+
+  const health$ = deferred(), fetched = [];
+  const shaka = { polyfill: { installAll() {} },
+    Player: class extends Player { static isBrowserSupported() { return supported; } constructor() { super(); players.push(this); } } };
+  const navigator = { mediaSession: { handlers: {}, setActionHandler(action, fn) { this.handlers[action] = fn; } } };
+  const location = { pathname: '/player/c1', reloads: 0, reload() { this.reloads++; } };
+  domHarness('player/page.js', {
+    document, window, location, navigator, shaka,
+    imports: { './playback.mjs': real ? await playbackModule : playbackFake, './taps.mjs': { createSurfaceTaps }, './keys.mjs': { createShortcuts } },
+    fetch: url => { fetched.push(url); return health$.promise; },
+    localStorage: storage, performance: { now: () => clock.now() },
+    setTimeout: (fn, delay) => clock.setTimeout(fn, delay), clearTimeout: id => clock.clearTimeout(id),
+    requestAnimationFrame: fn => frames.push(fn),
+    console: { warn: (...a) => warnings.push(a), error() {}, log() {} },
+    HTMLElement: { [Symbol.hasInstance]: x => !!x?.isFakeEl }, Element: { [Symbol.hasInstance]: x => !!x?.isFakeEl },
+  });
+  const pg = {
+    el, fire, clock, document, window, location, navigator, video, storage, playback, fetched, warnings,
+    get shakaPlayer() { return players[0]; },
+    runFrames() { frames.splice(0).forEach(fn => fn(clock.now())); },
+    async settle() { await settle(); if (real) for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r)); await settle(); },
+    async start() {
+      if (healthFails) health$.reject(new Error('offline')); else health$.resolve({ json: async () => health });
+      fire(document, 'DOMContentLoaded');
+      await pg.settle();
+    },
+  };
+  t.after(() => fire(window, 'pagehide'));
+  if (!deferStart) await pg.start();
+  return pg;
+}
+
+// Every change of one class on an element, as true (added) or false (removed).
+function watchClass(el, name) {
+  const log = [], list = el.classList;
+  for (const op of ['add', 'remove', 'toggle']) {
+    const original = list[op];
+    list[op] = (...args) => {
+      const before = list.contains(name);
+      const result = original(...args);
+      if (list.contains(name) !== before) log.push(list.contains(name));
+      return result;
+    };
+  }
+  return log;
+}
+// Every write to a property of an element, in order.
+function watchWrites(el, prop) {
+  let value = el[prop];
+  const writes = [];
+  Object.defineProperty(el, prop, { get: () => value, set(v) { writes.push(v); value = v; }, configurable: true });
+  return writes;
+}
+const LOADING = { live: false, ready: false, busy: false, loading: false, retrying: false };
+
+// The control-row regression remains separate from playback's lifecycle seam.
+test('pointer release applies its final position before a queued frame', async t => {
+  const pg = await pageHarness(t);
+  pg.el('prog-wrap').rect = { left: 0, width: 1000 };
+  const pointer = more => ({ pointerId: 1, pointerType: 'mouse', ...more });
+  pg.fire('prog-wrap', 'pointerdown', pointer({ button: 0, clientX: 100 }));
+  pg.fire('prog-wrap', 'pointermove', pointer({ clientX: 800 }));
+  pg.fire('prog-wrap', 'pointerup', pointer({ clientX: 900 }));
+  pg.runFrames();
+  assert.deepEqual(pg.playback.seeks(), [10, 90]);
 });
 
-// Runs functions of the page by name against fakes of what they touch.
-function pageFunctions(names, globals) {
-  const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
-  const script = fs.readFileSync(`${__dirname}/static/player/page.js`, 'utf8');
-  const context = vm.createContext(globals);
-  for (const name of names) {
-    const at = script.match(new RegExp(`\\n(async )?function ${name}\\(`)).index;
-    vm.runInContext(script.slice(at, script.indexOf('\n}\n', at) + 3), context);
-  }
-  return context;
-}
-const classList = () => {
-  const set = new Set();
-  return { set, add: n => set.add(n), remove: n => set.delete(n), contains: n => set.has(n),
-    toggle: (n, on) => { on ? set.add(n) : set.delete(n); } };
-};
-
-test('the spinner shows while loading or stalled, with a line of text once a load is being retried', () => {
-  const spinner = { classList: classList() };
-  const writes = [];
-  const spinnerMsg = { text: '', get textContent() { return this.text; }, set textContent(v) { writes.push(v); this.text = v; } };
-  const page = pageFunctions(['renderPlaybackEvent'], {
-    spinner, spinnerMsg, playbackState: {}, isLive: false, pipReady: false, btnLive: { style: {} },
-    refreshPipButton() {}, refreshMediaSessionActions() {}, refreshPlayIcon() {}, showControls() {},
-  });
-  const state = more => page.renderPlaybackEvent({ type: 'state', state: { live: false, ready: false, busy: false, loading: false, retrying: false, ...more } });
+test('the spinner shows while loading or stalled, with a line of text once a load is being retried', async t => {
+  const pg = await pageHarness(t);
+  const spinner = pg.el('spinner'), msg = pg.el('spinner-msg'), writes = watchWrites(msg, 'textContent');
+  const state = more => pg.playback.emit({ type: 'state', state: { ...LOADING, ...more } });
+  const seen = () => [spinner.classList.contains('show'), msg.textContent];
   state({ loading: true });
-  assert.deepEqual([[...spinner.classList.set], spinnerMsg.text], [['show'], '']);
+  assert.deepEqual(seen(), [true, '']);
   state({ loading: true, retrying: true });
-  assert.deepEqual([[...spinner.classList.set], spinnerMsg.text], [['show'], '正在重新連線…']);
+  assert.deepEqual(seen(), [true, '正在重新連線…']);
   // The line is a live region: the same words are not written twice, or they
   // would be read out twice.
   state({ loading: true, retrying: true });
   assert.deepEqual(writes, ['正在重新連線…']);
   state({});
-  assert.deepEqual([[...spinner.classList.set], spinnerMsg.text], [[], '']);
+  assert.deepEqual(seen(), [false, '']);
   state({ busy: true });
-  assert.deepEqual([...spinner.classList.set], ['show']);
+  assert.deepEqual(seen(), [true, '']);
   // A pause leaves the spinner to the state that came with it: a reload goes on while paused.
   state({ loading: true });
-  page.renderPlaybackEvent({ type: 'pause' });
-  assert.deepEqual([...spinner.classList.set], ['show']);
-  const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
-  assert.match(html, /<div id="spinner-msg" role="status"><\/div>/);
-  assert.match(html, /#spinner-msg:empty \{ display: none; \}/);
+  pg.playback.emit({ type: 'pause' });
+  assert.equal(spinner.classList.contains('show'), true);
+  assert.match(PLAYER_HTML, /<div id="spinner-msg" role="status"><\/div>/);
+  assert.match(PLAYER_HTML, /#spinner-msg:empty \{ display: none; \}/);
 });
 
-test('an error shows its sentence, the cause as small print, and clears both when playback recovers', () => {
-  const errorBox = { classList: classList() }, errorMsg = {}, errorDetail = {}, btnRetry = {};
-  const page = pageFunctions(['renderPlaybackEvent', 'showError', 'hideError'], {
-    errorBox, errorMsg, errorDetail, btnRetry, setStartOverlayVisible() {},
-    setQualityMenuOpen() {}, volWrap: { classList: classList() },
-  });
-  page.renderPlaybackEvent({ type: 'error', message: '影片載入失敗，請稍後再試。', detail: 'Shaka Error 1001' });
-  assert.deepEqual([errorMsg.textContent, errorDetail.textContent, btnRetry.hidden, errorBox.classList.contains('show')],
-    ['影片載入失敗，請稍後再試。', 'Shaka Error 1001', false, true]);
-  page.renderPlaybackEvent({ type: 'recovering' });
-  assert.deepEqual([errorMsg.textContent, errorDetail.textContent, errorBox.classList.contains('show')], ['', '', false]);
+test('an error shows its sentence, the cause as small print, and clears both when playback recovers', async t => {
+  const pg = await pageHarness(t);
+  const box = pg.el('error-box'), msg = pg.el('error-msg'), detail = pg.el('error-detail'), retry = pg.el('btn-retry');
+  const shown = () => [msg.textContent, detail.textContent, retry.hidden, box.classList.contains('show')];
+  pg.playback.emit({ type: 'error', message: '影片載入失敗，請稍後再試。', detail: 'Shaka Error 1001' });
+  assert.deepEqual(shown(), ['影片載入失敗，請稍後再試。', 'Shaka Error 1001', false, true]);
+  pg.playback.emit({ type: 'recovering' });
+  assert.deepEqual(shown(), ['', '', false, false]);
   // An error with nothing to add leaves the small print empty, and CSS takes the empty line away.
-  page.showError('此瀏覽器不支援', { retry: false });
-  assert.deepEqual([errorDetail.textContent, btnRetry.hidden], ['', true]);
-  const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
-  assert.match(html, /#error-detail:empty \{ display: none; \}/);
-  assert.match(html, /<div id="error-msg"><\/div>\n    <div id="error-detail"><\/div>/);
+  pg.playback.emit({ type: 'error', message: '連線中斷' });
+  assert.deepEqual([detail.textContent, retry.hidden], ['', false]);
+  // A browser Shaka does not support gets its sentence and no retry button.
+  const unsupported = await pageHarness(t, { supported: false });
+  assert.deepEqual([unsupported.el('error-msg').textContent, unsupported.el('error-detail').textContent,
+    unsupported.el('btn-retry').hidden, unsupported.el('error-box').classList.contains('show')],
+  ['此瀏覽器不支援 Shaka Player，請改用 Chrome 或 Edge。', '', true, true]);
+  assert.match(PLAYER_HTML, /#error-detail:empty \{ display: none; \}/);
+  assert.match(PLAYER_HTML, /<div id="error-msg"><\/div>\n    <div id="error-detail"><\/div>/);
 });
 
-test('a channel the gateway is not running is reported as such instead of being loaded', async () => {
+test('a channel the gateway is not running is reported as such instead of being loaded', async t => {
   const { SourceUnavailable } = await playbackModule;
-  const source = info => pageFunctions(['playbackSource'], {
-    channelInfoPromise: Promise.resolve(info), SourceUnavailable, wvLicURL: '/wv', prLicURL: '/pr',
-  }).playbackSource();
+  const source = async more => (await pageHarness(t, more)).playback.options.source();
   // What the gateway answers for an id it does not run: where it would play, and running false.
-  await assert.rejects(source({ channel_id: 'nope', running: false, manifest_url: '/v1/channels/nope/manifest.mpd', drm: { playready: true, widevine: true } }),
+  await assert.rejects(source({ health: { channel_id: 'nope', running: false, manifest_url: '/v1/channels/nope/manifest.mpd', drm: { playready: true, widevine: true } } }),
     err => err instanceof SourceUnavailable && err.message === '找不到這個頻道，或頻道已停止。');
   // Compared as JSON: the object comes from another realm.
-  assert.equal(JSON.stringify(await source({ running: true, manifest_url: '/m.mpd', drm: { playready: false, widevine: true } })),
-    JSON.stringify({ manifestURL: '/m.mpd', drmServers: { 'com.widevine.alpha': '/wv' } }));
+  assert.equal(JSON.stringify(await source({ health: { running: true, manifest_url: '/m.mpd', drm: { playready: false, widevine: true } } })),
+    JSON.stringify({ manifestURL: '/m.mpd', drmServers: { 'com.widevine.alpha': '/v1/channels/c1/license/widevine' } }));
   // No answer at all (the fetch failed) is a load failure, not a missing channel.
-  await assert.rejects(source({}), err => !(err instanceof SourceUnavailable) && /manifest_url/.test(err.message));
+  await assert.rejects(source({ healthFails: true }), err => !(err instanceof SourceUnavailable) && /manifest_url/.test(err.message));
 });
 
 const tapsModule = import('./static/player/taps.mjs');
 
-// Runs the page's real handleSurfaceClick, wired to the real tap runs, against
-// fakes. It reports what the clicks did, and whether the unmute happened before
-// any timer fired: browsers can refuse an unmute outside the gesture.
-async function surfaceClicks({ hint, muted = hint, paused = false, reveal = false, clicks = 1, gap = 100, touch = false, xs = [] }) {
-  const { createSurfaceTaps } = await tapsModule;
-  const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
-  const script = fs.readFileSync(`${__dirname}/static/player/page.js`, 'utf8');
-  const start = script.match(/function handleSurfaceClick\(/).index;
-  const wiring = script.match(/const surfaceTaps = createSurfaceTaps\(\{[\s\S]*?\n\}\);\n/)[0];
-  const closed = { classList: { contains: () => false } };
-  const clock = new Clock();
-  let fired = 0;
-  const result = { toggles: 0, seeks: [], toasts: [], muted, unmutedInGesture: false, tapRun: [] };
-  const context = vm.createContext({
-    Element: class {}, isInteractiveTarget: () => false, qualMenu: closed, volWrap: closed,
-    wrap: { clientWidth: 1000 }, tapRevealsControls: reveal, tapIsTouch: touch,
-    unmuteHint: { hidden: !hint }, video: { paused, currentTime: 100 }, createSurfaceTaps,
-    overlay: { classList: { toggle: (name, on) => { if (name === 'tap-run') result.tapRun.push(on); } } },
-    setMuted: value => {
-      result.muted = value; result.unmutedInGesture = fired === 0;
-      context.unmuteHint.hidden = true; // the page hides it on volumechange
-    },
-    togglePlay: () => { result.toggles++; }, showControls() {},
-    playback: { seek: to => { result.seeks.push(to - context.video.currentTime); context.video.currentTime = to; } },
-    showToast: text => result.toasts.push(text), refreshProgress() {}, console,
-    setTimeout: (callback, delay) => clock.setTimeout(() => { fired++; callback(); }, delay),
-    clearTimeout: id => clock.clearTimeout(id),
-  });
-  const seek = script.match(/\nfunction seek\(/).index;
-  vm.runInContext(script.slice(seek, script.indexOf('\n}\n', seek) + 3), context);
-  vm.runInContext(wiring + script.slice(start, script.indexOf('\n}\n', start) + 3), context);
+// Taps the video surface the way a device sends them, and reports what they
+// did: the toggles (a play or a pause), the seeks, the toast texts, whether the
+// unmute happened before any timer fired (browsers can refuse an unmute outside
+// the gesture), and how the bars' tap-run class changed.
+async function tapTheSurface(t, { hint, muted = hint, paused = false, reveal = false, clicks = 1, gap = 100, touch = false, xs = [] }) {
+  const pg = await pageHarness(t), video = pg.video, overlay = pg.el('overlay');
+  pg.el('wrap').clientWidth = 1000;
+  video.paused = paused; video.currentTime = 100; video.muted = !!muted;
+  if (hint) pg.playback.emit({ type: 'autoplay', started: true, muted: true });
+  const tapRun = watchClass(overlay, 'tap-run'), toasts = watchWrites(pg.el('seek-toast'), 'textContent');
+  const finger = touch || reveal;
+  let unmutedInGesture = false;
   for (let i = 0; i < clicks; i++) {
-    if (i) await clock.advance(gap);
-    context.tapRevealsControls = reveal && i === 0;
-    context.handleSurfaceClick({ target: null, clientX: xs[i] ?? 900 });
+    if (i) await pg.clock.advance(gap);
+    if (reveal && i === 0) overlay.classList.add('hidden');
+    pg.fire('wrap', 'pointerdown', { pointerType: finger ? 'touch' : 'mouse' });
+    if (finger) pg.fire('wrap', 'touchstart');
+    pg.fire(video, 'click', { clientX: xs[i] ?? 900 });
+    if (i === 0) unmutedInGesture = !video.muted;
   }
-  await clock.advance(5000);
-  return result;
+  await pg.clock.advance(5000);
+  let at = 100;
+  const seeks = pg.playback.seeks().map(to => { const delta = to - at; at = to; return delta; });
+  return { toggles: pg.playback.plays().length + video.pauses, seeks, toasts, muted: video.muted, unmutedInGesture, tapRun };
 }
 
-test('a surface click with the unmute hint up unmutes instead of pausing', async () => {
-  const r = await surfaceClicks({ hint: true });
+test('a surface click with the unmute hint up unmutes instead of pausing', async t => {
+  const r = await tapTheSurface(t, { hint: true });
   assert.equal(r.muted, false); assert.equal(r.toggles, 0); assert.equal(r.unmutedInGesture, true);
 });
 
-test('a surface click leaves a mute the viewer chose alone', async () => {
-  const r = await surfaceClicks({ hint: false, muted: true });
+test('a surface click leaves a mute the viewer chose alone', async t => {
+  const r = await tapTheSurface(t, { hint: false, muted: true });
   assert.equal(r.muted, true); assert.equal(r.toggles, 1);
 });
 
-test('the tap that reveals hidden controls also unmutes while the hint is up', async () => {
-  const r = await surfaceClicks({ hint: true, reveal: true });
+test('the tap that reveals hidden controls also unmutes while the hint is up', async t => {
+  const r = await tapTheSurface(t, { hint: true, reveal: true });
   assert.equal(r.muted, false); assert.equal(r.toggles, 0);
 });
 
-test('a surface click on a paused video with the hint up resumes it with sound', async () => {
+test('a surface click on a paused video with the hint up resumes it with sound', async t => {
   for (const reveal of [false, true]) {
-    const r = await surfaceClicks({ hint: true, paused: true, reveal });
+    const r = await tapTheSurface(t, { hint: true, paused: true, reveal });
     assert.equal(r.muted, false); assert.equal(r.toggles, 1);
   }
 });
 
-test('a double click with the hint up unmutes on the first click and seeks', async () => {
-  const r = await surfaceClicks({ hint: true, clicks: 2 });
+test('a double click with the hint up unmutes on the first click and seeks', async t => {
+  const r = await tapTheSurface(t, { hint: true, clicks: 2 });
   assert.equal(r.muted, false); assert.deepEqual(r.seeks, [10]); assert.equal(r.toggles, 0);
   assert.equal(r.unmutedInGesture, true);
 });
 
-test('without the hint a tap that reveals controls still only reveals them', async () => {
-  const r = await surfaceClicks({ hint: false, muted: false, reveal: true });
+test('without the hint a tap that reveals controls still only reveals them', async t => {
+  const r = await tapTheSurface(t, { hint: false, muted: false, reveal: true });
   assert.equal(r.toggles, 0);
 });
 
-test('every tap after a double tap skips ten more seconds and none of them pauses', async () => {
+test('every tap after a double tap skips ten more seconds and none of them pauses', async t => {
   for (const [clicks, toast] of [[2, '快轉 10 秒'], [3, '快轉 20 秒'], [4, '快轉 30 秒'], [5, '快轉 40 秒']]) {
     for (const reveal of [false, true]) {
-      const r = await surfaceClicks({ hint: false, clicks, gap: 200, touch: true, reveal });
+      const r = await tapTheSurface(t, { hint: false, clicks, gap: 200, touch: true, reveal });
       assert.deepEqual(r.seeks, Array(clicks - 1).fill(10), `${clicks} taps`);
       assert.equal(r.toggles, 0, `${clicks} taps`);
       assert.equal(r.toasts.at(-1), toast);
     }
   }
   // The left half goes back, and says so.
-  const back = await surfaceClicks({ hint: false, clicks: 3, gap: 200, touch: true, xs: [100, 100, 100] });
+  const back = await tapTheSurface(t, { hint: false, clicks: 3, gap: 200, touch: true, xs: [100, 100, 100] });
   assert.deepEqual(back.seeks, [-10, -10]); assert.equal(back.toasts.at(-1), '倒退 20 秒');
 });
 
-test('a finger gets longer than a mouse to make its second tap', async () => {
-  const finger = await surfaceClicks({ hint: false, clicks: 4, gap: 300, touch: true });
+test('a finger gets longer than a mouse to make its second tap', async t => {
+  const finger = await tapTheSurface(t, { hint: false, clicks: 4, gap: 300, touch: true });
   assert.deepEqual(finger.seeks, [10, 10, 10]); assert.equal(finger.toggles, 0);
   // Two mouse clicks that far apart are two clicks: pause, then play.
-  const mouse = await surfaceClicks({ hint: false, clicks: 2, gap: 300 });
+  const mouse = await tapTheSurface(t, { hint: false, clicks: 2, gap: 300 });
   assert.deepEqual(mouse.seeks, []); assert.equal(mouse.toggles, 2);
 });
 
-test("the bars let a finger's run of taps through, and take taps again once it is over", async () => {
-  const run = await surfaceClicks({ hint: false, clicks: 3, gap: 200, touch: true, reveal: true });
+test("the bars let a finger's run of taps through, and take taps again once it is over", async t => {
+  const run = await tapTheSurface(t, { hint: false, clicks: 3, gap: 200, touch: true, reveal: true });
   assert.equal(run.tapRun[0], true); assert.equal(run.tapRun.at(-1), false);
   assert.ok(!run.tapRun.slice(0, -1).includes(false), 'the bars come back only when the run is over');
-  const mouse = await surfaceClicks({ hint: false, clicks: 3, gap: 100 });
+  const mouse = await tapTheSurface(t, { hint: false, clicks: 3, gap: 100 });
   assert.ok(!mouse.tapRun.includes(true), 'a mouse can still reach the bars mid-run');
-  const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
+  const html = PLAYER_HTML;
   assert.match(html, /#overlay\.tap-run #top-bar,\n#overlay\.tap-run #bottom-bar \{ pointer-events: none; \}/);
   // A finger also gets a taller progress strip that keeps the track in place.
   const coarse = html.match(/@media \(pointer: coarse\) \{\n  #prog-wrap \{([^}]*)\}/)[1];
@@ -612,6 +779,7 @@ test("the bars let a finger's run of taps through, and take taps again once it i
   // #center is positioned and would otherwise cover the part that reaches above the bar.
   assert.match(coarse, /position: relative;/);
 });
+
 
 test('a tap run: one tap toggles after its wait, a run ends, and the other side starts over', async () => {
   const { createSurfaceTaps, DOUBLE_TAP_MOUSE, DOUBLE_TAP_TOUCH, RUN_WINDOW } = await tapsModule;
@@ -645,34 +813,54 @@ test('a tap run: one tap toggles after its wait, a run ends, and the other side 
   assert.deepEqual(log, ['toggle']);
 });
 
-test('a touch that reveals the controls keeps the bars out of its way until it turns out not to be a tap', () => {
-  const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
-  const script = fs.readFileSync(`${__dirname}/static/player/page.js`, 'utf8');
-  const classes = new Set(['hidden']);
-  const context = vm.createContext({
-    tapRevealsControls: false, tapIsTouch: false, tapRunOpen: false,
-    overlay: { classList: { contains: name => classes.has(name), add: name => classes.add(name), remove: name => classes.delete(name) } },
-  });
-  for (const name of ['noteSurfacePointerDown', 'releaseBarsAfterTouch']) {
-    const at = script.match(new RegExp(`\\nfunction ${name}\\(`)).index;
-    vm.runInContext(script.slice(at, script.indexOf('\n}\n', at) + 3), context);
-  }
-  context.noteSurfacePointerDown('mouse');
-  assert.equal(classes.has('tap-run'), false); assert.equal(context.tapRevealsControls, false);
-  context.noteSurfacePointerDown('touch');
-  assert.equal(classes.has('tap-run'), true); assert.equal(context.tapRevealsControls, true);
-  // While the tap run it started is open the bars stay inert; a touch that
-  // started nothing gives them back.
-  context.tapRunOpen = true; context.releaseBarsAfterTouch();
-  assert.equal(classes.has('tap-run'), true);
-  context.tapRunOpen = false; context.releaseBarsAfterTouch();
-  assert.equal(classes.has('tap-run'), false);
+test('a touch that reveals the controls keeps the bars out of its way until it turns out not to be a tap', async t => {
+  // A fresh page, its controls hidden; the viewer touches (or clicks) the video.
+  const hiddenPage = async () => {
+    const pg = await pageHarness(t);
+    pg.el('overlay').classList.add('hidden');
+    pg.inert = () => pg.el('overlay').classList.contains('tap-run');
+    pg.down = pointerType => pg.fire('wrap', 'pointerdown', { pointerType });
+    pg.tap = () => pg.fire('video', 'click', { clientX: 900 });
+    pg.toggles = () => pg.playback.plays().length + pg.video.pauses;
+    return pg;
+  };
+  // A mouse reveals nothing special: its click is an ordinary tap that toggles.
+  let pg = await hiddenPage();
+  pg.down('mouse');
+  assert.equal(pg.inert(), false);
+  pg.tap(); await pg.clock.advance(5000);
+  assert.equal(pg.toggles(), 1);
+  // A touch on hidden controls only reveals them, and the bars stay inert
+  // until its tap run is over.
+  pg = await hiddenPage();
+  pg.down('touch');
+  assert.equal(pg.inert(), true);
+  pg.tap(); await pg.clock.advance(5000);
+  assert.equal(pg.toggles(), 0);
+  assert.equal(pg.inert(), false);
+  // A touch that never becomes a click gives the bars back, 300 ms after it ends.
+  pg = await hiddenPage();
+  pg.down('touch'); pg.fire(pg.window, 'pointerup', { pointerId: 1 });
+  await pg.clock.advance(299);
+  assert.equal(pg.inert(), true);
+  await pg.clock.advance(1);
+  assert.equal(pg.inert(), false);
+  // While the tap run it started is open the bars stay inert; the run gives them back itself.
+  pg = await hiddenPage();
+  pg.down('touch'); pg.tap(); pg.fire(pg.window, 'pointerup', { pointerId: 1 });
+  await pg.clock.advance(300);
+  assert.equal(pg.inert(), true);
+  await pg.clock.advance(100);
+  assert.equal(pg.inert(), false);
   // With the controls already showing, a touch is aimed at what it lands on.
-  classes.delete('hidden'); context.noteSurfacePointerDown('touch');
-  assert.equal(classes.has('tap-run'), false); assert.equal(context.tapRevealsControls, false);
-  assert.match(script, /wrap\.addEventListener\('pointerdown', e => noteSurfacePointerDown\(e\.pointerType\)\);/);
-  assert.match(script, /for \(const type of \['pointerup', 'pointercancel'\]\) \{\n  window\.addEventListener\(type, \(\) => setTimeout\(releaseBarsAfterTouch, 300\)\);/);
+  pg = await hiddenPage();
+  pg.el('overlay').classList.remove('hidden');
+  pg.down('touch');
+  assert.equal(pg.inert(), false);
+  pg.tap(); await pg.clock.advance(5000);
+  assert.equal(pg.toggles(), 1);
 });
+
 
 const keysModule = import('./static/player/keys.mjs');
 const noFocus = { tag: '', type: '', editable: false, tabbed: false, menuItem: false };
@@ -746,55 +934,56 @@ test('a control keeps its keys only when the viewer walked to it with Tab', asyn
     for (const key of [' ', 'k', 'ArrowLeft', '5']) assert.equal(taken(key, focus), false, `${focus.tag} ${key}`);
   }
 });
-
-// Runs the page's own keydown handler, its focus description and its action
-// table against the real shortcuts and fakes of everything they call.
-async function pageKeys({ live = false, tabbed = false, muted = false } = {}) {
-  const { createShortcuts } = await keysModule;
-  const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
-  const script = fs.readFileSync(`${__dirname}/static/player/page.js`, 'utf8');
-  const from = script.indexOf('const shortcuts = createShortcuts(');
-  const to = script.indexOf("document.addEventListener('keydown', handleShortcutKey);");
-  assert.ok(from > 0 && to > from);
-  const log = [];
-  class HTMLElement {
-    constructor(tagName, type = '', inMenu = false, isContentEditable = false) { Object.assign(this, { tagName, type, inMenu, isContentEditable }); }
-  }
-  const context = vm.createContext({
-    createShortcuts, performance: { now: () => 0 }, HTMLElement, isLive: live, tabbedIntoControls: tabbed,
-    video: { muted, duration: 200 }, qualMenu: { contains: el => el.inMenu },
-    togglePlay: () => log.push('togglePlay'), showControls: lock => log.push(`showControls ${lock}`),
-    seek: delta => log.push(`seek ${delta}`), changeVolume: delta => log.push(`volume ${delta}`),
-    setMuted: muted => log.push(`mute ${muted}`), toggleFullscreen: () => log.push('fullscreen'),
-    togglePip: () => log.push('pip'), setQualityMenuOpen: open => log.push(`menu ${open}`),
-    playback: { seek: to => log.push(`seekTo ${to}`) },
-  });
-  vm.runInContext(script.slice(from, to), context);
-  return {
-    HTMLElement,
-    press(key, { target = null, repeat = false, prevented = false, ...mods } = {}) {
-      const e = { ...keydown(key, { repeat, ...mods }), target, defaultPrevented: prevented, preventDefault() { e.defaultPrevented = true; } };
-      const before = e.defaultPrevented;
-      context.handleShortcutKey(e);
-      return { did: log.splice(0), prevented: !before && e.defaultPrevented };
-    },
+// A page with the keyboard on it. press(key, ...) sends a keydown and reports
+// what it did, read where the page leaves each effect, and whether the page
+// kept the key from the browser. The shortcuts are the real keys.mjs.
+async function keyboardPage(t, { live = false, tabbed = false, muted = false } = {}) {
+  const pg = await pageHarness(t, { pip: true });
+  const wrap = pg.el('wrap'), overlay = pg.el('overlay'), menu = pg.el('qual-menu'), video = pg.video;
+  let fullscreens = 0;
+  wrap.requestFullscreen = async () => { fullscreens++; };
+  video.currentTime = 50; video.duration = 200; video.volume = 0.5; video.muted = muted;
+  pg.playback.emit({ type: 'state', state: { ...LOADING, ready: true, live } });
+  if (tabbed) pg.fire(wrap, 'keydown', keydown('Tab'));
+  const toggles = () => pg.playback.plays().length + video.pauses;
+  const pips = () => pg.playback.calls.filter(c => c[0] === 'requestPictureInPicture').length;
+  pg.press = (key, { target = wrap, repeat = false, prevented = false, ...mods } = {}) => {
+    overlay.classList.add('hidden');
+    const was = { toggles: toggles(), seeks: pg.playback.seeks().length, time: video.currentTime, volume: video.volume,
+      muted: video.muted, fullscreens, pips: pips(), menu: menu.classList.contains('open') };
+    const e = pg.fire(target, 'keydown', { ...keydown(key, { repeat, ...mods }), defaultPrevented: prevented });
+    const did = [];
+    if (toggles() > was.toggles) did.push('togglePlay');
+    let at = was.time;
+    for (const to of pg.playback.seeks().slice(was.seeks)) { did.push(`seek ${to - at}`); at = to; }
+    const louder = Math.round((video.volume - was.volume) * 100) / 100;
+    if (louder) did.push(`volume ${louder}`);
+    if (video.muted !== was.muted) did.push(`mute ${video.muted}`);
+    if (fullscreens > was.fullscreens) did.push('fullscreen');
+    if (pips() > was.pips) did.push('pip');
+    if (was.menu && !menu.classList.contains('open')) did.push('menu closed');
+    if (!overlay.classList.contains('hidden')) did.push('controls shown');
+    return { did, prevented: !prevented && e.defaultPrevented };
   };
+  return pg;
 }
 
-test('the page runs each shortcut once and keeps the key from the browser', async () => {
-  const page = await pageKeys();
+test('the page runs each shortcut once and keeps the key from the browser', async t => {
+  const page = await keyboardPage(t);
   const expected = {
-    ' ': ['togglePlay', 'showControls false'], k: ['togglePlay', 'showControls false'],
-    ArrowLeft: ['seek -10', 'showControls false'], l: ['seek 10', 'showControls false'],
-    ArrowUp: ['volume 0.05', 'showControls false'], ArrowDown: ['volume -0.05', 'showControls false'],
-    m: ['mute true', 'showControls false'], f: ['fullscreen'], i: ['pip'],
-    5: ['seekTo 100', 'showControls false'],
+    ' ': ['togglePlay', 'controls shown'], k: ['togglePlay', 'controls shown'],
+    ArrowLeft: ['seek -10', 'controls shown'], l: ['seek 10', 'controls shown'],
+    ArrowUp: ['volume 0.05', 'controls shown'], ArrowDown: ['volume -0.05', 'controls shown'],
+    m: ['mute true', 'controls shown'], f: ['fullscreen'], i: ['pip'],
+    5: ['seek 50', 'controls shown'],
   };
   for (const [key, did] of Object.entries(expected)) {
     assert.deepEqual(page.press(key), { did, prevented: true }, key);
   }
   // Escape closes the menu and stays the browser's: it also leaves fullscreen.
-  assert.deepEqual(page.press('Escape'), { did: ['menu false'], prevented: false });
+  page.fire('qual-btn', 'click');
+  assert.equal(page.el('qual-menu').classList.contains('open'), true);
+  assert.deepEqual(page.press('Escape'), { did: ['menu closed', 'controls shown'], prevented: false });
   // A held Space does nothing more, and still must not scroll the page or click a button.
   assert.deepEqual(page.press(' ', { repeat: true }), { did: [], prevented: true });
   // A key the quality menu already handled, one with a modifier and one that is
@@ -803,63 +992,53 @@ test('the page runs each shortcut once and keeps the key from the browser', asyn
   assert.deepEqual(page.press('f', { metaKey: true }), { did: [], prevented: false });
   assert.deepEqual(page.press('Home'), { did: [], prevented: false });
   // M flips the mute either way.
-  assert.deepEqual((await pageKeys({ muted: true })).press('m').did, ['mute false', 'showControls false']);
+  assert.deepEqual((await keyboardPage(t, { muted: true })).press('m').did, ['mute false', 'controls shown']);
   // Text the viewer is editing keeps its keys.
-  assert.deepEqual(page.press('k', { target: new page.HTMLElement('DIV', '', false, true) }), { did: [], prevented: false });
+  const editable = page.document.createElement('div');
+  editable.isContentEditable = true;
+  assert.deepEqual(page.press('k', { target: editable }), { did: [], prevented: false });
   // A live channel has no tenths to jump to.
-  const live = await pageKeys({ live: true });
+  const live = await keyboardPage(t, { live: true });
   assert.deepEqual(live.press('5').did, []);
 });
 
-test('Space after a mouse click on a control pauses; after Tab it is the control\'s', async () => {
+test('Space after a mouse click on a control pauses; after Tab it is the control\'s', async t => {
   for (const tabbed of [false, true]) {
-    const page = await pageKeys({ tabbed });
-    const button = new page.HTMLElement('BUTTON', 'button'), slider = new page.HTMLElement('INPUT', 'range');
-    assert.deepEqual(page.press(' ', { target: button }).did, tabbed ? [] : ['togglePlay', 'showControls false']);
+    const page = await keyboardPage(t, { tabbed });
+    const button = page.el('btn-play'), slider = page.el('vol-slider');
+    assert.deepEqual(page.press(' ', { target: button }).did, tabbed ? [] : ['togglePlay', 'controls shown']);
     assert.equal(page.press(' ', { target: button }).prevented, !tabbed);
     assert.deepEqual(page.press('ArrowRight', { target: slider }), tabbed
-      ? { did: [], prevented: false } : { did: ['seek 10', 'showControls false'], prevented: true });
-    assert.deepEqual(page.press('k', { target: slider }).did, ['togglePlay', 'showControls false']);
+      ? { did: [], prevented: false } : { did: ['seek 10', 'controls shown'], prevented: true });
+    assert.deepEqual(page.press('k', { target: slider }).did, ['togglePlay', 'controls shown']);
     // A quality menu item is chosen with Space either way.
-    assert.deepEqual(page.press(' ', { target: new page.HTMLElement('BUTTON', 'button', true) }), { did: [], prevented: false });
+    page.playback.emit({ type: 'quality', view: { items: [{ label: '自動', height: null, checked: true }], badge: '', pinned: false, buttonLabel: 'x' } });
+    assert.deepEqual(page.press(' ', { target: page.el('qual-menu').children[0] }), { did: [], prevented: false });
   }
   // The quality button opens its menu on Space only for a viewer who tabbed to it.
-  const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
-  const script = fs.readFileSync(`${__dirname}/static/player/page.js`, 'utf8');
-  const listener = script.match(/qualBtn\.addEventListener\('keydown', e => \{[\s\S]*?\n\}\);\n/)[0];
   for (const tabbed of [false, true]) {
-    const opened = [];
-    let handler;
-    vm.runInContext(listener, vm.createContext({
-      tabbedIntoControls: tabbed, qualBtn: { addEventListener: (type, fn) => { handler = fn; } },
-      setQualityMenuOpen: open => opened.push(open),
-    }));
     for (const key of [' ', 'Enter', 'ArrowDown']) {
-      let prevented = false;
-      handler({ key, preventDefault() { prevented = true; } });
+      const page = await keyboardPage(t, { tabbed });
+      const e = page.fire('qual-btn', 'keydown', keydown(key));
       const opens = key !== ' ' || tabbed;
-      assert.deepEqual(opened.splice(0), opens ? [true] : [], `${key} tabbed=${tabbed}`);
-      assert.equal(prevented, opens, `${key} tabbed=${tabbed}`);
+      assert.equal(page.el('qual-menu').classList.contains('open'), opens, `${key} tabbed=${tabbed}`);
+      if (opens) assert.equal(e.defaultPrevented, true, `${key} tabbed=${tabbed}`);
     }
   }
 });
 
-test('leaving PiP from the return button moves the focus to the PiP button', () => {
-  const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
-  const script = fs.readFileSync(`${__dirname}/static/player/page.js`, 'utf8');
-  const at = script.match(/\nfunction handleLeavePip\(/).index;
+test('leaving PiP from the return button moves the focus to the PiP button', async t => {
   for (const onReturn of [true, false]) {
-    const log = [];
-    const btnPipReturn = {}, btnPip = { focus: () => log.push('focus') };
-    const context = vm.createContext({
-      btnPipReturn, btnPip, document: { activeElement: onReturn ? btnPipReturn : {}, hidden: false },
-      // The return button stops being displayed here, and loses the focus with it.
-      wrap: { classList: { remove: () => { log.push('placeholder gone'); context.document.activeElement = {}; } } },
-      refreshPipButton: () => log.push('button refreshed'), showControls() {}, playback: null,
-    });
-    vm.runInContext(script.slice(at, script.indexOf('\n}\n', at) + 3), context);
-    context.handleLeavePip();
-    assert.deepEqual(log, onReturn ? ['placeholder gone', 'button refreshed', 'focus'] : ['placeholder gone', 'button refreshed']);
+    const pg = await pageHarness(t, { pip: true });
+    const wrap = pg.el('wrap'), back = pg.el('btn-pip-return'), other = pg.el('btn-fs');
+    // The return button stops being displayed with the placeholder, and loses the focus with it.
+    const remove = wrap.classList.remove;
+    wrap.classList.remove = name => { remove(name); if (name === 'pip' && pg.document.activeElement === back) pg.document.activeElement = null; };
+    wrap.classList.add('pip');
+    (onReturn ? back : other).focus();
+    pg.fire(pg.video, 'leavepictureinpicture');
+    assert.equal(wrap.classList.contains('pip'), false);
+    assert.equal(pg.document.activeElement, onReturn ? pg.el('btn-pip') : other);
   }
 });
 
@@ -899,46 +1078,38 @@ test('the controls stay readable on a bright frame and share one focus ring', ()
   assert.match(css, /@media \(pointer: coarse\) \{\n  \.qi \{ min-height: 44px; \}\n\}/);
 });
 
-// A fake button that records the name a screen reader and the tooltip would give.
-const namedButton = () => ({ label: null, title: null, style: {}, setAttribute(name, value) { if (name === 'aria-label') this.label = value; } });
-const named = b => [b.label, b.title];
+// What a screen reader says and the tooltip shows, as the page has them.
+const named = el => [el.getAttribute('aria-label'), el.title];
 
-test('each control is named for what it does now, with its shortcut in the tooltip', () => {
-  const [btnPlay, btnMute, btnFs, btnPip, btnLive] = [0, 0, 0, 0, 0].map(namedButton);
-  btnLive.classList = classList();
-  const icon = () => ({ style: {} });
-  const now = { fullscreen: null, pip: false };
-  const page = pageFunctions(['nameControl', 'refreshPlayIcon', 'refreshVolumeUI', 'refreshFullscreenIcon', 'refreshPipButton', 'refreshTimeDisplay'], {
-    btnPlay, btnMute, btnFs, btnPip, btnLive, icoPlay: icon(), icoPause: icon(), icoVol: icon(), icoMuted: icon(),
-    icoExpand: icon(), icoShrink: icon(), icoPipEnter: icon(), icoPipExit: icon(), volSlider: {}, timeDisp: {},
-    video: { paused: true, muted: false, volume: 1, currentTime: 100 }, isLive: true, LIVE_BEHIND_THRESHOLD: 10,
-    player: { seekRange: () => ({ start: 0, end: 105 }) }, fmt: String,
-    setStartOverlayVisible() {}, setUnmuteHintVisible() {},
-    fullscreenElement: () => now.fullscreen, pipAvailable: () => true, inPip: () => now.pip,
-  });
-  page.refreshPlayIcon(); assert.deepEqual(named(btnPlay), ['播放', '播放 (Space / K)']);
-  page.video.paused = false;
-  page.refreshPlayIcon(); assert.deepEqual(named(btnPlay), ['暫停', '暫停 (Space / K)']);
-  page.refreshVolumeUI(); assert.deepEqual(named(btnMute), ['靜音', '靜音 (M)']);
-  page.video.muted = true;
-  page.refreshVolumeUI(); assert.deepEqual(named(btnMute), ['取消靜音', '取消靜音 (M)']);
+test('each control is named for what it does now, with its shortcut in the tooltip', async t => {
+  const pg = await pageHarness(t, { pip: true });
+  const { video, document: doc } = pg;
+  const [btnPlay, btnMute, btnFs, btnPip, btnLive] = ['btn-play', 'btn-mute', 'btn-fs', 'btn-pip', 'btn-live'].map(pg.el);
+  video.paused = true;
+  pg.playback.emit({ type: 'play' }); assert.deepEqual(named(btnPlay), ['播放', '播放 (Space / K)']);
+  video.paused = false;
+  pg.playback.emit({ type: 'play' }); assert.deepEqual(named(btnPlay), ['暫停', '暫停 (Space / K)']);
+  pg.fire(video, 'volumechange'); assert.deepEqual(named(btnMute), ['靜音', '靜音 (M)']);
+  video.muted = true; assert.deepEqual(named(btnMute), ['取消靜音', '取消靜音 (M)']);
   // Volume zero shows the muted icon, so the name goes with it.
-  page.video.muted = false; page.video.volume = 0;
-  page.refreshVolumeUI(); assert.deepEqual(named(btnMute), ['取消靜音', '取消靜音 (M)']);
-  page.refreshFullscreenIcon(); assert.deepEqual(named(btnFs), ['全螢幕', '全螢幕 (F)']);
-  now.fullscreen = {};
-  page.refreshFullscreenIcon(); assert.deepEqual(named(btnFs), ['離開全螢幕', '離開全螢幕 (F)']);
-  page.refreshPipButton(); assert.deepEqual(named(btnPip), ['子母畫面', '子母畫面 (I)']);
-  now.pip = true;
-  page.refreshPipButton(); assert.deepEqual(named(btnPip), ['結束子母畫面', '結束子母畫面 (I)']);
+  video.muted = false; video.volume = 0; assert.deepEqual(named(btnMute), ['取消靜音', '取消靜音 (M)']);
+  pg.fire(doc, 'fullscreenchange'); assert.deepEqual(named(btnFs), ['全螢幕', '全螢幕 (F)']);
+  doc.fullscreenElement = pg.el('wrap');
+  pg.fire(doc, 'fullscreenchange'); assert.deepEqual(named(btnFs), ['離開全螢幕', '離開全螢幕 (F)']);
+  pg.fire(video, 'leavepictureinpicture'); assert.deepEqual(named(btnPip), ['子母畫面', '子母畫面 (I)']);
+  doc.pictureInPictureElement = video;
+  pg.fire(video, 'enterpictureinpicture'); assert.deepEqual(named(btnPip), ['結束子母畫面', '結束子母畫面 (I)']);
   // The live button has no shortcut: at the edge it is an indicator, behind it a way back.
-  page.refreshTimeDisplay(0, 0); assert.deepEqual(named(btnLive), ['直播中', '直播中']);
-  page.video.currentTime = 50;
-  page.refreshTimeDisplay(0, 0); assert.deepEqual(named(btnLive), ['回到直播', '回到直播']);
+  pg.shakaPlayer.range = { start: 0, end: 105 };
+  pg.playback.emit({ type: 'state', state: { ...LOADING, live: true } });
+  video.currentTime = 105 - 5;
+  pg.playback.emit({ type: 'progress' }); assert.deepEqual(named(btnLive), ['直播中', '直播中']);
+  video.currentTime = 50;
+  pg.playback.emit({ type: 'progress' }); assert.deepEqual(named(btnLive), ['回到直播', '回到直播']);
 });
 
-test('the markup names every control before any script runs, and marks what is announced', () => {
-  const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
+test('the markup names every control before any script runs, and marks what is announced', async t => {
+  const html = PLAYER_HTML;
   const buttons = [...html.matchAll(/<button class="ibtn" id="([\w-]+)"([^>]*)>/g)];
   assert.deepEqual(buttons.map(b => b[1]), ['btn-play', 'btn-back', 'btn-fwd', 'btn-live', 'btn-mute', 'qual-btn', 'btn-pip', 'btn-fs']);
   const names = {};
@@ -954,175 +1125,197 @@ test('the markup names every control before any script runs, and marks what is a
     'btn-pip': ['子母畫面', '子母畫面 (I)'], 'btn-fs': ['全螢幕', '全螢幕 (F)'],
   });
   // The seek buttons say what the seek toast says.
-  const script = fs.readFileSync(`${__dirname}/static/player/page.js`, 'utf8');
-  assert.ok(script.includes('`倒退 ${-total} 秒`') && script.includes('`快轉 ${total} 秒`'));
+  const pg = await pageHarness(t);
+  for (const id of ['btn-back', 'btn-fwd']) {
+    pg.fire(id, 'click');
+    assert.equal(pg.el('seek-toast').textContent, names[id][0], id);
+  }
   // An error interrupts; the seek and volume toast and the retry line wait their turn.
   assert.match(html, /<div id="error-box" role="alert">/);
   assert.match(html, /<div id="seek-toast" role="status"><\/div>/);
   // The menu speaks the page's language.
+  const script = fs.readFileSync(`${__dirname}/static/player/page.js`, 'utf8');
   const qualitySource = fs.readFileSync(`${__dirname}/static/player/quality.mjs`, 'utf8');
   assert.ok(qualitySource.includes("activeHeight ? `自動 (${activeHeight}p)` : '自動'"));
   assert.ok(qualitySource.includes('`畫質選單，已指定 ${pinned}p`'));
   assert.ok(!/['`]Auto\b/.test(script) && !/['`]Auto\b/.test(qualitySource));
 });
 
-test('Home and End on the progress bar go to the start and the end of what can be played', () => {
-  let handler;
-  const seeks = [], shown = [];
-  const page = pageFunctions(['seekToFraction'], {
-    isLive: false, video: { duration: 120 }, player: { seekRange: () => ({ start: 300, end: 420 }) },
-    playback: { seek: to => seeks.push(to) }, console: { warn() {} },
-    progWrap: { addEventListener: (type, fn) => { assert.equal(type, 'keydown'); handler = fn; } },
-    showControls: lock => shown.push(lock),
-  });
-  const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
-  const script = fs.readFileSync(`${__dirname}/static/player/page.js`, 'utf8');
-  vm.runInContext(script.match(/progWrap\.addEventListener\('keydown', e => \{[\s\S]*?\n\}\);\n/)[0], page);
+test('Home and End on the progress bar go to the start and the end of what can be played', async t => {
+  const pg = await pageHarness(t), bar = pg.el('prog-wrap'), overlay = pg.el('overlay');
+  pg.video.duration = 120;
   const press = (key, mods = {}) => {
-    let prevented = false;
-    handler({ key, ctrlKey: false, metaKey: false, altKey: false, ...mods, preventDefault() { prevented = true; } });
-    return prevented;
+    overlay.classList.add('hidden');
+    return pg.fire(bar, 'keydown', { key, ctrlKey: false, metaKey: false, altKey: false, ...mods }).defaultPrevented;
   };
-  assert.equal(press('Home'), true); assert.equal(press('End'), true);
-  assert.deepEqual(seeks.splice(0), [0, 120]); assert.deepEqual(shown.splice(0), [false, false]);
+  const shown = () => !overlay.classList.contains('hidden');
+  let taken = 0;
+  const take = () => { const all = pg.playback.seeks(), fresh = all.slice(taken); taken = all.length; return fresh; };
+  assert.equal(press('Home'), true); assert.equal(shown(), true);
+  assert.equal(press('End'), true); assert.equal(shown(), true);
+  assert.deepEqual(take(), [0, 120]);
   // A live channel's bar spans its seek range; End is the live edge.
-  page.isLive = true;
+  pg.shakaPlayer.range = { start: 300, end: 420 };
+  pg.playback.emit({ type: 'state', state: { ...LOADING, live: true } });
   press('Home'); press('End');
-  assert.deepEqual(seeks.splice(0), [300, 420]); shown.length = 0;
+  assert.deepEqual(take(), [300, 420]);
   // Other keys and modified ones are not the bar's.
-  for (const [key, mods] of [['ArrowLeft', {}], ['PageUp', {}], ['Home', { metaKey: true }], ['End', { ctrlKey: true }], ['Home', { altKey: true }]]) {
+  for (const [key, mods] of [['PageUp', {}], ['Home', { metaKey: true }], ['End', { ctrlKey: true }], ['Home', { altKey: true }]]) {
     assert.equal(press(key, mods), false, key);
+    assert.equal(shown(), false, key);
   }
-  assert.deepEqual(seeks, []);
+  assert.deepEqual(take(), []);
   // A seek range that cannot be read is a seek that did not happen.
-  page.player = { seekRange() { throw new Error('no range'); } };
-  assert.equal(press('End'), true); assert.deepEqual([seeks, shown], [[], []]);
+  pg.shakaPlayer.seekRange = () => { throw new Error('no range'); };
+  assert.equal(press('End'), true);
+  assert.deepEqual([take(), shown()], [[], false]);
   // With nothing loaded the key is still the bar's, and nothing else happens.
-  page.playback = null;
-  assert.equal(press('Home'), true); assert.deepEqual(shown, []);
+  const none = await pageHarness(t, { supported: false });
+  none.el('overlay').classList.add('hidden');
+  assert.equal(none.fire('prog-wrap', 'keydown', keydown('Home')).defaultPrevented, true);
+  assert.equal(none.el('overlay').classList.contains('hidden'), true);
+  assert.deepEqual(none.playback.calls, []);
 });
 
-test('a drag on the progress bar still seeks to the fraction under the pointer', () => {
-  const seeks = [], tips = [];
-  const progFill = { style: {} }, progThumb = { style: {} };
-  const page = pageFunctions(['seekToFraction', 'seekFromPointer'], {
-    isLive: false, video: { duration: 200 }, playback: { seek: to => seeks.push(to) }, progFill, progThumb,
-    progressPoint: x => (x < 0 ? null : { pct: x / 1000 }), updateProgressTooltip: x => tips.push(x),
-  });
-  page.seekFromPointer(250);
-  assert.deepEqual([seeks, progFill.style.width, progThumb.style.left, tips], [[50], '25%', '25%', [250]]);
-  page.seekFromPointer(-1);
-  page.playback = null; page.seekFromPointer(500);
-  assert.deepEqual([seeks, progFill.style.width, tips], [[50], '25%', [250]]);
+test('a drag on the progress bar still seeks to the fraction under the pointer', async t => {
+  const pg = await pageHarness(t), bar = pg.el('prog-wrap');
+  const fill = pg.el('prog-fill'), thumb = pg.el('prog-thumb'), tip = pg.el('prog-tip');
+  pg.video.duration = 200; bar.rect = { left: 0, width: 1000 };
+  const down = clientX => pg.fire(bar, 'pointerdown', { pointerId: 1, pointerType: 'mouse', button: 0, clientX });
+  down(250);
+  assert.deepEqual([pg.playback.seeks(), fill.style.width, thumb.style.left, tip.style.left, tip.classList.contains('show')],
+    [[50], '25%', '25%', '25%', true]);
+  // A bar that has no width has no fraction to seek to.
+  bar.rect = { left: 0, width: 0 }; down(500);
+  assert.deepEqual([pg.playback.seeks(), fill.style.width], [[50], '25%']);
+  // Nothing loaded: nothing to seek.
+  const none = await pageHarness(t, { supported: false });
+  none.el('prog-wrap').rect = { left: 0, width: 1000 };
+  none.fire('prog-wrap', 'pointerdown', { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 500 });
+  assert.deepEqual([none.playback.calls, none.el('prog-fill').style.width], [[], undefined]);
 });
 
-// The page's handling of iOS's own fullscreen player, with a clock and a video
-// whose play() succeeds or is refused.
-function nativeFullscreen({ playback = true, refuse = false } = {}) {
-  const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
-  const script = fs.readFileSync(`${__dirname}/static/player/page.js`, 'utf8');
-  const state = script.match(/const NATIVE_EXIT_PAUSE_BEFORE = \d+;\nconst NATIVE_EXIT_PAUSE_AFTER = \d+;\nlet lastPausedAt = -Infinity;[^\n]*\nlet undoPausesUntil = 0;[^\n]*\n/)[0];
-  // The clock starts near zero: a page can be this young.
-  const h = { now: 0, plays: 0, shown: [], video: { paused: false, ended: false } };
-  const page = pageFunctions(['resumeAfterNativeExit', 'handleNativeFullscreen'], {
-    performance: { now: () => h.now }, video: h.video, showControls: lock => h.shown.push(lock),
-    playback: playback ? { play(hint) {
-      assert.equal(hint, false, 'a resume must not fall back to muted playback');
-      h.plays++;
-      if (!refuse) h.video.paused = false;
-      return Promise.resolve({ ok: !refuse });
-    } } : null,
-  });
-  // The page declares these with let and const; var makes them the context's.
-  vm.runInContext(state.replace(/^(const|let) /gm, 'var '), page);
-  h.page = page;
-  h.at = (ms, type) => {
-    h.now = ms;
-    if (type === 'pause') h.video.paused = true;
-    if (type === 'play') h.video.paused = false;
-    else page.handleNativeFullscreen(type);
+// The page's handling of iOS's own fullscreen player: the events a video and
+// the document send, on a clock the test moves, with a playback whose play()
+// succeeds or is refused. at(ms, type) moves the clock to ms and sends type.
+async function iosFullscreen(t, { playback = true, refuse = false } = {}) {
+  const pg = await pageHarness(t, { supported: playback, refusePlay: refuse });
+  pg.video.paused = false;
+  const overlay = pg.el('overlay');
+  return {
+    pg, overlay,
+    get plays() {
+      const plays = pg.playback.plays();
+      assert.ok(plays.every(c => c[1] === false), 'a resume must not fall back to muted playback');
+      return plays.length;
+    },
+    shown: () => !overlay.classList.contains('hidden'),
+    async at(ms, type) {
+      await pg.clock.advance(ms - pg.clock.now());
+      if (type === 'pause') pg.video.pause();
+      else if (type === 'play') pg.video.paused = false;
+      else if (type === 'input') pg.fire(pg.document, 'pointerdown');
+      else pg.fire(pg.video, type);
+      await settle();
+    },
   };
-  return h;
 }
+const NATIVE_EXIT_PAUSE_BEFORE = 500, NATIVE_EXIT_PAUSE_AFTER = 1500;
 
-test('leaving the iPhone fullscreen player does not leave the video paused', async () => {
-  let h = nativeFullscreen();
-  const before = h.page.NATIVE_EXIT_PAUSE_BEFORE, after = h.page.NATIVE_EXIT_PAUSE_AFTER;
-  assert.deepEqual([before, after], [500, 1500]);
-  h.at(0, 'webkitbeginfullscreen');
+test('leaving the iPhone fullscreen player does not leave the video paused', async t => {
+  const before = NATIVE_EXIT_PAUSE_BEFORE, after = NATIVE_EXIT_PAUSE_AFTER;
+  let h = await iosFullscreen(t);
+  h.overlay.classList.add('hidden');
+  await h.at(0, 'webkitbeginfullscreen');
   // What iOS 18.5 does on ✕: a pause, the exit a few ms later, and a second
   // pause about 450 ms after it. Both pauses are undone.
-  h.at(5000, 'pause'); h.at(5006, 'webkitendfullscreen');
+  await h.at(5000, 'pause'); await h.at(5006, 'webkitendfullscreen');
   assert.equal(h.plays, 1);
-  h.at(5450, 'pause');
+  await h.at(5450, 'pause');
   assert.equal(h.plays, 2);
-  await settle();
-  assert.deepEqual(h.shown, [false, false], 'the controls go back to hiding themselves');
+  assert.equal(h.shown(), true, 'the controls come back with the video');
   // After the exit has settled a pause is the viewer's.
-  h.at(5006 + after, 'pause');
+  await h.at(5006 + after, 'pause');
   assert.equal(h.plays, 2);
   // A second visit to fullscreen, left just inside the limit; the pause that
   // follows is counted from the exit, not from the pause before it.
-  h.at(8000, 'play'); h.at(9000, 'webkitbeginfullscreen');
-  h.at(10000, 'pause'); h.at(10000 + before - 1, 'webkitendfullscreen');
+  await h.at(8000, 'play'); await h.at(9000, 'webkitbeginfullscreen');
+  await h.at(10000, 'pause'); await h.at(10000 + before - 1, 'webkitendfullscreen');
   assert.equal(h.plays, 3);
-  h.at(10000 + before - 1 + after - 1, 'pause');
+  await h.at(10000 + before - 1 + after - 1, 'pause');
   assert.equal(h.plays, 4);
   // Swiped away: the exit comes first, while the video still plays, and the
   // pause about 250 ms later.
-  h = nativeFullscreen();
-  h.at(100, 'webkitbeginfullscreen'); h.at(300, 'webkitendfullscreen');
+  h = await iosFullscreen(t);
+  await h.at(100, 'webkitbeginfullscreen'); await h.at(300, 'webkitendfullscreen');
   assert.equal(h.plays, 0, 'nothing to resume while it plays');
-  h.at(560, 'pause');
+  await h.at(560, 'pause');
   assert.equal(h.plays, 1);
-  h.at(300 + after, 'pause');
+  await h.at(300 + after, 'pause');
   assert.equal(h.plays, 1);
   // The same after a pause and a play inside fullscreen.
-  h = nativeFullscreen();
-  h.at(0, 'webkitbeginfullscreen'); h.at(1000, 'pause'); h.at(1200, 'play'); h.at(1300, 'webkitendfullscreen');
+  h = await iosFullscreen(t);
+  await h.at(0, 'webkitbeginfullscreen'); await h.at(1000, 'pause'); await h.at(1200, 'play'); await h.at(1300, 'webkitendfullscreen');
   assert.equal(h.plays, 0);
-  h.at(1560, 'pause');
+  await h.at(1560, 'pause');
   assert.equal(h.plays, 1);
+  // The controls go back to hiding themselves once the viewer is watching again.
+  h = await iosFullscreen(t);
+  h.overlay.classList.add('hidden');
+  await h.at(0, 'webkitbeginfullscreen'); await h.at(1000, 'pause'); await h.at(1004, 'webkitendfullscreen');
+  assert.equal(h.shown(), true);
+  await h.pg.clock.advance(3000);
+  assert.equal(h.shown(), false);
 });
 
-test('a pause the viewer made stays: inside fullscreen, or on the page right after leaving it', () => {
+test('a pause the viewer made stays: inside fullscreen, or on the page right after leaving it', async t => {
   // Paused in the system player, then closed later.
-  let h = nativeFullscreen();
-  h.at(0, 'webkitbeginfullscreen'); h.at(2000, 'pause'); h.at(2000 + h.page.NATIVE_EXIT_PAUSE_BEFORE, 'webkitendfullscreen');
+  let h = await iosFullscreen(t);
+  await h.at(0, 'webkitbeginfullscreen'); await h.at(2000, 'pause'); await h.at(2000 + NATIVE_EXIT_PAUSE_BEFORE, 'webkitendfullscreen');
   assert.equal(h.plays, 0);
-  h.at(2600, 'play'); h.at(2900, 'pause');
+  await h.at(2600, 'play'); await h.at(2900, 'pause');
   assert.equal(h.plays, 0, 'nothing to undo after an exit that was not resumed');
   // Resumed after ✕, then the viewer touches the page and pauses within the window.
-  h = nativeFullscreen();
-  h.at(0, 'webkitbeginfullscreen'); h.at(3000, 'pause'); h.at(3004, 'webkitendfullscreen');
+  h = await iosFullscreen(t);
+  await h.at(0, 'webkitbeginfullscreen'); await h.at(3000, 'pause'); await h.at(3004, 'webkitendfullscreen');
   assert.equal(h.plays, 1);
-  h.at(3300, 'input'); h.at(3350, 'pause');
+  await h.at(3300, 'input'); await h.at(3350, 'pause');
   assert.equal(h.plays, 1);
   // Paused on the page, then into fullscreen and out: that pause was not the exit's.
-  h = nativeFullscreen();
-  h.at(1000, 'pause'); assert.equal(h.plays, 0);
-  h.at(1100, 'webkitbeginfullscreen'); h.at(1300, 'webkitendfullscreen');
+  h = await iosFullscreen(t);
+  await h.at(1000, 'pause'); assert.equal(h.plays, 0);
+  await h.at(1100, 'webkitbeginfullscreen'); await h.at(1300, 'webkitendfullscreen');
   assert.equal(h.plays, 0);
   // The video ran out as fullscreen closed: playing it again would start it over.
-  h = nativeFullscreen();
-  h.at(0, 'webkitbeginfullscreen'); h.at(900, 'webkitendfullscreen');
-  h.video.ended = true; h.at(1000, 'pause');
+  h = await iosFullscreen(t);
+  await h.at(0, 'webkitbeginfullscreen'); await h.at(900, 'webkitendfullscreen');
+  h.pg.video.ended = true; await h.at(1000, 'pause');
   assert.equal(h.plays, 0);
 });
 
-test('a refused resume after leaving fullscreen leaves the page as it was', async () => {
-  const refused = nativeFullscreen({ refuse: true });
-  refused.at(0, 'webkitbeginfullscreen'); refused.at(1000, 'pause'); refused.at(1004, 'webkitendfullscreen');
-  await settle();
-  assert.deepEqual([refused.plays, refused.shown], [1, []]);
-  const unloaded = nativeFullscreen({ playback: false });
-  unloaded.at(0, 'webkitbeginfullscreen'); unloaded.at(1000, 'pause'); unloaded.at(1004, 'webkitendfullscreen');
-  // The page listens for exactly what the handler understands.
-  const html = fs.readFileSync(`${__dirname}/static/player/page.js`, 'utf8');
-  assert.ok(html.includes(`for (const type of ['webkitbeginfullscreen', 'webkitendfullscreen', 'pause']) {\n  video.addEventListener(type, () => handleNativeFullscreen(type));\n}`));
-  assert.ok(html.includes(`for (const type of ['pointerdown', 'keydown']) {\n  document.addEventListener(type, () => handleNativeFullscreen('input'), true);\n}`));
+test('a refused resume after leaving fullscreen leaves the page as it was', async t => {
+  const refused = await iosFullscreen(t, { refuse: true });
+  refused.overlay.classList.add('hidden');
+  await refused.at(0, 'webkitbeginfullscreen'); await refused.at(1000, 'pause'); await refused.at(1004, 'webkitendfullscreen');
+  assert.deepEqual([refused.plays, refused.shown()], [1, false]);
+  // Before anything is loaded there is nothing to resume.
+  const unloaded = await iosFullscreen(t, { playback: false });
+  await unloaded.at(0, 'webkitbeginfullscreen'); await unloaded.at(1000, 'pause'); await unloaded.at(1004, 'webkitendfullscreen');
+  assert.equal(unloaded.plays, 0);
 });
 
+
+test('the page starts the real playback: the player loads the health response\'s manifest and the loaded state reaches the controls', async t => {
+  const health = { title: 'Channel One', running: true, manifest_url: '/v1/channels/c1/manifest.mpd', drm: { playready: false, widevine: false } };
+  const pg = await pageHarness(t, { real: true, deferStart: true, health });
+  const spinner = watchClass(pg.el('spinner'), 'show');
+  await pg.start();
+  assert.deepEqual(pg.fetched, ['/v1/channels/c1/health']);
+  assert.deepEqual(pg.shakaPlayer.loads.map(load => load.url), ['/v1/channels/c1/manifest.mpd']);
+  assert.deepEqual(spinner, [true, false], 'the spinner shows while loading and goes when loaded');
+  assert.equal(pg.el('error-box').classList.contains('show'), false);
+  assert.equal(pg.document.title, 'Channel One — Sluice');
+});
 test("the player sets its text in the admin UI's font stack", () => {
   const css = fs.readFileSync(`${__dirname}/static/admin/admin.css`, 'utf8');
   const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
