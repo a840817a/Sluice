@@ -781,8 +781,16 @@ func (w *Watcher) enqueueNew(ctx context.Context, v variant, st *variantState, m
 	for _, seg := range m.Segments {
 		// Refused, not stored: serving SAMPLE-AES and the like as clear hands the
 		// player ciphertext under a playlist with no EXT-X-KEY. pollVariant
-		// reports the error. Skipped before the live edge advances, so the
-		// segment is still queued if the playlist later stops carrying the method.
+		// reports the error.
+		//
+		// A refused segment takes no place on the timeline and does not advance
+		// the live edge. At the end of the playlist it is therefore queued as
+		// new if a later playlist carries it under a supported method. Followed
+		// by a segment that is accepted, it is treated as one the gateway
+		// missed: the accepted segment starts where the refused one would have,
+		// and the warning below counts it. If the origin then rewrote the
+		// refused segment as supported, which RFC 8216 §6.2.1 does not allow,
+		// it would be backfilled over the segment that took its place.
 		if !supportedKey(seg.Key) {
 			continue
 		}
