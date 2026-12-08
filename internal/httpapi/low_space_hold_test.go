@@ -292,7 +292,10 @@ func TestStaticIngestHeldPartWayStoresTheSameFiles(t *testing.T) {
 				t.Fatalf("%d of %d segment requests were made: the hold stopped nothing", n, o.total)
 			}
 			t.Logf("held after %d of %d segment requests; %d files in the asset", n, o.total, len(want))
-			st := f.status("c")
+			// The producer is blocked on a full queue, not done.
+			st := f.waitStatus("c", "the held queue to fill", func(st ch.ChannelStatus) bool {
+				return st.Progress != nil && st.Progress.QueueDepth == 3
+			})
 			if st.IngestHold == nil || st.IngestHold.Reason != "low_disk_space" {
 				t.Fatalf("status while held: ingest_hold = %+v", st.IngestHold)
 			}
