@@ -8,6 +8,7 @@ import * as forms from './forms.js';
 import * as exportsUI from './exports.js';
 import { initMenus } from './menu.js';
 import { initDialog } from './dialog.js';
+import { renderDisk } from './disk.js';
 import { clearMsg, clearMsgIf, showMsg } from './toast.js';
 
 // ── poll loop ───────────────────────────────────────────────────────────────
@@ -17,17 +18,21 @@ let outageText = null;
 
 const poller = createPoller({
   // Exports ride along on the same tick. Their list failing must not take the
-  // channel list down with it, so it degrades to "unchanged".
+  // channel list down with it, so it degrades to "unchanged". The disk's
+  // answer degrades to "unknown": the page then says so rather than show
+  // figures it can no longer vouch for.
   fetch: async signal => {
-    const [channels, exports] = await Promise.all([
+    const [channels, exports, disk] = await Promise.all([
       api.listChannels(signal),
       api.listExports(signal).catch(() => null),
+      api.getDisk(signal).catch(() => null),
     ]);
-    return { channels, exports };
+    return { channels, exports, disk };
   },
-  render({ channels, exports }) {
+  render({ channels, exports, disk }) {
     renderCards(document.getElementById('channelList'), channels || {}, exports);
     exportsUI.renderExports(exports, channels || {});
+    renderDisk(disk);
     renderSummary(summarize(channels || {}));
     applyFilter();
   },

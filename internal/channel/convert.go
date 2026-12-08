@@ -33,6 +33,7 @@ func (m *Manager) launchDecrypt(ctx context.Context, rt *channelRuntime) {
 				if err == nil {
 					m.afterConversion(rt)
 				}
+				m.usage.Request(rt.ID)
 			},
 			VODServed: rt.vod.done(),
 			VODStarts: func() map[string]float64 {

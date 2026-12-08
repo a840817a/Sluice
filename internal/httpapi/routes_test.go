@@ -33,6 +33,7 @@ func TestAdminRoutesRequireAuth(t *testing.T) {
 		{http.MethodPut, "/admin/api/channels/ch1"},
 		{http.MethodDelete, "/admin/api/channels/ch1"},
 		{http.MethodGet, "/admin/api/channels/ch1/status"},
+		{http.MethodGet, "/admin/api/disk"},
 		{http.MethodPost, "/admin/api/channels/ch1/transition-to-vod"},
 		{http.MethodGet, "/admin/api/exports/x/file"},
 	}

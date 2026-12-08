@@ -83,6 +83,7 @@ var adminCalls = []struct {
 	req, resp    reflect.Type
 }{
 	{http.MethodGet, "/admin/api/channels", nil, reflect.TypeOf(map[string]ch.ChannelInfo{})},
+	{http.MethodGet, "/admin/api/disk", nil, reflect.TypeOf(diskResponse{})},
 	{http.MethodPost, "/admin/api/channels", reflect.TypeOf(createRequest{}), reflect.TypeOf(createResponse{})},
 	{http.MethodPut, "/admin/api/channels/{channelID}", reflect.TypeOf(ch.Config{}), reflect.TypeOf(updateResponse{})},
 	{http.MethodDelete, "/admin/api/channels/{channelID}", nil, nil},

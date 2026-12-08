@@ -33,4 +33,26 @@ var (
 		Help:    "Latency of atomic segment writes to disk.",
 		Buckets: prometheus.DefBuckets,
 	})
+
+	// ChannelDiskBytes is the size of a configured channel's directory, as
+	// the last walk and the segments written and removed since measured it.
+	// kind is "data" for everything but the Exports, "exports" for them.
+	ChannelDiskBytes = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "mpd_channel_disk_bytes",
+		Help: "Bytes a channel's directory holds on disk, by kind (data or exports).",
+	}, []string{"channel", "kind"})
+
+	// DataDirFreeBytes is what an unprivileged writer can still allocate on
+	// the filesystem that holds data_dir. It keeps its last value while the
+	// space is unknown.
+	DataDirFreeBytes = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "mpd_data_dir_free_bytes",
+		Help: "Bytes still available on the filesystem that holds the data directory.",
+	})
+
+	// DataDirTotalBytes is the size of the filesystem that holds data_dir.
+	DataDirTotalBytes = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "mpd_data_dir_total_bytes",
+		Help: "Size in bytes of the filesystem that holds the data directory.",
+	})
 )

@@ -72,6 +72,17 @@
       <div class="prog-meta" aria-live="polite"><span data-f="exportLine"></span></div>
       <progress class="prog-bar" data-f="exportBar" hidden></progress>
     </div>
+
+    <!-- What the channel's directory holds now: not 已存, which counts what it
+         has written since it last started. -->
+    <div class="ch-disk">
+      <span class="ch-disk-head">磁碟用量</span>
+      <span data-f="diskMeasuring">計算中</span>
+      <span class="ch-disk-figures" data-f="diskFigures" hidden>
+        <span>頻道資料 <span class="mono" data-f="diskData"></span></span>
+        <span>Export <span class="mono" data-f="diskExport"></span></span>
+      </span>
+    </div>
     </div>
 
     <div class="ch-actions">
@@ -129,6 +140,14 @@
     </details>
     </div>
   </article>
+</template>
+
+<!-- One directory under data_dir that no channel owns. -->
+<template id="leftoverRowTpl">
+  <li class="leftover-row">
+    <span class="leftover-name mono" data-f="name"></span>
+    <span class="leftover-size" data-f="size"></span>
+  </li>
 </template>
 
 <!-- One Export in a list: a card's, or the page-level list of Exports whose
@@ -287,6 +306,8 @@
         <li><span class="fig mono" data-sum="running">–</span>運行中</li>
         <li><span class="fig mono" data-sum="throughput">–</span>總吞吐</li>
         <li><span class="fig mono" data-sum="stored">–</span>已存</li>
+        <li><span class="fig mono" id="diskUsed">–</span>磁碟已用</li>
+        <li><span class="fig mono" id="diskFree">–</span>磁碟剩餘</li>
       </ul>
       <button class="btn btn-primary btn-lg" id="openAdd" type="button">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
@@ -315,6 +336,12 @@
       <h2>已移除頻道的匯出檔</h2>
       <p class="hint">這些頻道已刪除，但匯出的檔案仍保留在磁碟上，刪除後才會釋放空間。</p>
       <ul class="export-list" id="orphanExportList"></ul>
+    </section>
+
+    <section class="leftovers" id="leftovers" hidden>
+      <h2>已刪除頻道留下的資料</h2>
+      <p class="hint">這些資料夾不屬於任何頻道，仍佔用磁碟空間。</p>
+      <ul class="export-list" id="leftoverList"></ul>
     </section>
   </main>
 </div>

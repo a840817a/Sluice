@@ -189,3 +189,32 @@ export function summaryView(s) {
   for (const [key, n] of Object.entries(counts)) view[`count.${key}`] = { text: fmt.int(n), hot: n > 0 };
   return view;
 }
+
+/** What a directory no channel owns holds, as the part that is not zero says. */
+function leftoverSize(l) {
+  const data = Number(l.data_bytes) || 0;
+  const exported = Number(l.export_bytes) || 0;
+  if (data && exported) return `資料 ${fmt.bytes(data)} · Export ${fmt.bytes(exported)}`;
+  if (exported) return `Export ${fmt.bytes(exported)}`;
+  return fmt.bytes(data);
+}
+
+/**
+ * What the page says about the disk, from the /admin/api/disk answer, or from
+ * null when the call failed: 已用 and 剩餘 then read 未知, and no leftovers are
+ * listed. Free space is unknown too where the host cannot report it. Each
+ * leftover is { key, refs } over the leftover row template.
+ */
+export function diskView(disk) {
+  const unknown = '未知';
+  if (!disk) return { used: { text: unknown }, free: { text: unknown }, leftovers: [] };
+  const known = disk.free_bytes != null && disk.total_bytes != null;
+  return {
+    used: { text: fmt.bytes(disk.used_bytes) },
+    free: { text: known ? `${fmt.bytes(disk.free_bytes)} / ${fmt.bytes(disk.total_bytes)}` : unknown },
+    leftovers: (disk.leftovers || []).map(l => ({
+      key: l.name,
+      refs: { name: { text: l.name }, size: { text: leftoverSize(l) } },
+    })),
+  };
+}

@@ -67,6 +67,9 @@ type Intake struct {
 	// sidecarAppends counts metadata records written per representation since
 	// that representation's file was last compacted.
 	sidecarAppends map[string]int
+	// usage is told of the segment files expiry removes. Nil is valid and
+	// means "tell no one".
+	usage Usage
 }
 
 func newIntake(cfg config.Config, channelID string, ci *index.ChannelIndex, inits *initPreparer) *Intake {
@@ -194,19 +197,30 @@ func (in *Intake) Store(ctx context.Context, task *queue.SegmentTask, data []byt
 
 	// The index has expired what this commit pushed out of the window or the
 	// ring; delete the files it reports, holding none of its locks.
-	removeFiles(committed.Removed)
+	removeFiles(committed.Removed, in.usage)
 	in.inits.protection.Stored(task, in.ci.RetainedSince)
 
 	return Outcome{Stored: true, New: committed.New, Published: committed.Published, Bytes: len(data)}
 }
 
 // removeFiles deletes the segment files at paths. A file already gone is
-// not an error; any other failure is logged and skipped.
-func removeFiles(paths []string) {
+// not an error; any other failure is logged and skipped. Each file it removes
+// is reported to usage (which may be nil) with the size it had; a file whose
+// size cannot be read is still removed, and just not reported.
+func removeFiles(paths []string, usage Usage) {
 	for _, path := range paths {
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		var size int64
+		if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+			size = info.Size()
+		}
+		err := os.Remove(path)
+		if err != nil && !os.IsNotExist(err) {
 			slog.Warn("cleanup: failed to remove expired segment",
 				"path", path, "err", err)
+			continue
+		}
+		if err == nil && size > 0 && usage != nil {
+			usage.Lost(size)
 		}
 	}
 }

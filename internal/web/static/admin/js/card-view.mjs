@@ -165,6 +165,7 @@ export function cardView(id, cfg, status, exports) {
 
   progressView(set, status);
   exportProgressView(set, status.export);
+  diskUsageView(set, status.disk);
 
   const tracks = status.tracks || [];
   set('tracksBox', { hidden: tracks.length === 0 });
@@ -376,6 +377,20 @@ function exportProgressView(set, job) {
   } else {
     set('exportBar', { attrs: { max: '100', value: String(pc) } });
   }
+}
+
+/**
+ * What the channel's directory holds on disk, its Exports apart. Unlike 已存
+ * (bytes written since the channel last started) it counts what is there now,
+ * and it is absent from the status until the first measurement has finished:
+ * that says 計算中, never 0.
+ */
+function diskUsageView(set, disk) {
+  set('diskMeasuring', { hidden: !!disk });
+  set('diskFigures', { hidden: !disk });
+  if (!disk) return;
+  set('diskData', { text: fmt.bytes(disk.data_bytes) });
+  set('diskExport', { text: fmt.bytes(disk.export_bytes) });
 }
 
 /**

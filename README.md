@@ -143,8 +143,14 @@ to a named volume (`DATA_MOUNT=sluice-data`), watch it:
 docker system df -v | grep sluice-data
 ```
 
-Set `cleanup: on_expire` to drop segments as they leave the window. Note the
+Set `cleanup: on_expire` to drop segments as they leave the window. With the
+default `keep_all_segments: true` nothing leaves the window, so `on_expire`
+deletes nothing until a channel also sets `keep_all_segments: false`. Note the
 volume also holds AES-128 content keys, so it is not merely a disposable cache.
+
+To see the use from the gateway, read `GET /admin/api/disk` or the
+`mpd_channel_disk_bytes` and `mpd_data_dir_free_bytes` metrics (see
+[Disk use](#disk-use)).
 
 ### Configuration
 
@@ -303,13 +309,14 @@ credentials instead (`curl -u`), as in the examples below.
 | `POST` | `/admin/api/channels` | Create channel |
 | `PUT` | `/admin/api/channels/{channelID}` | Update channel config |
 | `DELETE` | `/admin/api/channels/{channelID}` | Stop and remove channel. Its data stays in `{data_dir}/{channelID}/` (a channel later created with the same explicit `id` resumes from it); `?purge=true` removes that data too, except Exports |
-| `GET` | `/admin/api/channels/{channelID}/status` | Real-time ingest progress, per-track breakdown, and representation status |
+| `GET` | `/admin/api/channels/{channelID}/status` | Real-time ingest progress, per-track breakdown, representation status and disk use |
 | `POST` | `/admin/api/channels/{channelID}/restart` | Stop and start a channel with its stored config (forces a re-scan and reconnect) |
 | `POST` | `/admin/api/channels/{channelID}/transition-to-vod` | Trigger live→VOD transition |
 | `POST` | `/admin/api/channels/{channelID}/restore-to-live` | Bring a VOD channel back to live ingest |
 | `POST` | `/admin/api/channels/{channelID}/keys` | Add content keys for new KIDs to a DASH decrypt channel |
 | `POST` | `/admin/api/channels/{channelID}/exports/preflight` | Say whether a selection can be exported, its options, holes and estimated size |
 | `POST` | `/admin/api/channels/{channelID}/exports` | Queue an Export (202; 409 with reasons; 507 when only disk space is short) |
+| `GET` | `/admin/api/disk` | Free and total space of the filesystem under `data_dir`, the bytes the gateway's directories hold, and the directories that belong to no channel |
 | `GET` | `/admin/api/exports` | List Exports, newest first; `?channel=` limits them to one channel |
 | `GET` | `/admin/api/exports/{exportID}` | One Export |
 | `POST` | `/admin/api/exports/{exportID}/cancel` | Cancel a queued or running Export |
@@ -336,6 +343,45 @@ when no variant is failing.
 `tracks` gives the per-representation breakdown (codec, bitrate, resolution,
 language, and segment counts). It is driven by the index rather than the manifest,
 so a representation dropped by the origin still appears while its segments are on disk.
+
+#### Disk use
+
+Both `GET /admin/api/channels` and `.../{channelID}/status` carry a `disk` object
+for every configured channel, running or not: `data_bytes` is the length of every
+file in the channel's directory except its Exports, and `export_bytes` the length of
+the files under `exports/`. It is left out until the gateway has walked the
+channel's directory once, which it does when it starts. Unlike `bytes_stored`, which counts
+what the channel has written since it last started, it counts what is on disk.
+
+The gateway walks every directory under `data_dir` at start and then every hour,
+and walks one channel's directory again after a purge, when an Export ends or is
+deleted, and when a DASH decryption conversion or a VOD transition ends. In between,
+the figure follows the media segments it writes and removes. Files other than media
+segments that change in between (an `init.mp4`, sidecars, playlists) are counted by the
+next walk, and a segment written while its directory is being walked may be counted
+twice or not at all until then.
+
+`GET /admin/api/disk` answers:
+
+```json
+{
+  "free_bytes": 52428800000,
+  "total_bytes": 250059350016,
+  "used_bytes": 1048576,
+  "leftovers": [{"name": "old-channel", "data_bytes": 0, "export_bytes": 1048576}]
+}
+```
+
+`free_bytes` is what an unprivileged process may still write, and `free_bytes` and
+`total_bytes` are left out where the platform cannot say (they are read on each
+request). `used_bytes` adds up every walked directory. `leftovers` lists the
+directories under `data_dir` that are not the directory of a configured channel, such
+as the Exports a deleted channel left behind, sorted by name.
+
+The admin page shows both: each card has a 「磁碟用量」 line with 「頻道資料」 and 「Export」
+(「計算中」 until the first walk ends), the page head shows 「磁碟已用」 and 「磁碟剩餘」
+(「未知」 when the call fails or the host cannot say), and 「已刪除頻道留下的資料」 lists the
+leftovers. It offers no way to delete them.
 
 #### Create Channel
 
@@ -442,6 +488,9 @@ material are recorded alongside them.
 | `mpd_segments_published_total` | Counter | `channel`, `media_type` | Segments that passed the A/V barrier |
 | `mpd_broker_queue_depth` | Gauge | `channel` | Current task queue depth |
 | `mpd_segment_write_duration_seconds` | Histogram | — | Atomic write latency |
+| `mpd_channel_disk_bytes` | Gauge | `channel`, `kind` | Bytes a configured channel's directory holds; `kind` is `data` or `exports`. Removed when the channel is deleted |
+| `mpd_data_dir_free_bytes` | Gauge | — | Bytes an unprivileged process can still write on the filesystem under `data_dir`; kept as it was where unknown |
+| `mpd_data_dir_total_bytes` | Gauge | — | Size of that filesystem; kept as it was where unknown |
 
 Metrics are available at `GET /metrics` (no auth required; restrict via firewall in production).
 

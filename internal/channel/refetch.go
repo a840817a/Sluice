@@ -78,6 +78,7 @@ func (m *Manager) fetchBack(ctx context.Context, rt *channelRuntime, withheld []
 		fs := newFetchStore(channelGatewayConfig(m.gwCfg, cfg), rt.ID, ci, rt.headers)
 		// What it stores stays recorded until the VOD is republished.
 		fs.processor.SetProtection(pipeline.DASHDecryptRefetch(rt.decrypt))
+		fs.processor.SetUsage(m.usage.Meter(rt.ID))
 		if !fs.fetchAll(ctx, &rt.wg, tasks) {
 			return nil
 		}

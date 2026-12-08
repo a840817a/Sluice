@@ -81,6 +81,9 @@ type Runner struct {
 
 	// FreeFunc returns the free bytes of the data directory. Tests replace it.
 	FreeFunc func() (uint64, error)
+	// Changed, when set, is told the channel whose Exports' files an Export
+	// just finished, failed or was deleted from changed. It must not block.
+	Changed func(channelID string)
 	// WrapWriter, when set, wraps the temp file's writer. Tests inject write
 	// failures with it.
 	WrapWriter func(io.Writer) io.Writer
@@ -244,6 +247,7 @@ func (r *Runner) run(e *entry) {
 	r.cat.mu.Unlock()
 	switch {
 	case finished && err == nil:
+		r.changed(j.ChannelID)
 		return
 	case canceled:
 		r.finish(e, StateCanceled, 0, nil)
@@ -316,6 +320,7 @@ func (r *Runner) finish(e *entry, state string, size int64, f *Failure) {
 	id, ch := e.job.ID, e.job.ChannelID
 	r.cat.mu.Unlock()
 	slog.Info("export ended", "export", id, "channel", ch, "state", state)
+	r.changed(ch)
 }
 
 // write plans p, writes e's file and completes the job. Order matters for a
@@ -478,7 +483,21 @@ func (r *Runner) List(channelID string) []Job { return r.cat.list(channelID) }
 
 // Delete removes an ended Export and its file. No metadata write of the
 // Export lands after its removal.
-func (r *Runner) Delete(id string) error { return r.cat.remove(id) }
+func (r *Runner) Delete(id string) error {
+	j, found := r.cat.get(id)
+	err := r.cat.remove(id)
+	if found {
+		r.changed(j.ChannelID)
+	}
+	return err
+}
+
+// changed tells Changed, if set, that channelID's Exports' files changed.
+func (r *Runner) changed(channelID string) {
+	if r.Changed != nil {
+		r.Changed(channelID)
+	}
+}
 
 // File returns the path of a completed Export's file. If the file is gone,
 // the Export becomes a failed one with file_missing, as Recover would make

@@ -396,6 +396,14 @@ progress.prog-bar.done::-moz-progress-bar { background: var(--track-fill-done); 
 }
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
 
+/* ── Disk use ── */
+.ch-disk, .ch-disk-figures {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 14px;
+  font-size: var(--fs-sm); color: var(--text-muted); font-variant-numeric: tabular-nums;
+}
+.ch-disk-figures[hidden] { display: none; }
+.ch-disk-head { color: var(--text-2); }
+
 /* ── Actions ── */
 .ch-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 12px; padding-top: 2px; }
 .ch-actions .spacer { flex: 1; }
@@ -616,11 +624,18 @@ table.tracks .r { text-align: right; }
 .export-btns .btn { height: var(--h-sm); }
 .btn-danger-text { color: var(--danger-text); }
 
-.orphan-exports {
+.orphan-exports, .leftovers {
   background: var(--surface); border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg); padding: 20px; min-width: 0;
 }
-.orphan-exports h2 { font-size: var(--fs-lg); font-weight: 600; margin-bottom: 4px; }
+.orphan-exports h2, .leftovers h2 { font-size: var(--fs-lg); font-weight: 600; margin-bottom: 4px; }
+.leftover-row {
+  display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 16px;
+  padding: 10px 0; border-bottom: 1px solid var(--border-subtle); min-width: 0;
+}
+.leftover-row:last-child { border-bottom: none; }
+.leftover-name { font-size: var(--fs-md); min-width: 0; overflow-wrap: anywhere; }
+.leftover-size { font-size: var(--fs-sm); color: var(--text-muted); font-variant-numeric: tabular-nums; }
 
 .check-list { display: flex; flex-direction: column; gap: 8px; }
 .export-reasons { list-style: none; display: flex; flex-direction: column; gap: 6px; font-size: var(--fs-md); color: var(--danger-text); overflow-wrap: anywhere; }

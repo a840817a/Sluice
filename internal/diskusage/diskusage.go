@@ -1,0 +1,408 @@
+// Package diskusage measures how many bytes each top-level directory of the
+// data directory holds, and how much room the filesystem under it has left.
+//
+// A walk is the measurement. Between walks the figures follow the segments
+// the gateway writes and removes, so a channel's number moves as it ingests
+// without anyone re-reading its directory. A segment written while its
+// directory is being walked may be counted twice, or not at all, until the
+// next walk replaces the figures; that error is accepted rather than paid
+// for with a lock that a segment write would wait on.
+package diskusage
+
+import (
+	"context"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/a840817a/sluice/internal/export"
+	"github.com/a840817a/sluice/internal/metrics"
+)
+
+const (
+	// walkInterval is how often every directory is walked again, to catch
+	// what changed behind the gateway's back.
+	walkInterval = time.Hour
+	// spaceInterval is how often the metrics learn the filesystem's free
+	// and total bytes.
+	spaceInterval = 30 * time.Second
+)
+
+// SpaceFunc reports the free and total bytes of the filesystem that holds
+// path. An error means the space is unknown.
+type SpaceFunc func(path string) (free, total uint64, err error)
+
+// Figures is what one directory holds, in file length rather than allocated
+// blocks. Export is what is under its exports/ directory; Data is everything
+// else, including temp files and staging directories.
+type Figures struct {
+	Data, Export int64
+}
+
+// Leftover is a top-level directory of the data directory that is not the
+// directory of a configured channel.
+type Leftover struct {
+	Name string
+	Figures
+}
+
+// Report is the gateway's disk use as of now.
+type Report struct {
+	// Free and Total are nil when the space is unknown.
+	Free, Total *uint64
+	// Used is the sum of every walked directory, channels and leftovers.
+	Used      int64
+	Leftovers []Leftover
+}
+
+// Tracker holds the figures of every top-level directory of a data directory.
+// It is safe for concurrent use.
+type Tracker struct {
+	dataDir string
+	// configured lists the channel IDs; isChannel says whether one id is
+	// configured. A configured channel with no directory yet holds 0/0.
+	configured func() []string
+	isChannel  func(id string) bool
+	space      SpaceFunc
+	// spaceEvery is how often the filesystem gauges are refreshed.
+	spaceEvery time.Duration
+
+	mu      sync.Mutex
+	dirs    map[string]*entry
+	pending map[string]struct{}
+	cancel  context.CancelFunc
+	done    chan struct{}
+	// wake tells the background goroutine that pending is not empty.
+	wake chan struct{}
+}
+
+// entry is one directory's figures. They are reported only once a walk has
+// set them: before that they hold only what segments added since.
+type entry struct {
+	figures Figures
+	walked  bool
+}
+
+// New returns a Tracker over dataDir. It measures nothing until Start runs it
+// or a caller walks.
+func New(dataDir string, configured func() []string, isChannel func(string) bool, space SpaceFunc) *Tracker {
+	return &Tracker{
+		dataDir:    dataDir,
+		configured: configured,
+		isChannel:  isChannel,
+		space:      space,
+		spaceEvery: spaceInterval,
+		dirs:       make(map[string]*entry),
+		pending:    make(map[string]struct{}),
+		wake:       make(chan struct{}, 1),
+	}
+}
+
+// SetSpace replaces the function that reads the filesystem's space; tests use
+// it to say what the space is, or that it is unknown.
+func (t *Tracker) SetSpace(space SpaceFunc) {
+	t.mu.Lock()
+	t.space = space
+	t.mu.Unlock()
+}
+
+func (t *Tracker) spaceFunc() SpaceFunc {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.space
+}
+
+// Start runs the background goroutines. One walks: everything now, everything
+// again every hour, and each directory Request names. The other keeps the
+// filesystem gauges current, so that a walk, which can take minutes over a
+// large directory, does not hold them back. Both end with ctx or with Stop.
+func (t *Tracker) Start(ctx context.Context) {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	t.mu.Lock()
+	t.cancel, t.done = cancel, done
+	t.mu.Unlock()
+	var wg sync.WaitGroup
+	wg.Go(func() { t.runWalks(ctx) })
+	wg.Go(func() { t.runSpace(ctx) })
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+}
+
+// Stop ends the goroutines Start began and waits for them; a walk under way
+// is abandoned. It does nothing when none runs.
+func (t *Tracker) Stop() {
+	t.mu.Lock()
+	cancel, done := t.cancel, t.done
+	t.mu.Unlock()
+	if cancel == nil {
+		return
+	}
+	cancel()
+	<-done
+}
+
+func (t *Tracker) runWalks(ctx context.Context) {
+	t.walkAll(ctx)
+	walks := time.NewTicker(walkInterval)
+	defer walks.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-walks.C:
+			t.walkAll(ctx)
+		case <-t.wake:
+			t.walkPending(ctx)
+		}
+	}
+}
+
+func (t *Tracker) runSpace(ctx context.Context) {
+	t.refreshSpace()
+	space := time.NewTicker(t.spaceEvery)
+	defer space.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-space.C:
+			t.refreshSpace()
+		}
+	}
+}
+
+// WalkAll measures every top-level directory of the data directory and every
+// configured channel, one after the other. A directory that is gone drops out.
+func (t *Tracker) WalkAll() { t.walkAll(context.Background()) }
+
+func (t *Tracker) walkAll(ctx context.Context) {
+	names := map[string]struct{}{}
+	if entries, err := os.ReadDir(t.dataDir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				names[e.Name()] = struct{}{}
+			}
+		}
+	}
+	for _, id := range t.configured() {
+		names[id] = struct{}{}
+	}
+	t.mu.Lock()
+	for name := range t.dirs {
+		names[name] = struct{}{}
+	}
+	t.mu.Unlock()
+	t.walkNames(ctx, names)
+}
+
+func (t *Tracker) walkPending(ctx context.Context) {
+	t.mu.Lock()
+	names := t.pending
+	t.pending = make(map[string]struct{})
+	t.mu.Unlock()
+	t.walkNames(ctx, names)
+}
+
+func (t *Tracker) walkNames(ctx context.Context, names map[string]struct{}) {
+	sorted := make([]string, 0, len(names))
+	for name := range names {
+		sorted = append(sorted, name)
+	}
+	slices.Sort(sorted)
+	for _, name := range sorted {
+		if !t.walk(ctx, name) {
+			return
+		}
+	}
+	t.refreshSpace()
+}
+
+// Walk measures one top-level directory and replaces its figures with the
+// result. A configured channel whose directory does not exist holds 0/0; any
+// other directory that does not exist drops out.
+func (t *Tracker) Walk(name string) { t.walk(context.Background(), name) }
+
+// walk is Walk, abandoned when ctx ends: half a sum is not a measurement, so
+// the figures stay as they were and walk reports false.
+func (t *Tracker) walk(ctx context.Context, name string) bool {
+	fig, exists, err := measure(ctx, filepath.Join(t.dataDir, name))
+	if err != nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !exists && !t.isChannel(name) {
+		delete(t.dirs, name)
+	} else {
+		e := t.entryLocked(name)
+		e.figures, e.walked = fig, true
+	}
+	t.publishLocked(name)
+	return true
+}
+
+// Request asks for a walk of one directory on the background goroutine. Asks
+// that arrive before it gets there are served by one walk.
+func (t *Tracker) Request(name string) {
+	t.mu.Lock()
+	t.pending[name] = struct{}{}
+	t.mu.Unlock()
+	select {
+	case t.wake <- struct{}{}:
+	default:
+	}
+}
+
+// ChannelDeleted is told that the channel is no longer configured: its gauge
+// series go, and its directory is walked again as the leftover it now is (or
+// as nothing, if it is gone). The channel must already be out of the store, or
+// a walk finishing now could put the series back.
+func (t *Tracker) ChannelDeleted(id string) {
+	t.mu.Lock()
+	unpublish(id)
+	t.mu.Unlock()
+	t.Request(id)
+}
+
+// Meter returns the Meter of one directory.
+func (t *Tracker) Meter(name string) Meter { return Meter{t: t, name: name} }
+
+// Meter reports the media a channel's directory gains and loses between walks.
+type Meter struct {
+	t    *Tracker
+	name string
+}
+
+// Gained adds the n bytes of a segment written.
+func (m Meter) Gained(n int64) { m.t.adjust(m.name, n) }
+
+// Lost subtracts the n bytes of a segment removed.
+func (m Meter) Lost(n int64) { m.t.adjust(m.name, -n) }
+
+func (t *Tracker) adjust(name string, delta int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e := t.entryLocked(name)
+	e.figures.Data = max(0, e.figures.Data+delta)
+	t.publishLocked(name)
+}
+
+// Figures returns what a walk last measured for name, and false until the
+// first walk of it has finished.
+func (t *Tracker) Figures(name string) (Figures, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e := t.dirs[name]
+	if e == nil || !e.walked {
+		return Figures{}, false
+	}
+	return e.figures, true
+}
+
+// Report returns the gateway's disk use. The filesystem's space is read now.
+func (t *Tracker) Report() Report {
+	r := Report{Leftovers: []Leftover{}}
+	if free, total, err := t.spaceFunc()(t.dataDir); err == nil {
+		r.Free, r.Total = &free, &total
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for name, e := range t.dirs {
+		if !e.walked {
+			continue
+		}
+		r.Used += e.figures.Data + e.figures.Export
+		if !t.isChannel(name) {
+			r.Leftovers = append(r.Leftovers, Leftover{Name: name, Figures: e.figures})
+		}
+	}
+	slices.SortFunc(r.Leftovers, func(a, b Leftover) int { return strings.Compare(a.Name, b.Name) })
+	return r
+}
+
+func (t *Tracker) entryLocked(name string) *entry {
+	e := t.dirs[name]
+	if e == nil {
+		e = &entry{}
+		t.dirs[name] = e
+	}
+	return e
+}
+
+// publishLocked sets the gauges of a configured channel whose directory has
+// been walked, and deletes the series of anything else.
+func (t *Tracker) publishLocked(name string) {
+	e := t.dirs[name]
+	if e == nil || !e.walked || !t.isChannel(name) {
+		unpublish(name)
+		return
+	}
+	metrics.ChannelDiskBytes.WithLabelValues(name, "data").Set(float64(e.figures.Data))
+	metrics.ChannelDiskBytes.WithLabelValues(name, "exports").Set(float64(e.figures.Export))
+}
+
+func unpublish(name string) {
+	metrics.ChannelDiskBytes.DeleteLabelValues(name, "data")
+	metrics.ChannelDiskBytes.DeleteLabelValues(name, "exports")
+}
+
+// refreshSpace sets the filesystem gauges. It leaves them alone when the
+// space is unknown.
+func (t *Tracker) refreshSpace() {
+	free, total, err := t.spaceFunc()(t.dataDir)
+	if err != nil {
+		return
+	}
+	metrics.DataDirFreeBytes.Set(float64(free))
+	metrics.DataDirTotalBytes.Set(float64(total))
+}
+
+// measure sums the regular files under dir. A symlink is not followed, and a
+// file or directory that vanishes mid-walk is skipped. exists is false when
+// dir is not a directory. The only error is ctx's, when it ends before the
+// sum is complete.
+func measure(ctx context.Context, dir string) (f Figures, exists bool, err error) {
+	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
+		return Figures{}, false, nil
+	}
+	exports := export.DirName + string(filepath.Separator)
+	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		if err != nil {
+			if d != nil && d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return nil
+		}
+		if strings.HasPrefix(rel, exports) {
+			f.Export += info.Size()
+		} else {
+			f.Data += info.Size()
+		}
+		return nil
+	})
+	if err != nil {
+		return Figures{}, false, err
+	}
+	return f, true, nil
+}

@@ -176,7 +176,7 @@ before(async () => {
     // which the form does not).
     channelBody: [[], 'Config'], restartFields: [[null, 'PublicConfig']],
   });
-  dashboard = await import('./static/admin/js/dashboard.mjs');
+  dashboard = checkedNamespace(await import('./static/admin/js/dashboard.mjs'), { diskView: [['diskResponse']] });
   exportDrawer = checkedNamespace(await import('./static/admin/js/export-drawer.mjs'), {
     groupExports: [['[]Job', 'map[string]ChannelInfo']], sizeView: [['Preflight']],
     allowHolesRowVisible: [['Preflight']], exportRowView: [['Job']],
@@ -914,6 +914,7 @@ function cardTemplates(html) {
     channelCardTpl: tpl('channelCardTpl', '.ch-card', 'article'),
     trackRowTpl: tpl('trackRowTpl', 'tbody', 'tbody'),
     exportRowTpl: tpl('exportRowTpl', 'li', 'li'),
+    leftoverRowTpl: tpl('leftoverRowTpl', 'li', 'li'),
   };
 }
 
@@ -1558,9 +1559,10 @@ test('every ref a view writes exists in its template: card, export row and track
     { running: true, mode: 'vod', progress, actions: all, export: { state: 'queued' } },
     { running: true, mode: 'vod_failed', progress, actions: all, vod_warnings: ['w'] },
     { running: true, mode: 'vod', progress, actions: all, tracks: [track] },
+    { running: true, mode: 'vod', progress, actions: all, disk: { data_bytes: 5, export_bytes: 0 } },
   ];
   const cfg = { title: 'T', source_url: 'u', content_key_ids: ['k'] };
-  check('channelCardTpl', 40, [
+  check('channelCardTpl', 44, [
     ...statuses.map(status => cardView('c', cfg, status).refs),
     ...[[], [job('e', 'completed')]].map(exports => cardView('c', cfg, statuses[1], exports).refs),
   ]);
@@ -1574,6 +1576,12 @@ test('every ref a view writes exists in its template: card, export row and track
   const jobs = ['queued', 'running', 'completed', 'failed', 'canceled'].map(state =>
     job('e', state, state === 'failed' ? { error: { code: 'disk_full', detail: 'd' } } : { progress: { done_bytes: 1, total_bytes: 2 } }));
   check('exportRowTpl', 9, jobs.flatMap(j => [true, false].map(showChannel => exportRowView(j, showChannel).refs)));
+
+  const { diskView } = dashboard;
+  const leftover = (name, data_bytes, export_bytes) => ({ name, data_bytes, export_bytes });
+  check('leftoverRowTpl', 2, [{ used_bytes: 1, leftovers: [leftover('a', 1, 2), leftover('b', 0, 0)] }, null]
+    .flatMap(d => diskView(d).leftovers.map(l => l.refs)));
+  assert.deepEqual([...fieldsOf('leftoverRowTpl')].sort(), ['name', 'size']);
 
   const { trackRowView } = cardViewModule;
   check('trackRowTpl', 6, [trackRowView(track).refs, trackRowView({ ...track, language: 'en', media_type: 'audio' }).refs]);
@@ -2324,6 +2332,7 @@ test('api.js calls only endpoints the Go side serves, sends each its names, and 
   await api.preflightExport('ch id');
   await api.startExport('ch id', selection);
   await api.listExports();
+  await api.getDisk();
   await api.cancelExport('ex id');
   await api.deleteExport('ex id');
   sent.push({ method: 'GET', url: api.exportFileURL('ex id') });
@@ -2359,6 +2368,169 @@ test('api.js calls only endpoints the Go side serves, sends each its names, and 
   reply = { status: 401, text: '' };
   await api.listChannels().then(() => null, () => null);
   assert.deepEqual(went, ['/admin/login']);
+});
+
+// The disk: what a card says its directory holds, what the page head and the
+// list of leftover directories say, and how a failed call reads.
+const diskStatus = (extra = {}) => ({ running: true, mode: 'live', actions: [], ...extra });
+
+test('a card shows what its directory holds, 計算中 until it is measured, and 0 B for no Exports', () => {
+  const html = fs.readFileSync(`${__dirname}/static/admin/index.html`, 'utf8');
+  const card = templateHTML(html, 'channelCardTpl');
+  assert.match(card, /磁碟用量/);
+  assert.match(card, /<span data-f="diskMeasuring">計算中<\/span>/);
+  assert.match(card, /頻道資料 <span class="mono" data-f="diskData">/);
+  assert.match(card, /Export <span class="mono" data-f="diskExport">/);
+
+  const measured = view(diskStatus({ disk: { data_bytes: 1572864, export_bytes: 2048 } }));
+  assert.deepEqual([measured.diskMeasuring, measured.diskFigures], [{ hidden: true }, { hidden: false }]);
+  assert.deepEqual([measured.diskData, measured.diskExport], [{ text: '1.5 MiB' }, { text: '2.0 KiB' }]);
+
+  const unmeasured = view(diskStatus());
+  assert.deepEqual([unmeasured.diskMeasuring, unmeasured.diskFigures], [{ hidden: false }, { hidden: true }]);
+  assert.equal('diskData' in unmeasured || 'diskExport' in unmeasured, false, 'no figure is written before there is one');
+
+  const noExports = view(diskStatus({ disk: { data_bytes: 0, export_bytes: 0 } }));
+  assert.deepEqual([noExports.diskMeasuring, noExports.diskData, noExports.diskExport], [{ hidden: true }, { text: '0 B' }, { text: '0 B' }]);
+
+  // 已存 is what the channel wrote since it started, and keeps its own place.
+  const both = view(diskStatus({ progress: { segments_stored: 1, bytes_stored: 5000 }, disk: { data_bytes: 900000, export_bytes: 0 } }));
+  assert.deepEqual([both.statBytes, both.diskData], [{ text: '4.9' }, { text: '879 KiB' }]);
+
+  // On the page's own templates: measuring becomes the figures, and back.
+  const nodes = cardTemplates(html);
+  const cards = domHarness('cards.js', { document: { getElementById: id => nodes[id], createElement: fakeEl }, imports: cardsImports });
+  const list = fakeEl();
+  const draw = status => cards.renderCards(list, plain({ c: { config: { title: 'T' }, status } }), null);
+  const ref = name => list.children.find(c => c.dataset && c.dataset.channelId === 'c').querySelectorAll().find(r => r.dataset.f === name);
+  draw(diskStatus());
+  assert.deepEqual([ref('diskMeasuring').hidden, ref('diskFigures').hidden], [false, true]);
+  draw(diskStatus({ disk: { data_bytes: 2048, export_bytes: 0 } }));
+  assert.deepEqual([ref('diskMeasuring').hidden, ref('diskFigures').hidden, ref('diskData').textContent, ref('diskExport').textContent],
+    [true, false, '2.0 KiB', '0 B']);
+});
+
+test('the page head says what the disk holds and has free, and 未知 where it cannot say', () => {
+  const { diskView } = dashboard;
+  const known = diskView({ free_bytes: 120 * 2 ** 30, total_bytes: 500 * 2 ** 30, used_bytes: 3 * 2 ** 30, leftovers: [] });
+  assert.deepEqual([known.used.text, known.free.text, known.leftovers], ['3.0 GiB', '120 GiB / 500 GiB', []]);
+  // A host that cannot report its filesystem still has the gateway's own figure.
+  const noFree = diskView({ used_bytes: 1024, leftovers: [] });
+  assert.deepEqual([noFree.used.text, noFree.free.text], ['1.0 KiB', '未知']);
+  // A full disk is a figure, not an unknown one.
+  assert.equal(diskView({ free_bytes: 0, total_bytes: 1024, used_bytes: 0, leftovers: [] }).free.text, '0 B / 1.0 KiB');
+  // A failed call knows neither.
+  const failed = diskView(null);
+  assert.deepEqual([failed.used.text, failed.free.text, failed.leftovers], ['未知', '未知', []]);
+
+  const html = fs.readFileSync(`${__dirname}/static/admin/index.html`, 'utf8');
+  assert.match(html, /id="diskUsed">–<\/span>磁碟已用/);
+  assert.match(html, /id="diskFree">–<\/span>磁碟剩餘/);
+});
+
+function diskDom() {
+  const html = fs.readFileSync(`${__dirname}/static/admin/index.html`, 'utf8');
+  const declared = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]));
+  const nodes = new Map(Object.entries(cardTemplates(html)));
+  const node = id => {
+    if (!declared.has(id)) throw new Error(`index.html declares no element with id ${id}`);
+    if (!nodes.has(id)) nodes.set(id, fakeEl());
+    return nodes.get(id);
+  };
+  const document = { getElementById: node, createElement: fakeEl };
+  const cards = domHarness('cards.js', { document, imports: cardsImports });
+  const disk = domHarness('disk.js', { document, imports: { './cards.js': cards, './dashboard.mjs': dashboard } });
+  const rowsOf = () => node('leftoverList').children.map(li => Object.fromEntries(li.querySelectorAll().map(r => [r.dataset.f, r.textContent])));
+  return { disk, node, rowsOf, rowEls: () => node('leftoverList').children };
+}
+const diskAnswer = (leftovers, extra = {}) => ({ free_bytes: 2048, total_bytes: 4096, used_bytes: 1024, leftovers, ...extra });
+
+test('the leftover list is hidden when empty, and shows each directory with its data and Export apart only when both exist', () => {
+  const h = diskDom();
+  h.disk.renderDisk(diskAnswer([]));
+  assert.equal(h.node('leftovers').hidden, true);
+  assert.deepEqual([h.node('diskUsed').textContent, h.node('diskFree').textContent], ['1.0 KiB', '2.0 KiB / 4.0 KiB']);
+
+  h.disk.renderDisk(diskAnswer([
+    { name: 'old-a', data_bytes: 1048576, export_bytes: 0 },
+    { name: 'old-b', data_bytes: 0, export_bytes: 2048 },
+    { name: 'old-c', data_bytes: 1536, export_bytes: 1048576 },
+    { name: 'old-d', data_bytes: 0, export_bytes: 0 },
+  ]));
+  assert.equal(h.node('leftovers').hidden, false);
+  assert.deepEqual(h.rowsOf(), [
+    { name: 'old-a', size: '1.0 MiB' },
+    { name: 'old-b', size: 'Export 2.0 KiB' },
+    { name: 'old-c', size: '資料 1.5 KiB · Export 1.0 MiB' },
+    { name: 'old-d', size: '0 B' },
+  ]);
+  assert.match(fs.readFileSync(`${__dirname}/static/admin/index.html`, 'utf8'), /<h2>已刪除頻道留下的資料<\/h2>/);
+});
+
+test('a leftover directory name is shown as text, and a row is reused while its directory stays', () => {
+  const h = diskDom();
+  const hostile = '<b>&"';
+  h.disk.renderDisk(diskAnswer([{ name: hostile, data_bytes: 10, export_bytes: 0 }, { name: 'z', data_bytes: 1, export_bytes: 0 }]));
+  const [first] = h.rowEls();
+  const name = first.querySelectorAll().find(r => r.dataset.f === 'name');
+  assert.equal(name.textContent, hostile);
+  assert.equal(name.children.length, 0, 'no markup was made from the name');
+
+  h.disk.renderDisk(diskAnswer([{ name: hostile, data_bytes: 2048, export_bytes: 0 }]));
+  assert.equal(h.rowEls().length, 1, 'a directory that is gone loses its row');
+  assert.equal(h.rowEls()[0], first);
+  assert.deepEqual(h.rowsOf(), [{ name: hostile, size: '2.0 KiB' }]);
+});
+
+test('a failed disk call reads 未知 and hides the leftovers, and does not touch the channel cards', () => {
+  const h = diskDom();
+  h.disk.renderDisk(diskAnswer([{ name: 'old', data_bytes: 1, export_bytes: 0 }]));
+  h.disk.renderDisk(null);
+  assert.deepEqual([h.node('diskUsed').textContent, h.node('diskFree').textContent, h.node('leftovers').hidden], ['未知', '未知', true]);
+  assert.equal(h.rowEls().length, 0);
+  // The next good answer brings it all back.
+  h.disk.renderDisk(diskAnswer([{ name: 'old', data_bytes: 1, export_bytes: 0 }]));
+  assert.deepEqual([h.node('diskUsed').textContent, h.node('leftovers').hidden, h.rowEls().length], ['1.0 KiB', false, 1]);
+});
+
+test('the poll fetches the disk beside the channels, and a disk call that fails still lets the channels draw', async () => {
+  const drawn = [], disks = [], seen = {};
+  let opts = null, diskCall = async () => diskAnswer([]);
+  const node = () => Object.assign(fakeEl(), { querySelector: () => null });
+  const document = { getElementById: node, querySelector: node, hidden: false, addEventListener() {} };
+  const noop = () => {};
+  harness('admin/js/main.js', {
+    document,
+    imports: {
+      './api.js': {
+        listChannels: async signal => { seen.channels = signal; return { c: { config: {}, status: { running: false } } }; },
+        listExports: async () => [],
+        getDisk: signal => { seen.disk = signal; return diskCall(); },
+      },
+      './card-view.mjs': cardViewModule,
+      './cards.js': { fillError: noop, patchText: noop, renderCards: (...a) => drawn.push(a) },
+      './dashboard.mjs': { ...dashboard, createPoller: o => { opts = o; return { start: noop, now: noop }; } },
+      './forms.js': { configure: noop, initForms: noop },
+      './exports.js': { configure: noop, initExports: noop, renderExports: noop },
+      './menu.js': { initMenus: noop },
+      './dialog.js': { initDialog: noop },
+      './disk.js': { renderDisk: d => disks.push(d) },
+      './toast.js': { clearMsg: noop, clearMsgIf: noop, showMsg: noop },
+    },
+  });
+  const signal = {};
+  const good = await opts.fetch(signal);
+  assert.deepEqual([seen.channels, seen.disk], [signal, signal]);
+  opts.render(good);
+  assert.deepEqual(plain(disks), [diskAnswer([])]);
+
+  diskCall = async () => { throw new Error('HTTP 500'); };
+  const bad = await opts.fetch(signal);
+  assert.equal(bad.disk, null);
+  assert.deepEqual(Object.keys(bad.channels), ['c'], 'the channel list still arrives');
+  opts.render(bad);
+  assert.equal(drawn.length, 2, 'the channels are drawn');
+  assert.equal(disks[1], null, 'and the disk is told it is unknown');
 });
 
 // Last: each UI-only name was read or present somewhere above, and is not a
