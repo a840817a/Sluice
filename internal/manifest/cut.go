@@ -44,18 +44,19 @@ type servedList struct {
 }
 
 // servedRun is the segments a manifest lists, for every Representation its
-// origin description names. With no hole in any audio or video Representation
-// it is what the index holds, as projected on to the live window, and cuts
-// nothing.
+// origin description names. A Representation whose numbers skip none lists
+// what the index holds, as projected on to the live window, unless a hole in
+// timed audio or video cuts its period or drops it.
 type servedRun struct {
 	snap  index.Snapshot
 	lists map[repKey]servedList
 	// dropped are the periods the run leaves out whole, because it ends before
 	// them (a VOD) or starts after them (live).
 	dropped map[string]bool
-	// cut are the periods the run cuts at a time: the one in which audio or
-	// video has a hole in its numbers. A Representation of such a period that the cut empties is
-	// left out, and is not announced from the origin's template either.
+	// cut are the periods the run cuts at a time: the one in which timed
+	// audio or video has a hole in its numbers. A Representation of such a
+	// period that the cut empties is left out, and is not announced from the
+	// origin's template either.
 	cut map[string]bool
 }
 
@@ -147,8 +148,9 @@ func serveRun(orig *imdp.ParsedMPD, snap index.Snapshot, cfg GeneratorConfig) se
 		}
 		for _, m := range members[i] {
 			list := run.lists[m.key]
-			// A Representation with a hole keeps its own run, and the periods
-			// that the run does not cut have no hole in audio or video.
+			// In the cut period, timed audio and video keep their rising run.
+			// Anything else with a hole (text, an untimed Representation, in
+			// any period) keeps its own run of numbers.
 			if r, ok := runs[m.key]; i == holed && ok {
 				list.segs = r
 			} else if hasHole(list.segs) {
