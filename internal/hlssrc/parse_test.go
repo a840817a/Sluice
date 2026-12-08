@@ -291,6 +291,45 @@ body.m4s
 	}
 }
 
+// An EXT-X-MAP BYTERANGE becomes the init segment's byte range; a missing,
+// zero or unparsable length leaves the whole resource addressed.
+func TestParseMediaMapByteRange(t *testing.T) {
+	tests := []struct {
+		name string
+		attr string
+		want *ByteRange
+	}{
+		{"length and offset", `BYTERANGE="720@100"`, &ByteRange{Length: 720, Offset: 100}},
+		{"length only", `BYTERANGE="720"`, &ByteRange{Length: 720}},
+		{"absent", ``, nil},
+		{"zero length", `BYTERANGE="0@100"`, nil},
+		{"garbage length", `BYTERANGE="abc@100"`, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			attrs := `URI="init.mp4"`
+			if tt.attr != "" {
+				attrs += "," + tt.attr
+			}
+			raw := "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:" + attrs + "\n#EXTINF:4.0,\nseg.m4s\n"
+			m, err := ParseMedia([]byte(raw), mustURL(t, "https://e.com/x/i.m3u8"))
+			if err != nil {
+				t.Fatalf("ParseMedia: %v", err)
+			}
+			mp := m.Segments[0].Map
+			if mp == nil || mp.URI != "https://e.com/x/init.mp4" {
+				t.Fatalf("Map = %+v", mp)
+			}
+			switch {
+			case tt.want == nil && mp.ByteRange != nil:
+				t.Errorf("ByteRange = %+v, want nil", *mp.ByteRange)
+			case tt.want != nil && (mp.ByteRange == nil || *mp.ByteRange != *tt.want):
+				t.Errorf("ByteRange = %+v, want %+v", mp.ByteRange, *tt.want)
+			}
+		})
+	}
+}
+
 func TestParseMediaRejectsNonPlaylist(t *testing.T) {
 	if _, err := ParseMedia([]byte("<html>nope</html>"), mustURL(t, "https://e.com/i.m3u8")); err == nil {
 		t.Error("expected an error for input missing the #EXTM3U tag")
