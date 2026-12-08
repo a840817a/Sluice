@@ -8,6 +8,7 @@ import * as forms from './forms.js';
 import * as exportsUI from './exports.js';
 import { initMenus } from './menu.js';
 import { initDialog } from './dialog.js';
+import { initOverlays } from './overlay.js';
 import { clearMsg, clearMsgIf, showMsg } from './toast.js';
 
 // ── poll loop ───────────────────────────────────────────────────────────────
@@ -236,6 +237,7 @@ exportsUI.initExports();
 initCardActions();
 initMenus();
 initDialog();
+initOverlays();
 document.getElementById('msgClose').addEventListener('click', clearMsg);
 initFilters();
 

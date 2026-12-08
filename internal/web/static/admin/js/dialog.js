@@ -5,10 +5,10 @@
 // and only offers 確定／取消. This one matches the delete-channel dialog, names
 // the action on its button, and resolves a promise with the operator's choice.
 
+import { closeOverlay, openOverlay } from './overlay.js';
+
 /** The pending answer: resolves with true (confirmed) or false (cancelled). */
 let settle = null;
-/** What had focus before the dialog opened, handed back when it closes. */
-let returnFocus = null;
 
 const $ = id => document.getElementById(id);
 
@@ -43,11 +43,9 @@ export function confirmAction({ title, body = [], warning = '', confirmLabel, de
   ok.textContent = confirmLabel;
   ok.classList.toggle('btn-destructive', destructive);
 
-  returnFocus = document.activeElement || null;
-  $('confirmOverlay').classList.add('open');
-  // Cancel is the safe choice, so it takes focus: Enter does not destroy.
-  const cancel = $('confirmOverlay').querySelector('[data-autofocus]');
-  if (cancel) cancel.focus();
+  // Cancel is the safe choice and carries data-autofocus, so it takes focus:
+  // Enter does not destroy. Escape and the backdrop answer no.
+  openOverlay($('confirmOverlay'), { dismiss: () => close(false) });
   return new Promise(resolve => { settle = resolve; });
 }
 
@@ -55,24 +53,13 @@ function close(answer) {
   if (!settle) return;
   const done = settle;
   settle = null;
-  $('confirmOverlay').classList.remove('open');
-  const back = returnFocus;
-  returnFocus = null;
-  if (back && back.isConnected && typeof back.focus === 'function') back.focus();
+  closeOverlay($('confirmOverlay'));
   done(answer);
 }
 
 export function initDialog() {
-  const overlay = $('confirmOverlay');
-  overlay.addEventListener('click', e => {
-    if (e.target === overlay) { close(false); return; }
+  $('confirmOverlay').addEventListener('click', e => {
     const btn = e.target.closest('[data-confirm]');
     if (btn) close(btn.dataset.confirm === 'ok');
   });
-  document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && settle) {
-      e.stopPropagation();
-      close(false);
-    }
-  }, true);
 }

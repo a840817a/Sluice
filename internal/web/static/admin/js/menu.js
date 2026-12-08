@@ -83,7 +83,7 @@ export function initMenus() {
     if (!inside) return;
     switch (e.key) {
       case 'Escape':
-        // Stops forms.js's Escape handler from also acting on this key.
+        // Stops overlay.js's Escape handler from also acting on this key.
         e.stopPropagation();
         closeMenu(true);
         break;
