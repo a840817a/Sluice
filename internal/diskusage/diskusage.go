@@ -85,6 +85,10 @@ type Tracker struct {
 type entry struct {
 	figures Figures
 	walked  bool
+	// channel is whether the last walk found the directory to be a
+	// configured channel's. A segment's bytes go by it rather than asking
+	// again, so that storing a segment never waits on the channel store.
+	channel bool
 }
 
 // New returns a Tracker over dataDir. It measures nothing until Start runs it
@@ -238,11 +242,12 @@ func (t *Tracker) walk(ctx context.Context, name string) bool {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !exists && !t.isChannel(name) {
+	channel := t.isChannel(name)
+	if !exists && !channel {
 		delete(t.dirs, name)
 	} else {
 		e := t.entryLocked(name)
-		e.figures, e.walked = fig, true
+		e.figures, e.walked, e.channel = fig, true, channel
 	}
 	t.publishLocked(name)
 	return true
@@ -266,6 +271,9 @@ func (t *Tracker) Request(name string) {
 // a walk finishing now could put the series back.
 func (t *Tracker) ChannelDeleted(id string) {
 	t.mu.Lock()
+	if e := t.dirs[id]; e != nil {
+		e.channel = false
+	}
 	unpublish(id)
 	t.mu.Unlock()
 	t.Request(id)
@@ -340,7 +348,7 @@ func (t *Tracker) entryLocked(name string) *entry {
 // been walked, and deletes the series of anything else.
 func (t *Tracker) publishLocked(name string) {
 	e := t.dirs[name]
-	if e == nil || !e.walked || !t.isChannel(name) {
+	if e == nil || !e.walked || !e.channel {
 		unpublish(name)
 		return
 	}

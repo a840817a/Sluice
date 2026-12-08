@@ -427,3 +427,43 @@ func TestSpaceGaugesDoNotWaitForAWalk(t *testing.T) {
 		return gauge(t, metrics.DataDirFreeBytes) == 5
 	})
 }
+
+// A segment's bytes move the figure and the gauge without asking whether the
+// directory is a channel's: the last walk settled that, and the question
+// would make every stored segment wait on the channel store.
+func TestMeterDoesNotAskTheChannelStore(t *testing.T) {
+	f := newFixture(t, "ask-c")
+	write(t, f.dir, "ask-c/periods/x", 100)
+	asked := 0
+	isChannel := f.tracker.isChannel
+	f.tracker.isChannel = func(id string) bool { asked++; return isChannel(id) }
+	f.tracker.Walk("ask-c")
+
+	before := asked
+	f.tracker.Meter("ask-c").Gained(11)
+	f.tracker.Meter("ask-c").Lost(1)
+	if asked != before {
+		t.Errorf("the channel store was asked %d times for two segments, want 0", asked-before)
+	}
+	if got := gauge(t, metrics.ChannelDiskBytes.WithLabelValues("ask-c", "data")); got != 110 {
+		t.Errorf("data gauge = %v, want 110", got)
+	}
+}
+
+// A segment stored after its channel was deleted, by a pipeline still
+// winding down, does not bring the channel's series back.
+func TestLateSegmentDoesNotBringBackADeletedChannelsSeries(t *testing.T) {
+	f := newFixture(t, "late-c")
+	write(t, f.dir, "late-c/periods/x", 100)
+	f.tracker.Walk("late-c")
+	if got := series(t, "late-c"); got != 2 {
+		t.Fatalf("%d series for a walked channel, want 2", got)
+	}
+
+	delete(f.channels, "late-c")
+	f.tracker.ChannelDeleted("late-c")
+	f.tracker.Meter("late-c").Gained(5)
+	if got := series(t, "late-c"); got != 0 {
+		t.Errorf("a segment stored after the channel was deleted brought back %d series", got)
+	}
+}
