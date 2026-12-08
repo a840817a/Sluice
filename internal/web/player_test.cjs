@@ -1659,6 +1659,48 @@ test('while the video plays, the controls and the cursor go 3 seconds after the 
   assert.deepEqual(pg.look(), SHOWN);
 });
 
+test('a hide timer that fires after the video was paused leaves the controls and the cursor; one that fires while it plays hides them', async t => {
+  const pg = await playingPage(t);
+  pg.mouseMove();
+  await pg.clock.advance(1000);
+  // The pause reaches the video without the page's pause event, so the 3 seconds still run out.
+  pg.video.paused = true;
+  await pg.clock.advance(2000);
+  assert.deepEqual(pg.look(), SHOWN);
+  await pg.clock.advance(60000);
+  assert.deepEqual(pg.look(), SHOWN);
+  // Playing again, the next move starts the 3 seconds and they hide.
+  pg.video.paused = false;
+  pg.mouseMove();
+  await pg.clock.advance(3000);
+  assert.deepEqual(pg.look(), HIDDEN);
+});
+
+// Pauses a playing page the way the playback reports it, then resumes it with
+// run(pg) and lets the page's own timers go: look() is what the viewer sees
+// once 3 seconds have passed with nothing else moved.
+async function resumedLook(t, run) {
+  const pg = await playingPage(t);
+  pg.el('wrap').clientWidth = 1000;
+  pg.video.pause();
+  pg.playback.emit({ type: 'pause' });
+  assert.deepEqual(pg.look(), SHOWN);
+  await pg.clock.advance(10000);
+  run(pg);
+  await pg.clock.advance(400);
+  assert.equal(pg.video.paused, false);
+  await pg.clock.advance(2000);
+  assert.deepEqual(pg.look(), SHOWN);
+  await pg.clock.advance(1000);
+  return pg.look();
+}
+
+test('after a pause, resuming with K, Space or a click on the surface hides the controls 3 seconds later without further activity', async t => {
+  assert.deepEqual(await resumedLook(t, pg => pg.fire('wrap', 'keydown', keydown('k'))), HIDDEN, 'K');
+  assert.deepEqual(await resumedLook(t, pg => pg.fire('wrap', 'keydown', keydown(' '))), HIDDEN, 'Space');
+  assert.deepEqual(await resumedLook(t, pg => pg.fire(pg.video, 'click', { clientX: 900 })), HIDDEN, 'a click on the surface');
+});
+
 test('a mouse resting on the top or bottom bar keeps the controls, and leaving the bar starts the 3 seconds again', async t => {
   for (const id of ['top-bar', 'bottom-bar']) {
     const pg = await playingPage(t);
