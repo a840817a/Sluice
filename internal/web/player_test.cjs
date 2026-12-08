@@ -399,7 +399,7 @@ for (const stage of ['source', 'attach', 'load', 'load retry delay', 'recovery d
 // The control-row regression remains separate from playback's lifecycle seam.
 test('pointer release applies its final position before a queued frame', () => {
   const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
-  const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1].replace(/^import .*;\n/gm, '');
+  const script = fs.readFileSync(`${__dirname}/static/player/page.js`, 'utf8').replace(/^import .*;\n/gm, '');
   new vm.Script(script);
   const seeks = [], listeners = {};
   let frame;
@@ -423,7 +423,7 @@ test('pointer release applies its final position before a queued frame', () => {
 // Runs functions of the page by name against fakes of what they touch.
 function pageFunctions(names, globals) {
   const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
-  const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
+  const script = fs.readFileSync(`${__dirname}/static/player/page.js`, 'utf8');
   const context = vm.createContext(globals);
   for (const name of names) {
     const at = script.match(new RegExp(`\\n(async )?function ${name}\\(`)).index;
@@ -509,7 +509,7 @@ const tapsModule = import('./static/player/taps.mjs');
 async function surfaceClicks({ hint, muted = hint, paused = false, reveal = false, clicks = 1, gap = 100, touch = false, xs = [] }) {
   const { createSurfaceTaps } = await tapsModule;
   const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
-  const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
+  const script = fs.readFileSync(`${__dirname}/static/player/page.js`, 'utf8');
   const start = script.match(/function handleSurfaceClick\(/).index;
   const wiring = script.match(/const surfaceTaps = createSurfaceTaps\(\{[\s\S]*?\n\}\);\n/)[0];
   const closed = { classList: { contains: () => false } };
@@ -647,7 +647,7 @@ test('a tap run: one tap toggles after its wait, a run ends, and the other side 
 
 test('a touch that reveals the controls keeps the bars out of its way until it turns out not to be a tap', () => {
   const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
-  const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
+  const script = fs.readFileSync(`${__dirname}/static/player/page.js`, 'utf8');
   const classes = new Set(['hidden']);
   const context = vm.createContext({
     tapRevealsControls: false, tapIsTouch: false, tapRunOpen: false,
@@ -752,7 +752,7 @@ test('a control keeps its keys only when the viewer walked to it with Tab', asyn
 async function pageKeys({ live = false, tabbed = false, muted = false } = {}) {
   const { createShortcuts } = await keysModule;
   const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
-  const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
+  const script = fs.readFileSync(`${__dirname}/static/player/page.js`, 'utf8');
   const from = script.indexOf('const shortcuts = createShortcuts(');
   const to = script.indexOf("document.addEventListener('keydown', handleShortcutKey);");
   assert.ok(from > 0 && to > from);
@@ -825,7 +825,7 @@ test('Space after a mouse click on a control pauses; after Tab it is the control
   }
   // The quality button opens its menu on Space only for a viewer who tabbed to it.
   const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
-  const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
+  const script = fs.readFileSync(`${__dirname}/static/player/page.js`, 'utf8');
   const listener = script.match(/qualBtn\.addEventListener\('keydown', e => \{[\s\S]*?\n\}\);\n/)[0];
   for (const tabbed of [false, true]) {
     const opened = [];
@@ -846,7 +846,7 @@ test('Space after a mouse click on a control pauses; after Tab it is the control
 
 test('leaving PiP from the return button moves the focus to the PiP button', () => {
   const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
-  const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
+  const script = fs.readFileSync(`${__dirname}/static/player/page.js`, 'utf8');
   const at = script.match(/\nfunction handleLeavePip\(/).index;
   for (const onReturn of [true, false]) {
     const log = [];
@@ -954,7 +954,7 @@ test('the markup names every control before any script runs, and marks what is a
     'btn-pip': ['子母畫面', '子母畫面 (I)'], 'btn-fs': ['全螢幕', '全螢幕 (F)'],
   });
   // The seek buttons say what the seek toast says.
-  const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
+  const script = fs.readFileSync(`${__dirname}/static/player/page.js`, 'utf8');
   assert.ok(script.includes('`倒退 ${-total} 秒`') && script.includes('`快轉 ${total} 秒`'));
   // An error interrupts; the seek and volume toast and the retry line wait their turn.
   assert.match(html, /<div id="error-box" role="alert">/);
@@ -976,7 +976,7 @@ test('Home and End on the progress bar go to the start and the end of what can b
     showControls: lock => shown.push(lock),
   });
   const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
-  const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
+  const script = fs.readFileSync(`${__dirname}/static/player/page.js`, 'utf8');
   vm.runInContext(script.match(/progWrap\.addEventListener\('keydown', e => \{[\s\S]*?\n\}\);\n/)[0], page);
   const press = (key, mods = {}) => {
     let prevented = false;
@@ -1020,7 +1020,7 @@ test('a drag on the progress bar still seeks to the fraction under the pointer',
 // whose play() succeeds or is refused.
 function nativeFullscreen({ playback = true, refuse = false } = {}) {
   const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
-  const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
+  const script = fs.readFileSync(`${__dirname}/static/player/page.js`, 'utf8');
   const state = script.match(/const NATIVE_EXIT_PAUSE_BEFORE = \d+;\nconst NATIVE_EXIT_PAUSE_AFTER = \d+;\nlet lastPausedAt = -Infinity;[^\n]*\nlet undoPausesUntil = 0;[^\n]*\n/)[0];
   // The clock starts near zero: a page can be this young.
   const h = { now: 0, plays: 0, shown: [], video: { paused: false, ended: false } };
@@ -1118,7 +1118,7 @@ test('a refused resume after leaving fullscreen leaves the page as it was', asyn
   const unloaded = nativeFullscreen({ playback: false });
   unloaded.at(0, 'webkitbeginfullscreen'); unloaded.at(1000, 'pause'); unloaded.at(1004, 'webkitendfullscreen');
   // The page listens for exactly what the handler understands.
-  const html = fs.readFileSync(`${__dirname}/static/player.html`, 'utf8');
+  const html = fs.readFileSync(`${__dirname}/static/player/page.js`, 'utf8');
   assert.ok(html.includes(`for (const type of ['webkitbeginfullscreen', 'webkitendfullscreen', 'pause']) {\n  video.addEventListener(type, () => handleNativeFullscreen(type));\n}`));
   assert.ok(html.includes(`for (const type of ['pointerdown', 'keydown']) {\n  document.addEventListener(type, () => handleNativeFullscreen('input'), true);\n}`));
 });
