@@ -9,8 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 
 	ch "github.com/a840817a/sluice/internal/channel"
@@ -70,24 +68,11 @@ func TestDiskStatusAndEndpoint(t *testing.T) {
 	}
 	mgr := ch.NewManager(cfg, st)
 
-	// The tracker's first walk waits for its first read of the space, so the
-	// state before any walk can be looked at.
-	entered, release := make(chan struct{}), make(chan struct{})
-	var first atomic.Bool
-	mgr.SetSpaceFunc(func(string) (uint64, uint64, error) {
-		if first.CompareAndSwap(false, true) {
-			close(entered)
-			<-release
-		}
-		return 7000, 9000, nil
-	})
+	// Nothing is walked until Boot starts the tracker, so the state before
+	// any walk can be looked at.
+	mgr.SetSpaceFunc(func(string) (uint64, uint64, error) { return 7000, 9000, nil })
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	mgr.Boot(ctx)
-	t.Cleanup(mgr.StopAll)
-	releaseOnce := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(releaseOnce) // runs before StopAll, which waits for the tracker
-	<-entered
 	h := NewRouter(cfg, NewServer(cfg, mgr), NewAdminServer(ctx, mgr), UI{})
 
 	if _, ok := getRaw(t, h, "/admin/api/channels/c1/status")["disk"]; ok {
@@ -101,7 +86,8 @@ func TestDiskStatusAndEndpoint(t *testing.T) {
 		t.Errorf("disk before the first walk: %v", before)
 	}
 
-	releaseOnce()
+	mgr.Boot(ctx)
+	t.Cleanup(mgr.StopAll)
 	waitFor(t, "the first walk", func() bool {
 		_, ok := getRaw(t, h, "/admin/api/channels/c1/status")["disk"]
 		return ok

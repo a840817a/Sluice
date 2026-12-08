@@ -68,6 +68,8 @@ type Tracker struct {
 	configured func() []string
 	isChannel  func(id string) bool
 	space      SpaceFunc
+	// spaceEvery is how often the filesystem gauges are refreshed.
+	spaceEvery time.Duration
 
 	mu      sync.Mutex
 	dirs    map[string]*entry
@@ -93,6 +95,7 @@ func New(dataDir string, configured func() []string, isChannel func(string) bool
 		configured: configured,
 		isChannel:  isChannel,
 		space:      space,
+		spaceEvery: spaceInterval,
 		dirs:       make(map[string]*entry),
 		pending:    make(map[string]struct{}),
 		wake:       make(chan struct{}, 1),
@@ -113,23 +116,27 @@ func (t *Tracker) spaceFunc() SpaceFunc {
 	return t.space
 }
 
-// Start runs the background goroutine: one walk of everything now, one every
-// hour, and a walk of each directory Request names. It also keeps the
-// filesystem gauges current. It ends with ctx or with Stop.
+// Start runs the background goroutines. One walks: everything now, everything
+// again every hour, and each directory Request names. The other keeps the
+// filesystem gauges current, so that a walk, which can take minutes over a
+// large directory, does not hold them back. Both end with ctx or with Stop.
 func (t *Tracker) Start(ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	t.mu.Lock()
 	t.cancel, t.done = cancel, done
 	t.mu.Unlock()
+	var wg sync.WaitGroup
+	wg.Go(func() { t.runWalks(ctx) })
+	wg.Go(func() { t.runSpace(ctx) })
 	go func() {
-		defer close(done)
-		t.run(ctx)
+		wg.Wait()
+		close(done)
 	}()
 }
 
-// Stop ends the goroutine Start began and waits for it. It does nothing when
-// none runs.
+// Stop ends the goroutines Start began and waits for them; a walk under way
+// is abandoned. It does nothing when none runs.
 func (t *Tracker) Stop() {
 	t.mu.Lock()
 	cancel, done := t.cancel, t.done
@@ -141,23 +148,32 @@ func (t *Tracker) Stop() {
 	<-done
 }
 
-func (t *Tracker) run(ctx context.Context) {
-	t.refreshSpace()
+func (t *Tracker) runWalks(ctx context.Context) {
 	t.walkAll(ctx)
 	walks := time.NewTicker(walkInterval)
 	defer walks.Stop()
-	space := time.NewTicker(spaceInterval)
-	defer space.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-walks.C:
 			t.walkAll(ctx)
-		case <-space.C:
-			t.refreshSpace()
 		case <-t.wake:
 			t.walkPending(ctx)
+		}
+	}
+}
+
+func (t *Tracker) runSpace(ctx context.Context) {
+	t.refreshSpace()
+	space := time.NewTicker(t.spaceEvery)
+	defer space.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-space.C:
+			t.refreshSpace()
 		}
 	}
 }
@@ -201,10 +217,9 @@ func (t *Tracker) walkNames(ctx context.Context, names map[string]struct{}) {
 	}
 	slices.Sort(sorted)
 	for _, name := range sorted {
-		if ctx.Err() != nil {
+		if !t.walk(ctx, name) {
 			return
 		}
-		t.Walk(name)
 	}
 	t.refreshSpace()
 }
@@ -212,8 +227,15 @@ func (t *Tracker) walkNames(ctx context.Context, names map[string]struct{}) {
 // Walk measures one top-level directory and replaces its figures with the
 // result. A configured channel whose directory does not exist holds 0/0; any
 // other directory that does not exist drops out.
-func (t *Tracker) Walk(name string) {
-	fig, exists := measure(filepath.Join(t.dataDir, name))
+func (t *Tracker) Walk(name string) { t.walk(context.Background(), name) }
+
+// walk is Walk, abandoned when ctx ends: half a sum is not a measurement, so
+// the figures stay as they were and walk reports false.
+func (t *Tracker) walk(ctx context.Context, name string) bool {
+	fig, exists, err := measure(ctx, filepath.Join(t.dataDir, name))
+	if err != nil {
+		return false
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if !exists && !t.isChannel(name) {
@@ -223,6 +245,7 @@ func (t *Tracker) Walk(name string) {
 		e.figures, e.walked = fig, true
 	}
 	t.publishLocked(name)
+	return true
 }
 
 // Request asks for a walk of one directory on the background goroutine. Asks
@@ -343,13 +366,17 @@ func (t *Tracker) refreshSpace() {
 
 // measure sums the regular files under dir. A symlink is not followed, and a
 // file or directory that vanishes mid-walk is skipped. exists is false when
-// dir is not a directory.
-func measure(dir string) (f Figures, exists bool) {
+// dir is not a directory. The only error is ctx's, when it ends before the
+// sum is complete.
+func measure(ctx context.Context, dir string) (f Figures, exists bool, err error) {
 	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
-		return Figures{}, false
+		return Figures{}, false, nil
 	}
 	exports := export.DirName + string(filepath.Separator)
-	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		if err != nil {
 			if d != nil && d.IsDir() {
 				return fs.SkipDir
@@ -374,5 +401,8 @@ func measure(dir string) (f Figures, exists bool) {
 		}
 		return nil
 	})
-	return f, true
+	if err != nil {
+		return Figures{}, false, err
+	}
+	return f, true, nil
 }

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -356,4 +357,73 @@ func TestStopLeavesNoGoroutine(t *testing.T) {
 		t.Error("the goroutine still runs after its context ended and Stop")
 	}
 	g.tracker.Stop() // twice is fine
+}
+
+// endsAfter is a context that ends once Err has been asked left times, which
+// puts the end in the middle of a walk.
+type endsAfter struct {
+	context.Context
+	left *int
+}
+
+func (c endsAfter) Err() error {
+	if *c.left > 0 {
+		*c.left--
+		return nil
+	}
+	return context.Canceled
+}
+
+// A walk its context ends partway is abandoned: half a sum is not a
+// measurement, so a directory measured before keeps its figures and one never
+// measured stays unmeasured.
+func TestAbandonedWalkKeepsTheFigures(t *testing.T) {
+	f := newFixture(t, "c", "new")
+	write(t, f.dir, "c/periods/x", 100)
+	write(t, f.dir, "new/periods/x", 7)
+	f.tracker.Walk("c")
+	write(t, f.dir, "c/periods/y", 20)
+
+	for _, name := range []string{"c", "new"} {
+		left := 2 // the directory itself and one entry under it
+		if f.tracker.walk(endsAfter{t.Context(), &left}, name) {
+			t.Errorf("walk(%q) reported a measurement though its context ended", name)
+		}
+	}
+	if got := f.figures(t, "c").Data; got != 100 {
+		t.Errorf("Data = %d after an abandoned walk, want the 100 measured before", got)
+	}
+	if got, ok := f.tracker.Figures("new"); ok {
+		t.Errorf("an abandoned first walk left figures %+v, want none", got)
+	}
+
+	f.tracker.Walk("c")
+	if got := f.figures(t, "c").Data; got != 120 {
+		t.Errorf("Data = %d after a full walk, want 120", got)
+	}
+}
+
+// The filesystem gauges do not wait for a walk: they are refreshed while the
+// walking goroutine is held up.
+func TestSpaceGaugesDoNotWaitForAWalk(t *testing.T) {
+	f := newFixture(t, "c")
+	f.tracker.spaceEvery = time.Millisecond
+	f.tracker.SetSpace(func(string) (uint64, uint64, error) { return 41, 100, nil })
+	walking, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	f.tracker.configured = func() []string {
+		once.Do(func() { close(walking) })
+		<-release
+		return nil
+	}
+	f.tracker.Start(t.Context())
+	t.Cleanup(f.tracker.Stop)
+	t.Cleanup(func() { close(release) })
+
+	<-walking
+	eventually(t, "the first reading", func() bool { return gauge(t, metrics.DataDirFreeBytes) == 41 })
+	f.tracker.SetSpace(func(string) (uint64, uint64, error) { return 5, 100, nil })
+	eventually(t, "a reading taken while the walk is held up", func() bool {
+		return gauge(t, metrics.DataDirFreeBytes) == 5
+	})
 }
