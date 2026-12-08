@@ -6,11 +6,16 @@
 // unusable. Here each channel owns a persistent element, and a tick only writes
 // the individual text nodes whose values actually changed.
 //
+// A card includes its track table and its Exports list: this file writes every
+// element of it, through the refs of the card template.
+//
 // Nothing in this file ever assigns innerHTML or interpolates server data into
-// markup. Channel titles and URLs are operator-supplied strings that reach this
-// page unescaped, so they are written exclusively via textContent.
+// markup. Channel titles, URLs and file names are operator-supplied strings that
+// reach this page unescaped, so they are written exclusively via textContent.
 
+import { exportFileURL } from './api.js';
 import { cardView, groupChannels, trackRowView } from './card-view.mjs';
+import { exportRowView, groupExports } from './export-drawer.mjs';
 import * as fmt from './format.mjs';
 
 /** id → { root, refs, trackRows } for every card currently in the DOM. */
@@ -85,6 +90,13 @@ function collectRefs(root) {
   return refs;
 }
 
+/** A named ref of a card; one the template lacks is a bug, not a value to skip. */
+function cardRef(card, name) {
+  const el = card.refs[name];
+  if (!el) throw new Error(`card ref missing: ${name}`);
+  return el;
+}
+
 // ── track rows ──────────────────────────────────────────────────────────────
 
 const trackRowTpl = () => document.getElementById('trackRowTpl');
@@ -107,7 +119,7 @@ function renderTracks(card, tracks) {
       const root = frag.querySelector('tbody');
       row = { root, refs: collectRefs(root) };
       card.trackRows.set(key, row);
-      card.refs.tracksTable.appendChild(root);
+      cardRef(card, 'tracksTable').appendChild(root);
     }
 
     applyRefs(row.refs, trackRowView(t).refs, 'track row');
@@ -117,6 +129,54 @@ function renderTracks(card, tracks) {
     if (!seen.has(key)) {
       row.root.remove();
       card.trackRows.delete(key);
+    }
+  });
+}
+
+// ── export rows ─────────────────────────────────────────────────────────────
+
+const exportRowTpl = () => document.getElementById('exportRowTpl');
+
+/** ul element → (export id → { root, refs }). */
+const lists = new WeakMap();
+
+function newExportRow(job) {
+  const frag = exportRowTpl().content.cloneNode(true);
+  const root = frag.querySelector('li');
+  const refs = collectRefs(root);
+  refs.cancel.dataset.exportId = job.id;
+  refs.del.dataset.exportId = job.id;
+  refs.download.setAttribute('href', exportFileURL(job.id));
+  return { root, refs };
+}
+
+/**
+ * Reconciles one list of Exports, keyed on the Export's id: a row is made once,
+ * rewritten in place on every call, moved only if out of place, and removed
+ * when its Export is gone. `showChannel` is true for the page-level list, whose
+ * rows name their channel.
+ */
+export function renderExportRows(ul, list, showChannel) {
+  let rows = lists.get(ul);
+  if (!rows) {
+    rows = new Map();
+    lists.set(ul, rows);
+  }
+  const seen = new Set();
+  list.forEach((job, i) => {
+    seen.add(job.id);
+    let row = rows.get(job.id);
+    if (!row) {
+      row = newExportRow(job);
+      rows.set(job.id, row);
+    }
+    applyRefs(row.refs, exportRowView(job, showChannel).refs, 'export row');
+    if (ul.children[i] !== row.root) ul.insertBefore(row.root, ul.children[i] || null);
+  });
+  rows.forEach((row, id) => {
+    if (!seen.has(id)) {
+      row.root.remove();
+      rows.delete(id);
     }
   });
 }
@@ -155,9 +215,11 @@ function applyView(card, view) {
   Object.entries(view.root.classes).forEach(([cls, on]) => root.classList.toggle(cls, on));
 }
 
-function renderCard(card, id, cfg, status) {
-  applyView(card, cardView(id, cfg, status));
+/** exports: this channel's Exports, newest first, or undefined for no news. */
+function renderCard(card, id, cfg, status, exports) {
+  applyView(card, cardView(id, cfg, status, exports));
   renderTracks(card, status.tracks);
+  if (exports) renderExportRows(cardRef(card, 'exportsList'), exports, false);
 }
 
 /**
@@ -214,8 +276,10 @@ export function placeInOrder(container, nodes) {
  *
  * @param {HTMLElement} container the #channelList element
  * @param {Object} data the /admin/api/channels payload: id → {config, status}
+ * @param {Array|null} exports the /admin/api/exports payload, newest first, or
+ *   null when that fetch failed: each card then keeps the list it shows
  */
-export function renderCards(container, data) {
+export function renderCards(container, data, exports) {
   const groups = groupChannels(data);
   const ids = groups.flatMap(g => g.ids);
 
@@ -250,6 +314,7 @@ export function renderCards(container, data) {
   container.querySelectorAll('.empty').forEach(el => el.remove());
 
   const tpl = document.getElementById('channelCardTpl');
+  const byChannel = exports ? groupExports(exports, data).byChannel : null;
 
   ids.forEach(id => {
     let card = cards.get(id);
@@ -260,7 +325,7 @@ export function renderCards(container, data) {
       card = { root, refs: collectRefs(root), trackRows: new Map() };
       cards.set(id, card);
     }
-    renderCard(card, id, data[id].config || {}, data[id].status || {});
+    renderCard(card, id, data[id].config || {}, data[id].status || {}, byChannel ? byChannel.get(id) || [] : undefined);
   });
 
   // Remove cards for channels that are gone.

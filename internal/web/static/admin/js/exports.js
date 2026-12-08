@@ -4,12 +4,13 @@
 //
 // Every string from the server (channel titles, Representation IDs, file names,
 // error details) is written with textContent or as an attribute value, never as
-// markup. The lists are reconciled per Export id, like the channel cards.
+// markup. A card's own list is drawn by cards.js; this file draws the page-level
+// list of Exports whose channel is gone.
 
 import * as api from './api.js';
-import { applyRefs, configFor, fillError, patchText } from './cards.js';
+import { configFor, fillError, renderExportRows } from './cards.js';
 import { confirmAction } from './dialog.js';
-import { allowHolesRowVisible, createExportDrawer, exportActions, exportRowView, groupExports, sizeView } from './export-drawer.mjs';
+import { allowHolesRowVisible, createExportDrawer, exportActions, groupExports, sizeView } from './export-drawer.mjs';
 import * as fmt from './format.mjs';
 
 let showMsg = () => {};
@@ -198,53 +199,10 @@ export function deleteExport(id) {
 
 // ── lists ───────────────────────────────────────────────────────────────────
 
-/** ul element → (export id → { root, refs }). */
-const lists = new WeakMap();
-
-function newRow(job) {
-  const frag = $('exportRowTpl').content.cloneNode(true);
-  const root = frag.querySelector('li');
-  const refs = {};
-  root.querySelectorAll('[data-f]').forEach(el => { refs[el.dataset.f] = el; });
-  refs.cancel.dataset.exportId = job.id;
-  refs.del.dataset.exportId = job.id;
-  refs.download.setAttribute('href', api.exportFileURL(job.id));
-  return { root, refs };
-}
-
-function patchRow(row, job, showChannel) {
-  applyRefs(row.refs, exportRowView(job, showChannel).refs, 'export row');
-}
-
-function reconcile(ul, list, showChannel) {
-  let rows = lists.get(ul);
-  if (!rows) {
-    rows = new Map();
-    lists.set(ul, rows);
-  }
-  const seen = new Set();
-  list.forEach((job, i) => {
-    seen.add(job.id);
-    let row = rows.get(job.id);
-    if (!row) {
-      row = newRow(job);
-      rows.set(job.id, row);
-    }
-    patchRow(row, job, showChannel);
-    if (ul.children[i] !== row.root) ul.insertBefore(row.root, ul.children[i] || null);
-  });
-  rows.forEach((row, id) => {
-    if (!seen.has(id)) {
-      row.root.remove();
-      rows.delete(id);
-    }
-  });
-}
-
 /**
- * Draws every Exports list from one poll: a card's own list inside its card, and
- * the Exports whose channel is gone in the page-level list. A failed fetch
- * (`null`) leaves what is on screen alone.
+ * Refreshes what the Export buttons look up and draws the page-level list: the
+ * Exports whose channel is gone. A card's own list is drawn by cards.js. A
+ * failed fetch (`null`) leaves what is on screen alone.
  *
  * @param {Array|null} all the /admin/api/exports payload, newest first
  * @param {Object} channels the /admin/api/channels payload, id → {config, status}
@@ -254,19 +212,9 @@ export function renderExports(all, channels) {
   jobs.clear();
   all.forEach(j => jobs.set(j.id, j));
 
-  const { byChannel, orphans } = groupExports(all, channels);
-
-  document.querySelectorAll('#channelList .ch-card').forEach(card => {
-    const list = byChannel.get(card.dataset.channelId) || [];
-    const box = card.querySelector('.ch-exports');
-    if (!box) return;
-    box.hidden = list.length === 0;
-    patchText(box.querySelector('summary'), `匯出檔案（${list.length}）`);
-    reconcile(box.querySelector('.export-list'), list, false);
-  });
-
+  const { orphans } = groupExports(all, channels);
   $('orphanExports').hidden = orphans.length === 0;
-  reconcile($('orphanExportList'), orphans, true);
+  renderExportRows($('orphanExportList'), orphans, true);
 }
 
 // ── init ────────────────────────────────────────────────────────────────────

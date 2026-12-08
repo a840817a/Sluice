@@ -26,7 +26,7 @@ const poller = createPoller({
     return { channels, exports };
   },
   render({ channels, exports }) {
-    renderCards(document.getElementById('channelList'), channels || {});
+    renderCards(document.getElementById('channelList'), channels || {}, exports);
     exportsUI.renderExports(exports, channels || {});
     renderSummary(summarize(channels || {}));
     applyFilter();
