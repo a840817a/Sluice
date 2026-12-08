@@ -1701,6 +1701,31 @@ test('after a pause, resuming with K, Space or a click on the surface hides the 
   assert.deepEqual(await resumedLook(t, pg => pg.fire(pg.video, 'click', { clientX: 900 })), HIDDEN, 'a click on the surface');
 });
 
+// The playback reports play when the video starts, whoever started it; the
+// play button and the system's media controls tell the page nothing else.
+test('after a pause, the controls hide 3 seconds after the playback reports play, when the play button or the system resumed it', async t => {
+  assert.deepEqual(await resumedLook(t, pg => { pg.fire('btn-play', 'click'); pg.playback.emit({ type: 'play' }); }), HIDDEN, 'the play button');
+  assert.deepEqual(await resumedLook(t, pg => { pg.video.paused = false; pg.playback.emit({ type: 'play' }); }), HIDDEN, 'the system media controls');
+});
+
+test('when the video starts by itself as the page loads, the controls hide 3 seconds later', async t => {
+  const pg = await playingPage(t);
+  pg.playback.emit({ type: 'play' });
+  await pg.clock.advance(2999);
+  assert.deepEqual(pg.look(), SHOWN);
+  await pg.clock.advance(1);
+  assert.deepEqual(pg.look(), HIDDEN);
+});
+
+test('the playback reporting play while the controls are hidden leaves them hidden', async t => {
+  const pg = await playingPage(t);
+  pg.mouseMove();
+  await pg.clock.advance(3000);
+  assert.deepEqual(pg.look(), HIDDEN);
+  pg.playback.emit({ type: 'play' });
+  assert.deepEqual(pg.look(), HIDDEN);
+});
+
 test('a mouse resting on the top or bottom bar keeps the controls, and leaving the bar starts the 3 seconds again', async t => {
   for (const id of ['top-bar', 'bottom-bar']) {
     const pg = await playingPage(t);

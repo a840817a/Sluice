@@ -134,6 +134,10 @@ function renderPlaybackEvent(event) {
       break;
     case 'play':
       refreshPlayIcon();
+      // Controls a pause left showing start their 3 seconds when the video
+      // plays, whoever resumed it: the play button and the system's media
+      // controls call nothing else here. Hidden controls stay hidden.
+      if (!overlay.classList.contains('hidden')) showControls(false);
       break;
     case 'pause':
       refreshPlayIcon();
