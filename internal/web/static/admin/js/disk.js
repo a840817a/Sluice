@@ -1,5 +1,6 @@
 // What the page says about the disk: the used and free figures in the page
-// head, and the list of directories no channel owns. What to say is
+// head, the low-space notice under it, and the list of directories no channel
+// owns. What to say is
 // dashboard.mjs's diskView; this file writes it.
 //
 // Directory names come from the disk and reach this page unescaped, so they
@@ -19,6 +20,7 @@ export function renderDisk(disk) {
   const view = diskView(disk);
   patchText(document.getElementById('diskUsed'), view.used.text);
   patchText(document.getElementById('diskFree'), view.free.text);
+  applyRefs({ note: document.getElementById('lowSpaceNote') }, { note: view.lowSpace }, 'low-space notice');
   document.getElementById('leftovers').hidden = view.leftovers.length === 0;
 
   const ul = document.getElementById('leftoverList');

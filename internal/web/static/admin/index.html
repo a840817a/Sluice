@@ -66,6 +66,7 @@
       <p class="note warn" data-f="segError" hidden></p>
       <p class="note warn" data-f="vodWarning" hidden></p>
       <p class="note warn" data-f="decryptWarning" hidden></p>
+      <p class="note warn" data-f="ingestHold" hidden></p>
     </div>
 
     <div class="ch-export-prog" data-f="exportBox" hidden>
@@ -314,6 +315,10 @@
         新增頻道
       </button>
     </div>
+
+    <!-- Free space below a level of store.low_space. A hold is the gateway's,
+         not one channel's, so it is said here once as well as on each card. -->
+    <p class="note warn" id="lowSpaceNote" role="status" hidden></p>
 
     <div class="toolbar">
       <label class="search">

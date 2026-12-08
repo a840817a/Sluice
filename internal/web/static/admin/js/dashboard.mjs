@@ -200,18 +200,40 @@ function leftoverSize(l) {
 }
 
 /**
+ * The notice under the page head about low free space: hidden until the free
+ * space is below a level, then the warning, or the louder 暫停擷取 once ingest
+ * is held. Free space is left out of the wording where the host cannot say.
+ */
+function lowSpaceView(disk) {
+  const low = disk && disk.low_space;
+  if (!low || (low.state !== 'warn' && low.state !== 'held')) return { hidden: true };
+  const free = disk.free_bytes != null ? `剩餘 ${fmt.bytes(disk.free_bytes)}` : '';
+  if (low.state === 'warn') {
+    return { hidden: false, cls: 'note warn', text: `磁碟空間偏低：${free ? `${free}，` : ''}低於警告門檻 ${fmt.bytes(low.warn_bytes)}` };
+  }
+  return {
+    hidden: false,
+    cls: 'note err',
+    text: `磁碟空間不足${free ? `（${free}）` : ''}，所有頻道已暫停擷取。已存內容仍可播放，不會刪除任何資料。` +
+      `剩餘空間回到 ${fmt.bytes(low.resume_at_bytes)} 後自動恢復。`,
+  };
+}
+
+/**
  * What the page says about the disk, from the /admin/api/disk answer, or from
- * null when the call failed: 已用 and 剩餘 then read 未知, and no leftovers are
- * listed. Free space is unknown too where the host cannot report it. Each
- * leftover is { key, refs } over the leftover row template.
+ * null when the call failed: 已用 and 剩餘 then read 未知, no leftovers are
+ * listed and no low-space notice is shown. Free space is unknown too where the
+ * host cannot report it. Each leftover is { key, refs } over the leftover row
+ * template.
  */
 export function diskView(disk) {
   const unknown = '未知';
-  if (!disk) return { used: { text: unknown }, free: { text: unknown }, leftovers: [] };
+  if (!disk) return { used: { text: unknown }, free: { text: unknown }, lowSpace: { hidden: true }, leftovers: [] };
   const known = disk.free_bytes != null && disk.total_bytes != null;
   return {
     used: { text: fmt.bytes(disk.used_bytes) },
     free: { text: known ? `${fmt.bytes(disk.free_bytes)} / ${fmt.bytes(disk.total_bytes)}` : unknown },
+    lowSpace: lowSpaceView(disk),
     leftovers: (disk.leftovers || []).map(l => ({
       key: l.name,
       refs: { name: { text: l.name }, size: { text: leftoverSize(l) } },
