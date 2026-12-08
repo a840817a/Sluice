@@ -143,10 +143,11 @@ to a named volume (`DATA_MOUNT=sluice-data`), watch it:
 docker system df -v | grep sluice-data
 ```
 
-Set `cleanup: on_expire` to drop segments as they leave the window. With the
-default `keep_all_segments: true` nothing leaves the window, so `on_expire`
-deletes nothing until a channel also sets `keep_all_segments: false`. Note the
-volume also holds AES-128 content keys, so it is not merely a disposable cache.
+`cleanup: on_expire` deletes a segment when it leaves the live window, and only
+for a channel that sets `keep_all_segments: false`. A channel with the default
+`keep_all_segments: true` keeps every segment, so for it `on_expire` deletes
+nothing. Note the volume also holds AES-128 content keys, so it is not merely a
+disposable cache.
 
 To see the use from the gateway, read `GET /admin/api/disk` or the
 `mpd_channel_disk_bytes` and `mpd_data_dir_free_bytes` metrics (see
