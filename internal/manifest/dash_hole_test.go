@@ -470,10 +470,11 @@ func TestServedDurationsFollowTheCut(t *testing.T) {
 			t.Errorf("mediaPresentationDuration = %q, want PT18S", got.duration)
 		}
 	})
-	t.Run("a static manifest drops the origin's length only where it was cut", func(t *testing.T) {
+	t.Run("a static manifest measures the run where it was cut", func(t *testing.T) {
+		// Segments 1 to 3 of 2 s each.
 		got := serve(t, origin, holed, holeConfig(ModeStatic))
-		if got.duration != "" || got.periods[0].duration != "" {
-			t.Errorf("mediaPresentationDuration = %q, Period duration = %q, want neither:\n%s", got.duration, got.periods[0].duration, got.raw)
+		if got.duration != "PT6S" || got.periods[0].duration != "PT6S" {
+			t.Errorf("mediaPresentationDuration = %q, Period duration = %q, want PT6S for both:\n%s", got.duration, got.periods[0].duration, got.raw)
 		}
 		got = serve(t, origin, whole, holeConfig(ModeStatic))
 		if got.duration != "PT20S" || got.periods[0].duration != "PT20S" {
@@ -486,6 +487,61 @@ func TestServedDurationsFollowTheCut(t *testing.T) {
 			t.Errorf("Period duration = %q, want none:\n%s", got.periods[0].duration, got.raw)
 		}
 	})
+}
+
+// A Representation the origin description does not name is not listed, so
+// the length of what is listed does not follow it past the cut.
+func TestServedDurationIgnoresARepresentationTheOriginDoesNotName(t *testing.T) {
+	origin := goldenOrigin("dynamic", goldenPeriod("p0", ` start="PT0S"`), goldenPeriod("p0.r1", ` start="PT18S"`))
+	tracks := append(goldenTracks("p0", nos(1, 9)), goldenTracks("p0.r1", nos(1, 3, 7, 9))...)
+	tracks = append(tracks, video("p0.r1", "v9", nos(1, 9))) // 18 s long
+	snap := publish(t, index.PublishImmediately, at(1000, tracks...)...)
+	got := serve(t, origin, snap, holeConfig(ModeVOD))
+	// p0 is 18 s; p0.r1 is cut after segment 3, 6 s.
+	if got.duration != "PT24S" {
+		t.Errorf("mediaPresentationDuration = %q, want PT24S:\n%s", got.duration, got.raw)
+	}
+}
+
+// A hole in a Representation whose segments carry no timing cannot say where
+// to cut: it is cut to its own run, and the audio and video that are timed are
+// left whole, not emptied by a cut at time zero.
+func TestServedUntimedHoleDoesNotSetTheCut(t *testing.T) {
+	origin := goldenOrigin("dynamic", goldenPeriod("p0", ` start="PT0S"`))
+	untimed := video("p0", "v0", nos(1, 3, 7, 9))
+	untimed.untimed = true
+	snap := publish(t, index.PublishImmediately, at(1000, untimed, audio("p0", "a0", nos(1, 9)))...)
+	for _, mode := range []Mode{ModeVOD, ModeLive} {
+		got := serve(t, origin, snap, holeConfig(mode))
+		got.wantPeriods(t, "p0")
+		got.lists(t, "p0/a0", nums(1, 9)...)
+	}
+}
+
+// Timestamps that rewind inside one period (an HLS discontinuity keeps the
+// period) must not make the cut open a hole in a track that had none: what is
+// trimmed is the end of the list for the oldest run, the start for the newest.
+func TestServedCutTrimsAListToARun(t *testing.T) {
+	origin := goldenOrigin("dynamic", goldenPeriod("p0", ` start="PT0S"`))
+	v := video("p0", "v0", []span{{1, 2, 0}, {4, 6, -100 * 90000}}) // 3 is missing, 4 to 6 rewound by 100 s
+	a := audio("p0", "a0", []span{{1, 3, 0}, {4, 6, -100 * 48000}})
+	snap := publish(t, index.PublishImmediately, at(1000, v, a)...)
+
+	vod := serve(t, origin, snap, holeConfig(ModeVOD))
+	vod.lists(t, "p0/v0", 1, 2)
+	vod.lists(t, "p0/a0", 1, 2)
+
+	live := serve(t, origin, snap, holeConfig(ModeLive))
+	live.lists(t, "p0/v0", 4, 5, 6)
+	live.lists(t, "p0/a0", nums(1, 6)...) // numbers run on across the rewind: no hole
+
+	// An earlier segment may end after the cut and a later one before it:
+	// the newest run keeps only the suffix that all end after.
+	v = video("p0", "v0", nos(1, 2, 4, 6))
+	a = audio("p0", "a0", []span{{1, 2, 100 * 48000}, {3, 3, -100 * 48000}, {4, 6, 0}})
+	live = serve(t, origin, publish(t, index.PublishImmediately, at(1000, v, a)...), holeConfig(ModeLive))
+	live.lists(t, "p0/v0", 4, 5, 6)
+	live.lists(t, "p0/a0", 4, 5, 6)
 }
 
 // A presentation is one run: the VOD keeps the periods before the first hole

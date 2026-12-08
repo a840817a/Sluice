@@ -161,9 +161,10 @@ func Generate(
 			}
 		case ModeStatic:
 			// The origin's duration is that of the whole presentation, which a
-			// cut ends sooner; the timeline says where it ends.
-			if len(run.cut) == 0 {
-				dur = orig.MediaPresentationDuration
+			// cut ends sooner: then it is measured on what is listed.
+			dur = orig.MediaPresentationDuration
+			if len(run.cut) > 0 {
+				dur = vodDuration(orig, run)
 			}
 		}
 		if dur > 0 {
@@ -206,8 +207,16 @@ func Generate(
 		}
 		// In VOD mode the origin's static MPD may only reflect the last live
 		// window (~30s), so skip its period duration; the segment timeline is authoritative.
-		if (cfg.Mode == ModeStatic || cfg.Mode == ModeStaticIngesting) && origPeriod.Duration > 0 && !run.cut[origPeriod.ID] {
+		if (cfg.Mode == ModeStatic || cfg.Mode == ModeStaticIngesting) && origPeriod.Duration > 0 {
 			period.Duration = xsdDurationPtr(origPeriod.Duration)
+			if run.cut[origPeriod.ID] {
+				// The origin's duration is that of the whole period; a static
+				// source still downloading names none until it is whole.
+				period.Duration = nil
+				if span := periodSpan(run, origPeriod.ID); cfg.Mode == ModeStatic && span > 0 {
+					period.Duration = xsdDurationPtr(span)
+				}
+			}
 		}
 
 		for _, origAS := range origPeriod.AdaptationSets {

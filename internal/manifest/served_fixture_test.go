@@ -25,6 +25,7 @@ type track struct {
 	dur                              int64
 	base                             int64
 	spans                            []span
+	untimed                          bool // segments carry no timescale and no end, as a source that never timed them
 }
 
 func (tr track) ref() index.RepRef {
@@ -36,10 +37,14 @@ func (tr track) segs() []indextest.Seg {
 	for _, sp := range tr.spans {
 		for n := sp.first; n <= sp.last; n++ {
 			start := tr.base + int64(n-1)*tr.dur + sp.skew
-			states = append(states, index.SegmentState{
+			state := index.SegmentState{
 				SegNo: n, StartPTS: start, EndPTS: start + tr.dur, Timescale: tr.timescale,
 				Path: "/data/ch1/" + tr.repID + "/" + strconv.FormatUint(n, 10) + ".m4s",
-			})
+			}
+			if tr.untimed {
+				state.EndPTS, state.Timescale = 0, 0
+			}
+			states = append(states, state)
 		}
 	}
 	return indextest.Segs(tr.ref(), states...)

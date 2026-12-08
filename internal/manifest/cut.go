@@ -101,9 +101,18 @@ func serveRun(orig *imdp.ParsedMPD, snap index.Snapshot, cfg GeneratorConfig) se
 				continue
 			}
 			r := index.ContiguousRun(segs, fromOldest)
-			at := r[0].StartSec()
+			edge := r[0]
 			if fromOldest {
-				at = r[len(r)-1].EndSec()
+				edge = r[len(r)-1]
+			}
+			// A segment with no timing says nothing of where to cut: that
+			// Representation is cut to its own run alone.
+			if edge.Timescale == 0 || edge.EndPTS == 0 {
+				continue
+			}
+			at := edge.StartSec()
+			if fromOldest {
+				at = edge.EndSec()
 			}
 			if !found || (fromOldest && at < cutAt[i]) || (!fromOldest && at > cutAt[i]) {
 				cutAt[i], found = at, true
@@ -130,18 +139,34 @@ func serveRun(orig *imdp.ParsedMPD, snap index.Snapshot, cfg GeneratorConfig) se
 			}
 			if i == holed {
 				at := cutAt[i]
-				list.segs = slices.DeleteFunc(slices.Clone(list.segs), func(s index.SegmentState) bool {
-					if fromOldest {
-						return s.StartSec() >= at
-					}
-					return s.EndSec() <= at
-				})
+				list.segs = clipToCut(list.segs, at, fromOldest)
 				run.cut[period.ID] = true
 			}
 			run.lists[m.key] = list
 		}
 	}
 	return run
+}
+
+// clipToCut trims segs, a run of consecutive numbers, at time at: the
+// oldest run keeps the longest prefix of segments that start before it,
+// the newest the longest suffix of segments that end after it. Trimming
+// only at an end keeps a run a run, whatever order the times are in: a
+// source whose timestamps rewind in one period would otherwise lose a
+// segment from the middle and open a hole.
+func clipToCut(segs []index.SegmentState, at float64, fromOldest bool) []index.SegmentState {
+	if fromOldest {
+		n := 0
+		for n < len(segs) && segs[n].StartSec() < at {
+			n++
+		}
+		return slices.Clone(segs[:n])
+	}
+	n := len(segs)
+	for n > 0 && segs[n-1].EndSec() > at {
+		n--
+	}
+	return slices.Clone(segs[n:])
 }
 
 // hasHole reports whether segs, sorted by number, skip one.
@@ -155,8 +180,10 @@ func hasHole(segs []index.SegmentState) bool {
 }
 
 // forEachRep calls fn for every Representation of the snapshot with what the
-// manifest lists of it: what the snapshot holds of a Representation the origin
-// description does not name, and nothing of a dropped period.
+// manifest lists of it: nothing of a dropped period, and nothing of a
+// Representation the origin description does not name in a period the run cuts,
+// where it would stretch what the cut ended. Elsewhere such a Representation
+// is what the snapshot holds.
 func (r servedRun) forEachRep(fn func(index.RepRef, []index.SegmentState)) {
 	r.snap.ForEachRep(func(ref index.RepRef, published []index.SegmentState) {
 		if r.dropped[ref.PeriodID] {
@@ -164,6 +191,8 @@ func (r servedRun) forEachRep(fn func(index.RepRef, []index.SegmentState)) {
 		}
 		if list, ok := r.lists[repKey{ref.PeriodID, ref.ASID, ref.RepID}]; ok {
 			published = list.segs
+		} else if r.cut[ref.PeriodID] {
+			return
 		}
 		fn(ref, published)
 	})
