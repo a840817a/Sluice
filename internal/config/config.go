@@ -77,7 +77,15 @@ type WorkerConfig struct {
 	// 的上行頻寬時，預設的 30s 會不夠：20 Mbps 的 6 秒分段約 15 MB，低於 4 Mbps
 	// 就必定超時。0 表示採用 fetch.DefaultSegmentTimeout（30s）。
 	SegmentTimeout time.Duration `yaml:"segment_timeout"`
+	// QueueSize is how many segment tasks a channel's download queue holds
+	// before a live source sheds work and a finite one waits. It is not a
+	// setting: tests make it small so that a producer blocks. 0 means
+	// DefaultQueueSize.
+	QueueSize int `yaml:"-"`
 }
+
+// DefaultQueueSize is the capacity of a channel's download queue.
+const DefaultQueueSize = 4096
 
 // CleanupMode controls when expired segment files are deleted from disk.
 type CleanupMode string

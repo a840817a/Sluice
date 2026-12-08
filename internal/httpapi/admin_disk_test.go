@@ -105,6 +105,7 @@ func TestDiskStatusAndEndpoint(t *testing.T) {
 	want := map[string]string{
 		"free_bytes": "7000", "total_bytes": "9000", "used_bytes": "159",
 		"leftovers": `[{"name":"old","data_bytes":4,"export_bytes":30}]`,
+		"low_space": `{"state":"ok","warn_bytes":0,"stop_bytes":0,"resume_at_bytes":0}`,
 	}
 	for k, v := range want {
 		if string(got[k]) != v {
@@ -117,7 +118,8 @@ func TestDiskStatusAndEndpoint(t *testing.T) {
 }
 
 // With the space unknown the answer leaves free and total out, and with no
-// leftovers it says so with an empty list.
+// leftovers it says so with an empty list. With no low-space levels set it is
+// ok, with both levels off.
 func TestDiskEndpointWithUnknownSpace(t *testing.T) {
 	f := newFixture(t)
 	f.mgr.SetSpaceFunc(func(string) (uint64, uint64, error) { return 0, 0, errors.New("unsupported") })
@@ -127,7 +129,7 @@ func TestDiskEndpointWithUnknownSpace(t *testing.T) {
 		t.Fatalf("GET /admin/api/disk: %d %s", w.Code, w.Body)
 	}
 	body := strings.TrimSpace(w.Body.String())
-	if want := `{"used_bytes":0,"leftovers":[]}`; body != want {
+	if want := `{"used_bytes":0,"leftovers":[],"low_space":{"state":"ok","warn_bytes":0,"stop_bytes":0,"resume_at_bytes":0}}`; body != want {
 		t.Errorf("answer = %s, want %s", body, want)
 	}
 }

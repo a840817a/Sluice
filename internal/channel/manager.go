@@ -269,6 +269,9 @@ type Manager struct {
 	// usage measures what each directory of the data dir holds. Boot starts
 	// its goroutine and StopAll ends it.
 	usage *diskusage.Tracker
+	// lowSpace holds ingest while the data dir's filesystem is short of
+	// room; usage hands it every reading of the space.
+	lowSpace *lowSpaceHold
 }
 
 // NewManager creates a Manager over the channel configurations in chStore. gwCfg
@@ -286,6 +289,8 @@ func NewManager(gwCfg gocfg.Config, chStore *Store) *Manager {
 	}
 	m.exports = export.NewRunner(gwCfg.Store.DataDir, m.holdForExport)
 	m.usage = diskusage.New(gwCfg.Store.DataDir, m.channelIDs, m.hasChannel, store.Space)
+	m.lowSpace = newLowSpaceHold(gwCfg.Store.LowSpace.WarnBytes, gwCfg.Store.LowSpace.StopBytes)
+	m.usage.SetOnSpace(m.lowSpace.Observe)
 	// An Export's file appears when it completes and goes when it is deleted.
 	m.exports.Changed = m.usage.Request
 	return m
@@ -316,6 +321,9 @@ func (m *Manager) Boot(ctx context.Context) {
 		slog.Warn("recovering interrupted exports", "err", err)
 	}
 	m.usage.Start(ctx)
+	// One reading before any channel starts, so that a gateway booted below
+	// the stop level holds its channels before they write a segment.
+	m.usage.RefreshSpace()
 	m.startEnabled(ctx)
 }
 
@@ -393,6 +401,9 @@ func (m *Manager) start(parentCtx context.Context, id string, cfg Config) (*chan
 	ingest := newChannelIngest(sourceCancel, poolCancel, pl.broker, parsedMPD)
 
 	rt := newRuntime(id, cfg, pl)
+	// Asked by the pool, not told to it: a channel started during a hold is
+	// held from its first task.
+	pl.pool.SetHold(func() bool { return m.ingestHeld(rt) })
 	rt.cancel = cancel
 	rt.lifecycleCtx = lifecycleCtx
 	rt.ingest = ingest
