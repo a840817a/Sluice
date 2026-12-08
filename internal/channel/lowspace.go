@@ -40,7 +40,7 @@ func (s lowSpaceState) String() string {
 //
 // The table, with warn and stop each possibly off (0):
 //
-//	reading failed                  state unchanged
+//	reading failed                  state unchanged, logged once per streak
 //	ok or warn, free < stop         held
 //	ok, free < warn                 warn
 //	warn, free >= warn              ok
@@ -60,8 +60,8 @@ type lowSpaceHold struct {
 	since time.Time
 	// free is the last reading that succeeded; 0 before the first.
 	free uint64
-	// failureLogged is whether the current hold has already logged a failed
-	// reading.
+	// failureLogged is whether the current streak of failed readings has
+	// already been logged; a successful reading ends the streak.
 	failureLogged bool
 }
 
@@ -86,18 +86,24 @@ func (h *lowSpaceHold) resumeAt() uint64 {
 func (h *lowSpaceHold) Held() bool { return h.held.Load() }
 
 // Observe takes one reading of the free space. A failed one changes nothing;
-// the hold is kept rather than guessing the disk has room, and says so once.
+// a hold is kept rather than guessing the disk has room. Either way it is
+// logged once per streak of failed readings, unless both levels are off.
 func (h *lowSpaceHold) Observe(free uint64, err error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if err != nil {
-		if h.state == lowSpaceHeld && !h.failureLogged {
+		if !h.failureLogged && (h.warn > 0 || h.stop > 0) {
 			h.failureLogged = true
-			slog.Warn("free disk space unknown; ingest stays held", "err", err)
+			if h.state == lowSpaceHeld {
+				slog.Warn("free disk space unknown; ingest stays held", "err", err)
+			} else {
+				slog.Warn("free disk space unknown; low-space protection is off until it can be read", "err", err)
+			}
 		}
 		return
 	}
 	h.free = free
+	h.failureLogged = false
 	next := h.next(free)
 	if next == h.state {
 		return
@@ -105,7 +111,6 @@ func (h *lowSpaceHold) Observe(free uint64, err error) {
 	prev := h.state
 	h.state, h.since = next, time.Now()
 	h.held.Store(next == lowSpaceHeld)
-	h.failureLogged = false
 	metrics.DataDirLowSpaceState.Set(float64(next))
 	h.logTransition(prev, next, free)
 }

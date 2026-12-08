@@ -79,6 +79,9 @@ type reading struct {
 	level logLevel
 	// freeAttr and thresholdAttr are what the line must carry.
 	freeAttr, thresholdAttr uint64
+	// msgHas is a part the line's message must contain; checked for failed
+	// readings, whose two lines differ only in what they say.
+	msgHas string
 }
 
 // logLevel is the level of an expected line; its zero value is no line, which
@@ -149,26 +152,53 @@ func TestLowSpaceHoldStateTable(t *testing.T) {
 			{free: 41, state: lowSpaceWarn, level: infoL, freeAttr: 41, thresholdAttr: 2 * stop},
 			{free: 10, state: lowSpaceHeld, level: warnL, freeAttr: 10, thresholdAttr: stop},
 		}},
-		{"a failed reading changes nothing when ok", warn, stop, []reading{
-			{fails: true, state: lowSpaceOK},
+		{"a failed reading changes nothing when ok, and says protection is off", warn, stop, []reading{
+			{fails: true, state: lowSpaceOK, level: warnL, msgHas: "protection is off"},
 		}},
-		{"a failed reading changes nothing when warned", warn, stop, []reading{
+		{"a failed reading changes nothing when warned, and says protection is off", warn, stop, []reading{
 			{free: 50, state: lowSpaceWarn, level: warnL, freeAttr: 50, thresholdAttr: warn},
-			{fails: true, state: lowSpaceWarn},
+			{fails: true, state: lowSpaceWarn, level: warnL, msgHas: "protection is off"},
+		}},
+		{"a failed reading logs when only warn is on", warn, 0, []reading{
+			{fails: true, state: lowSpaceOK, level: warnL, msgHas: "protection is off"},
+		}},
+		{"a failed reading logs when only stop is on", 0, stop, []reading{
+			{fails: true, state: lowSpaceOK, level: warnL, msgHas: "protection is off"},
 		}},
 		{"a failed reading keeps a hold and says so once", warn, stop, []reading{
 			{free: 5, state: lowSpaceHeld, level: warnL, freeAttr: 5, thresholdAttr: stop},
-			{fails: true, state: lowSpaceHeld, level: warnL},
+			{fails: true, state: lowSpaceHeld, level: warnL, msgHas: "stays held"},
 			{fails: true, state: lowSpaceHeld},
 			{fails: true, state: lowSpaceHeld},
 			{free: 50, state: lowSpaceWarn, level: infoL, freeAttr: 50, thresholdAttr: 2 * stop},
 		}},
+		{"several failed readings in a row log once", warn, stop, []reading{
+			{fails: true, state: lowSpaceOK, level: warnL, msgHas: "protection is off"},
+			{fails: true, state: lowSpaceOK},
+			{fails: true, state: lowSpaceOK},
+		}},
+		{"failure, success, failure logs twice", warn, stop, []reading{
+			{fails: true, state: lowSpaceOK, level: warnL, msgHas: "protection is off"},
+			{free: 1000, state: lowSpaceOK},
+			{fails: true, state: lowSpaceOK, level: warnL, msgHas: "protection is off"},
+		}},
+		{"a success that changes no state still ends the streak", warn, stop, []reading{
+			{free: 50, state: lowSpaceWarn, level: warnL, freeAttr: 50, thresholdAttr: warn},
+			{fails: true, state: lowSpaceWarn, level: warnL},
+			{free: 60, state: lowSpaceWarn},
+			{fails: true, state: lowSpaceWarn, level: warnL},
+		}},
+		{"a failure before a hold and one during it each log", warn, stop, []reading{
+			{fails: true, state: lowSpaceOK, level: warnL, msgHas: "protection is off"},
+			{free: 5, state: lowSpaceHeld, level: warnL, freeAttr: 5, thresholdAttr: stop},
+			{fails: true, state: lowSpaceHeld, level: warnL, msgHas: "stays held"},
+		}},
 		{"each hold says it once", warn, stop, []reading{
 			{free: 5, state: lowSpaceHeld, level: warnL, freeAttr: 5, thresholdAttr: stop},
-			{fails: true, state: lowSpaceHeld, level: warnL},
+			{fails: true, state: lowSpaceHeld, level: warnL, msgHas: "stays held"},
 			{free: 500, state: lowSpaceOK, level: infoL, freeAttr: 500, thresholdAttr: 2 * stop},
 			{free: 5, state: lowSpaceHeld, level: warnL, freeAttr: 5, thresholdAttr: stop},
-			{fails: true, state: lowSpaceHeld, level: warnL},
+			{fails: true, state: lowSpaceHeld, level: warnL, msgHas: "stays held"},
 		}},
 		{"warn off: only the hold", 0, stop, []reading{
 			{free: 30, state: lowSpaceOK},
@@ -180,7 +210,7 @@ func TestLowSpaceHoldStateTable(t *testing.T) {
 			{free: 100, state: lowSpaceOK, level: infoL, freeAttr: 100, thresholdAttr: warn},
 		}},
 		{"both off: nothing ever", 0, 0, []reading{
-			{free: 0, state: lowSpaceOK}, {fails: true, state: lowSpaceOK},
+			{free: 0, state: lowSpaceOK}, {fails: true, state: lowSpaceOK}, {fails: true, state: lowSpaceOK},
 		}},
 	}
 	for _, tc := range cases {
@@ -216,6 +246,9 @@ func TestLowSpaceHoldStateTable(t *testing.T) {
 				if s.fails {
 					if logs[0].attrs["err"] == nil {
 						t.Errorf("step %d: the failure line lacks the error: %+v", i, logs[0])
+					}
+					if !strings.Contains(logs[0].msg, s.msgHas) {
+						t.Errorf("step %d: the failure line says %q, want it to contain %q", i, logs[0].msg, s.msgHas)
 					}
 					continue
 				}

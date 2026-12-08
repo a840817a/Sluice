@@ -17,5 +17,5 @@ Gating the pool gives the behaviour for free. A static source's producer blocks 
 - Segments a live origin rolls past during a hold are counted in `segments_dropped`. A restart over the same gap counts nothing.
 - A hold leaves a hole in a live channel's stored history, as a dropped segment or a missed window does. What is served around a hole is the manifest and playlist generators' business, not the hold's.
 - `/healthz` stays 200 during a hold. A failing health check restarts the container, which frees no space and interrupts playback.
-- Where free space cannot be read (non-unix builds), the hold never engages. A reading that fails during a hold keeps the hold.
+- Where free space cannot be read (non-unix builds), the hold never engages. A reading that fails changes no state, so it keeps a hold and never starts one; it is logged once per run of failed readings (not when both levels are off), as a warning that protection is off, or during a hold that ingest stays held.
 - The check runs every 30 seconds, so a burst that fills the last 2 GiB faster than that still meets the old write failures.

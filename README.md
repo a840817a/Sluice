@@ -186,7 +186,9 @@ start with an error naming the key.
   written.
 - **Nothing is deleted** because space is low. Freeing room is up to the operator.
 - If the platform cannot report free space the hold never engages. A failed reading
-  leaves the state as it was, and is logged once per hold.
+  leaves the state as it was, and is logged once per run of failed readings: as a
+  warning that low-space protection is off until the space can be read, or, during
+  a hold, that ingest stays held. With `warn` and `stop` both 0 nothing is logged.
 
 ### Configuration
 
