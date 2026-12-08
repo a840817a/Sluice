@@ -1170,6 +1170,9 @@ test('Home and End on the progress bar go to the start and the end of what can b
   pg.video.currentTime = 360;
   press('ArrowLeft');
   assert.deepEqual(take(), [350]);
+  // ArrowRight is the page's, ten seconds forward, and not the bar's End.
+  press('ArrowRight');
+  assert.deepEqual(take(), [360]);
   // A seek range that cannot be read is a seek that did not happen.
   pg.shakaPlayer.seekRange = () => { throw new Error('no range'); };
   assert.equal(press('End'), true);
@@ -1560,4 +1563,370 @@ test('the player events that change the quality view produce one, until dispose'
   for (const type of ['trackschanged', 'adaptation', 'variantchanged']) h.player.emit(type);
   h.playback.chooseQuality(720);
   assert.equal(qualityEvents(h).length, after);
+});
+
+// ── The player page: behaviour a viewer meets, each through the page's events ─
+
+// A page whose video is playing. look() is what the viewer sees of the controls
+// and the cursor; the page hides both 3 seconds after the last thing that
+// showed them.
+async function playingPage(t, more) {
+  const pg = await pageHarness(t, more);
+  pg.video.paused = false;
+  pg.look = () => [!pg.el('overlay').classList.contains('hidden'), pg.el('wrap').style.cursor];
+  pg.mouseMove = () => pg.fire('wrap', 'mousemove');
+  return pg;
+}
+const SHOWN = [true, ''], HIDDEN = [false, 'none'];
+
+test('while the video plays, the controls and the cursor go 3 seconds after the last mouse move; paused, they stay', async t => {
+  const pg = await playingPage(t);
+  pg.mouseMove();
+  await pg.clock.advance(2999);
+  assert.deepEqual(pg.look(), SHOWN);
+  await pg.clock.advance(1);
+  assert.deepEqual(pg.look(), HIDDEN);
+  // A move brings them back, and the 3 seconds count from the last move.
+  pg.mouseMove();
+  assert.deepEqual(pg.look(), SHOWN);
+  await pg.clock.advance(2000); pg.mouseMove();
+  await pg.clock.advance(2999);
+  assert.deepEqual(pg.look(), SHOWN);
+  await pg.clock.advance(1);
+  assert.deepEqual(pg.look(), HIDDEN);
+  pg.video.paused = true;
+  pg.mouseMove();
+  await pg.clock.advance(60000);
+  assert.deepEqual(pg.look(), SHOWN);
+});
+
+test('a mouse resting on the top or bottom bar keeps the controls, and leaving the bar starts the 3 seconds again', async t => {
+  for (const id of ['top-bar', 'bottom-bar']) {
+    const pg = await playingPage(t);
+    pg.fire(id, 'pointerenter', { pointerType: 'mouse' });
+    pg.mouseMove();
+    await pg.clock.advance(10000);
+    assert.deepEqual(pg.look(), SHOWN, id);
+    pg.fire(id, 'pointerleave', { pointerType: 'mouse' });
+    await pg.clock.advance(2999);
+    assert.deepEqual(pg.look(), SHOWN, id);
+    await pg.clock.advance(1);
+    assert.deepEqual(pg.look(), HIDDEN, id);
+  }
+  // A finger on a bar is not a mouse resting there.
+  const pg = await playingPage(t);
+  pg.fire('bottom-bar', 'pointerenter', { pointerType: 'touch' });
+  pg.mouseMove();
+  await pg.clock.advance(3000);
+  assert.deepEqual(pg.look(), HIDDEN);
+});
+
+test('an open quality menu keeps the controls, and closing it starts the 3 seconds again', async t => {
+  const pg = await playingPage(t);
+  pg.fire('qual-btn', 'click');
+  assert.equal(pg.el('qual-menu').classList.contains('open'), true);
+  pg.mouseMove();
+  await pg.clock.advance(10000);
+  assert.deepEqual(pg.look(), SHOWN);
+  pg.fire(pg.document, 'click');
+  assert.equal(pg.el('qual-menu').classList.contains('open'), false);
+  await pg.clock.advance(2999);
+  assert.deepEqual(pg.look(), SHOWN);
+  await pg.clock.advance(1);
+  assert.deepEqual(pg.look(), HIDDEN);
+});
+
+test('an open volume popup keeps the controls', async t => {
+  const pg = await playingPage(t);
+  pg.fire('btn-mute', 'touchstart');
+  await pg.clock.advance(500);
+  assert.equal(pg.el('vol-wrap').classList.contains('popup'), true);
+  pg.mouseMove();
+  await pg.clock.advance(10000);
+  assert.deepEqual(pg.look(), SHOWN);
+});
+
+test('controls stay while the focus is inside them after Tab, and not once the viewer used the pointer', async t => {
+  const pg = await playingPage(t);
+  pg.fire('wrap', 'keydown', keydown('Tab'));
+  pg.el('btn-play').focus();
+  pg.fire('btn-play', 'focusin');
+  await pg.clock.advance(10000);
+  assert.deepEqual(pg.look(), SHOWN);
+  // A click puts the Tab walk behind the viewer: the focus no longer holds the controls up.
+  pg.fire('wrap', 'pointerdown', { pointerType: 'mouse' });
+  pg.mouseMove();
+  await pg.clock.advance(3000);
+  assert.deepEqual(pg.look(), HIDDEN);
+  // Tabbed, but with the focus out of the controls, they go as well.
+  pg.fire('wrap', 'keydown', keydown('Tab'));
+  pg.document.activeElement = null;
+  pg.mouseMove();
+  await pg.clock.advance(3000);
+  assert.deepEqual(pg.look(), HIDDEN);
+});
+
+test('the controls stay while the video is in picture-in-picture', async t => {
+  const pg = await playingPage(t);
+  pg.document.pictureInPictureElement = pg.video;
+  pg.mouseMove();
+  await pg.clock.advance(10000);
+  assert.deepEqual(pg.look(), SHOWN);
+  pg.document.pictureInPictureElement = null;
+  pg.mouseMove();
+  await pg.clock.advance(3000);
+  assert.deepEqual(pg.look(), HIDDEN);
+});
+
+test('what the page shows with a lock keeps the controls up past 3 seconds while playing', async t => {
+  // Each starts the 3 seconds with a move and takes them away a second later.
+  for (const [what, show] of [
+    ['a blocked autoplay', pg => pg.playback.emit({ type: 'autoplay', started: false, blocked: true })],
+    ['the video entering picture-in-picture', pg => pg.fire(pg.video, 'enterpictureinpicture')],
+  ]) {
+    const pg = await playingPage(t);
+    pg.mouseMove();
+    await pg.clock.advance(1000);
+    show(pg);
+    await pg.clock.advance(4500);
+    assert.deepEqual(pg.look(), SHOWN, what);
+  }
+  // A long press on the mute button opens the volume popup; the controls are
+  // held up for it, and once it is closed they are not on a timer from before.
+  const pg = await playingPage(t);
+  pg.fire('btn-mute', 'touchstart');
+  await pg.clock.advance(500);
+  assert.equal(pg.el('vol-wrap').classList.contains('popup'), true);
+  await pg.clock.advance(2700);
+  pg.fire(pg.document, 'click');
+  assert.equal(pg.el('vol-wrap').classList.contains('popup'), false);
+  await pg.clock.advance(1300);
+  assert.deepEqual(pg.look(), SHOWN);
+});
+
+test('a click on the video with the quality menu or the volume popup open closes it and neither pauses nor seeks', async t => {
+  const outcome = async open => {
+    const pg = await playingPage(t);
+    pg.el('wrap').clientWidth = 1000;
+    await open(pg);
+    pg.fire(pg.video, 'click', { clientX: 900 });
+    await pg.clock.advance(5000);
+    return pg;
+  };
+  const toggles = pg => pg.playback.plays().length + pg.video.pauses;
+  const menu = await outcome(pg => pg.fire('qual-btn', 'click'));
+  assert.equal(menu.el('qual-menu').classList.contains('open'), false);
+  assert.deepEqual([toggles(menu), menu.playback.seeks()], [0, []]);
+  const popup = await outcome(async pg => { pg.fire('btn-mute', 'touchstart'); await pg.clock.advance(500); });
+  assert.equal(popup.el('vol-wrap').classList.contains('popup'), false);
+  assert.deepEqual([toggles(popup), popup.playback.seeks()], [0, []]);
+  // With nothing open the same click is a tap, so the checks above can fail.
+  const plain = await outcome(() => {});
+  assert.equal(toggles(plain), 1);
+});
+
+// A live channel whose seek range is 0 to 100 seconds, the video at `at`.
+async function livePage(t, at, more) {
+  const pg = await pageHarness(t, more);
+  pg.shakaPlayer.range = { start: 0, end: 100 };
+  pg.playback.emit({ type: 'state', state: { ...LOADING, ready: true, live: true } });
+  pg.video.currentTime = at;
+  pg.playback.emit({ type: 'progress' });
+  return pg;
+}
+
+test('the Live button seeks to the end of the seek range and shows the controls when behind, and does nothing at the live edge', async t => {
+  const behind = await livePage(t, 60);
+  assert.equal(behind.el('btn-live').style.display, '');
+  behind.el('overlay').classList.add('hidden');
+  behind.fire('btn-live', 'click');
+  assert.deepEqual(behind.playback.seeks(), [100]);
+  assert.equal(behind.el('overlay').classList.contains('hidden'), false);
+  const edge = await livePage(t, 95);
+  edge.el('overlay').classList.add('hidden');
+  edge.fire('btn-live', 'click');
+  assert.deepEqual(edge.playback.seeks(), []);
+  assert.equal(edge.el('overlay').classList.contains('hidden'), true);
+  // On VOD the button is not displayed.
+  const vod = await pageHarness(t);
+  assert.equal(vod.el('btn-live').style.display, 'none');
+  behind.playback.emit({ type: 'state', state: { ...LOADING, ready: true, live: false } });
+  assert.equal(behind.el('btn-live').style.display, 'none');
+});
+
+test("a live channel's progress tooltip says LIVE near the edge and how far behind beyond it", async t => {
+  const { LIVE_BEHIND_THRESHOLD } = await playbackModule;
+  assert.equal(LIVE_BEHIND_THRESHOLD, 10);
+  const pg = await livePage(t, 50), bar = pg.el('prog-wrap'), tip = pg.el('prog-tip');
+  bar.rect = { left: 0, width: 1000 };
+  const hover = clientX => {
+    pg.fire(bar, 'pointermove', { pointerId: 1, pointerType: 'mouse', clientX });
+    return [tip.textContent, tip.classList.contains('show')];
+  };
+  pg.fire(bar, 'pointerenter', { pointerType: 'mouse', clientX: 905 });
+  // 9.5 seconds behind the edge is inside the threshold, 10.5 is beyond it.
+  assert.deepEqual([tip.textContent, tip.classList.contains('show')], ['LIVE', true]);
+  assert.deepEqual(hover(895), ['-0:11', true]);
+  assert.deepEqual(hover(1000), ['LIVE', true]);
+  assert.deepEqual(hover(0), ['-1:40', true]);
+});
+
+test('the progress bar reports the position as a percentage', async t => {
+  const pg = await pageHarness(t), bar = pg.el('prog-wrap');
+  pg.video.duration = 100;
+  for (const at of [0, 50, 100, 25]) {
+    pg.video.currentTime = at;
+    pg.playback.emit({ type: 'progress' });
+    assert.equal(bar.getAttribute('aria-valuenow'), String(at), `${at}`);
+  }
+});
+
+test('releasing a drag away from the progress bar hides its tooltip; releasing over it leaves it', async t => {
+  const release = async over => {
+    const pg = await pageHarness(t), bar = pg.el('prog-wrap'), tip = pg.el('prog-tip');
+    bar.rect = { left: 0, width: 1000 };
+    const pointer = more => ({ pointerId: 1, pointerType: 'mouse', ...more });
+    pg.fire(bar, 'pointerenter', pointer({ clientX: 100 }));
+    pg.fire(bar, 'pointerdown', pointer({ button: 0, clientX: 100 }));
+    if (!over) pg.fire(bar, 'pointerleave', pointer({ clientX: 100 }));
+    assert.equal(tip.classList.contains('show'), true, 'the tooltip follows the drag');
+    pg.fire(bar, 'pointerup', pointer({ clientX: 300 }));
+    return tip.classList.contains('show');
+  };
+  assert.equal(await release(false), false);
+  assert.equal(await release(true), true);
+});
+
+const VOLUME_KEY = 'sluice.player.volume';
+const savedVolume = pg => JSON.parse(pg.storage.getItem(VOLUME_KEY));
+
+test('the volume the viewer sets is saved with its mute: slider, mute button, keyboard step', async t => {
+  const pg = await pageHarness(t), slider = pg.el('vol-slider');
+  assert.equal(pg.storage.getItem(VOLUME_KEY), null);
+  slider.value = '0.4';
+  pg.fire(slider, 'input');
+  assert.deepEqual([pg.video.volume, pg.video.muted, savedVolume(pg)], [0.4, false, { volume: 0.4, muted: false }]);
+  slider.value = '0';
+  pg.fire(slider, 'input');
+  assert.deepEqual([pg.video.muted, savedVolume(pg)], [true, { volume: 0, muted: true }]);
+  slider.value = '0.5';
+  pg.fire(slider, 'input');
+  pg.fire('btn-mute', 'click');
+  assert.deepEqual([pg.video.muted, savedVolume(pg)], [true, { volume: 0.5, muted: true }]);
+  pg.fire('btn-mute', 'click');
+  assert.deepEqual(savedVolume(pg), { volume: 0.5, muted: false });
+  pg.fire('wrap', 'keydown', keydown('ArrowDown'));
+  assert.deepEqual([pg.video.volume, savedVolume(pg)], [0.45, { volume: 0.45, muted: false }]);
+  pg.fire('wrap', 'keydown', keydown('m'));
+  assert.deepEqual(savedVolume(pg), { volume: 0.45, muted: true });
+});
+
+test('a later visit starts with the saved volume and mute, clamped to 0 to 1', async t => {
+  const visit = async saved => (await pageHarness(t, { storage: mapStorage({ [VOLUME_KEY]: saved }) })).video;
+  const video = await visit(JSON.stringify({ volume: 0.3, muted: true }));
+  assert.deepEqual([video.volume, video.muted], [0.3, true]);
+  const loud = await visit(JSON.stringify({ volume: 7, muted: false }));
+  assert.deepEqual([loud.volume, loud.muted], [1, false]);
+  const low = await visit(JSON.stringify({ volume: -2, muted: false }));
+  assert.deepEqual([low.volume, low.muted], [0, false]);
+});
+
+test('a saved volume that is not JSON, or a storage that throws, leaves the defaults and the page still starts', async t => {
+  const broken = { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('blocked'); }, removeItem() { throw new Error('blocked'); } };
+  for (const storage of [mapStorage({ [VOLUME_KEY]: 'not json' }), mapStorage({ [VOLUME_KEY]: 'null' }), broken]) {
+    const pg = await pageHarness(t, { storage });
+    assert.deepEqual([pg.video.volume, pg.video.muted], [1, false]);
+    assert.deepEqual(pg.playback.calls, [['start']]);
+    // Saving into it does not break the controls either.
+    pg.el('vol-slider').value = '0.2';
+    pg.fire('vol-slider', 'input');
+    assert.equal(pg.video.volume, 0.2);
+  }
+});
+
+test('a mute the viewer did not ask for is not saved', async t => {
+  const pg = await pageHarness(t, { storage: mapStorage({ [VOLUME_KEY]: JSON.stringify({ volume: 0.8, muted: false }) }) });
+  pg.video.muted = true;
+  pg.playback.emit({ type: 'autoplay', started: true, muted: true });
+  assert.deepEqual(savedVolume(pg), { volume: 0.8, muted: false });
+  const fresh = await pageHarness(t);
+  fresh.video.muted = true;
+  assert.equal(fresh.storage.getItem(VOLUME_KEY), null);
+});
+
+test("PlayReady is offered at the channel's license URL, with Widevine when both are on", async t => {
+  const servers = async drm => JSON.stringify((await (await pageHarness(t, { health: { running: true, manifest_url: '/m.mpd', drm } })).playback.options.source()).drmServers);
+  assert.equal(await servers({ playready: true, widevine: false }), JSON.stringify({ 'com.microsoft.playready': '/v1/channels/c1/license/playready' }));
+  assert.equal(await servers({ playready: true, widevine: true }), JSON.stringify({
+    'com.widevine.alpha': '/v1/channels/c1/license/widevine', 'com.microsoft.playready': '/v1/channels/c1/license/playready' }));
+});
+
+test("the source's DRM servers reach the player's configuration before it loads", async t => {
+  const drmServers = { 'com.widevine.alpha': '/lic/widevine', 'com.microsoft.playready': '/lic/playready' };
+  const h = await harness(t, { source: async () => ({ manifestURL: '/channel/master.m3u8', drmServers }) });
+  let configuredAtLoad = null;
+  h.player.loadHandler = async () => { configuredAtLoad = h.player.configs.findLast(c => c.drm); };
+  await h.playback.start();
+  assert.equal(h.player.loads.length, 1);
+  assert.deepEqual(configuredAtLoad?.drm.servers, drmServers);
+});
+
+test('the fullscreen button leaves picture-in-picture and asks for fullscreen in one click; in fullscreen it leaves', async t => {
+  const pg = await pageHarness(t, { pip: true }), wrap = pg.el('wrap'), doc = pg.document, done = [];
+  wrap.requestFullscreen = async () => { done.push('enter fullscreen'); };
+  doc.exitPictureInPicture = async () => { done.push('leave picture-in-picture'); };
+  doc.exitFullscreen = async () => { done.push('leave fullscreen'); };
+  const click = () => { done.length = 0; pg.fire('btn-fs', 'click'); return [...done]; };
+  doc.pictureInPictureElement = pg.video;
+  assert.deepEqual(click(), ['leave picture-in-picture', 'enter fullscreen']);
+  doc.pictureInPictureElement = null;
+  assert.deepEqual(click(), ['enter fullscreen']);
+  doc.fullscreenElement = wrap;
+  assert.deepEqual(click(), ['leave fullscreen']);
+});
+
+test('the Media Session seeks ten seconds either way for VOD and has no seek handlers for a live channel', async t => {
+  const pg = await pageHarness(t), handlers = pg.navigator.mediaSession.handlers;
+  pg.video.currentTime = 50;
+  pg.playback.emit({ type: 'state', state: { ...LOADING, ready: true } });
+  handlers.seekbackward();
+  pg.video.currentTime = 50;
+  handlers.seekforward();
+  assert.deepEqual(pg.playback.seeks(), [40, 60]);
+  pg.playback.emit({ type: 'state', state: { ...LOADING, ready: true, live: true } });
+  assert.deepEqual([handlers.seekbackward, handlers.seekforward], [null, null]);
+  pg.playback.emit({ type: 'state', state: { ...LOADING, ready: true, live: false } });
+  assert.deepEqual([typeof handlers.seekbackward, typeof handlers.seekforward], ['function', 'function']);
+});
+
+test('the quality menu moves its focus with the arrow keys and wraps, and Escape and Tab close it', async t => {
+  const pg = await pageHarness(t), menu = pg.el('qual-menu'), button = pg.el('qual-btn');
+  const items = () => menu.children;
+  pg.playback.emit({ type: 'quality', view: { badge: '1080', pinned: true, buttonLabel: '畫質', items: [
+    { label: '自動', height: null, checked: false }, { label: '1080p', height: 1080, checked: true }, { label: '720p', height: 720, checked: false }] } });
+  const at = () => items().indexOf(pg.document.activeElement);
+  const key = (name, target = pg.document.activeElement) => pg.fire(target, 'keydown', keydown(name));
+  // Opened from the keyboard, the focus lands on the checked item once a frame has run.
+  const opened = pg.fire(button, 'keydown', keydown('ArrowDown'));
+  assert.equal(opened.defaultPrevented, true);
+  assert.equal(menu.classList.contains('open'), true);
+  assert.equal(at(), -1);
+  pg.runFrames();
+  assert.equal(at(), 1);
+  assert.equal(key('ArrowDown').defaultPrevented, true);
+  assert.equal(at(), 2);
+  key('ArrowDown'); assert.equal(at(), 0, 'down from the last wraps to the first');
+  key('ArrowUp'); assert.equal(at(), 2, 'up from the first wraps to the last');
+  key('ArrowUp'); assert.equal(at(), 1);
+  key('Home'); assert.equal(at(), 0);
+  key('End'); assert.equal(at(), 2);
+  key('Escape');
+  assert.deepEqual([menu.classList.contains('open'), pg.document.activeElement], [false, button]);
+  // Tab closes the menu and leaves the focus where Tab will take it from.
+  pg.fire(button, 'keydown', keydown('Enter'));
+  pg.runFrames();
+  const item = pg.document.activeElement;
+  assert.equal(at(), 1);
+  const tab = key('Tab');
+  assert.deepEqual([menu.classList.contains('open'), tab.defaultPrevented, pg.document.activeElement], [false, false, item]);
 });
