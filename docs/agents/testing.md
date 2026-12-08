@@ -67,8 +67,10 @@ to the namespace given for its path and throws when one is missing. Do not fake 
 module as `globalThis` or replace a function inside one; give a fake document
 or a fake import instead. `cardView`, `exportRowView` and `trackRowView`
 return plain refs, so the test `'every ref a view writes exists in its
-template: card, export row and track row'` is what ties ref names to
-`index.html`: a card test that reads a ref the template lacks still passes.
+template: card, export row and track row'` ties the refs a view writes to
+`index.html`, and `'renderCards draws a card on the real templates, Exports rows
+included'` clones the card, track row and export row templates from it, so a ref
+the applier reads or writes that a template lacks fails there.
 The export harness reads the row template and element ids from `index.html`,
 and throws for an id the page does not declare.
 

@@ -4,6 +4,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 // The modules tests import natively, loaded once before any test runs.
+// What cards.js imports: the real view modules (set below, once loaded), and a
+// fake api for the file URL.
+const cardsImports = { './api.js': { exportFileURL: id => `/admin/api/exports/${id}/file` } };
 let fmt, cardViewModule, cardView, channelForm, dashboard, exportDrawer;
 before(async () => {
   fmt = await import('./static/admin/js/format.mjs');
@@ -12,6 +15,9 @@ before(async () => {
   channelForm = await import('./static/admin/js/channel-form.mjs');
   dashboard = await import('./static/admin/js/dashboard.mjs');
   exportDrawer = await import('./static/admin/js/export-drawer.mjs');
+  Object.assign(cardsImports, {
+    './card-view.mjs': cardViewModule, './export-drawer.mjs': exportDrawer, './format.mjs': fmt,
+  });
 });
 // What cardView writes to each ref of channel c, titled T.
 const view = status => cardView('c', { title: 'T' }, status).refs;
@@ -73,7 +79,7 @@ function formsDom({ FormData, config = {}, restartFields = [] } = {}) {
   const fragment = { querySelectorAll: () => [], querySelector: () => ({ hidden: true, remove() {} }) };
   add('channelFieldsTpl', { content: { cloneNode: () => fragment } });
   const document = { getElementById: id => nodes.get(id) || null, createElement: fakeEl, addEventListener() {}, activeElement: null };
-  const cards = domHarness('cards.js', { document, imports: { './card-view.mjs': cardViewModule, './format.mjs': fmt } });
+  const cards = domHarness('cards.js', { document, imports: cardsImports });
   const request = (...args) => { const d = deferred(); calls.push({ ...d, args }); return d.promise; };
   const ctx = domHarness('forms.js', {
     document,
@@ -526,7 +532,7 @@ function fakeEl(tag = 'div') {
       toggle(x, on) { if (on === undefined ? !classes.has(x) : on) classes.add(x); else classes.delete(x); },
     },
     appendChild(c) { c.parent = e; e.children.push(c); return c; },
-    append(...cs) { cs.forEach(c => e.appendChild(c)); },
+    append(...cs) { cs.forEach(c => e.appendChild(typeof c === 'string' ? Object.assign(fakeEl('#text'), { textContent: c }) : c)); },
     replaceChildren() { e.children = []; },
     insertBefore(n, ref) {
       if (n.parent) n.parent.children = n.parent.children.filter(x => x !== n);
@@ -537,6 +543,7 @@ function fakeEl(tag = 'div') {
     remove() { if (e.parent) e.parent.children = e.parent.children.filter(x => x !== e); },
     setAttribute(k, v) { e.attrs[k] = String(v); },
     getAttribute: k => (k in e.attrs ? e.attrs[k] : null),
+    removeAttribute(k) { delete e.attrs[k]; },
     addEventListener(type, fn) { e.listeners[type] = fn; },
     querySelectorAll(sel) {
       const out = [];
@@ -558,6 +565,26 @@ function templateHTML(html, id) {
   return m[1];
 }
 
+// The card, track row and export row templates as the page has them: cloning
+// one yields a root element (found by the selector cards.js asks for) whose
+// [data-f] descendants are fake elements named exactly as index.html names them.
+function cardTemplates(html) {
+  const tpl = (id, rootSel, tag) => {
+    const names = [...templateHTML(html, id).matchAll(/data-f="([^"]+)"/g)].map(m => m[1]);
+    return { content: { cloneNode() {
+      const root = fakeEl(tag);
+      const refs = names.map(f => Object.assign(fakeEl(), { dataset: { f } }));
+      root.querySelectorAll = () => refs;
+      return { querySelector: sel => (sel === rootSel ? root : null) };
+    } } };
+  };
+  return {
+    channelCardTpl: tpl('channelCardTpl', '.ch-card', 'article'),
+    trackRowTpl: tpl('trackRowTpl', 'tbody', 'tbody'),
+    exportRowTpl: tpl('exportRowTpl', 'li', 'li'),
+  };
+}
+
 // exports.js on a fake document that holds the elements it looks up by id, with
 // the real export-drawer.mjs, cards.js and format.mjs. The api and the confirm
 // dialog are fakes the test answers.
@@ -567,38 +594,27 @@ function exportsDom() {
   // row template's refs are the data-f names it declares.
   const html = fs.readFileSync(`${__dirname}/static/admin/index.html`, 'utf8');
   const declared = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]));
-  const rowFields = [...templateHTML(html, 'exportRowTpl').matchAll(/data-f="([^"]+)"/g)].map(m => m[1]);
   const node = id => {
     if (!declared.has(id)) throw new Error(`index.html declares no element with id ${id}`);
     if (!nodes.has(id)) nodes.set(id, fakeEl());
     return nodes.get(id);
   };
   const request = name => (...args) => { const d = deferred(); calls.push({ name, args, ...d }); return d.promise; };
-  // The row template: cloning it yields a fragment whose <li> holds the refs.
-  const rowTpl = { content: { cloneNode() {
-    const li = fakeEl('li'), refs = rowFields
-      .map(f => Object.assign(fakeEl(), { dataset: { f } }));
-    li.querySelectorAll = () => refs;
-    return { querySelector: () => li };
-  } } };
-  nodes.set('exportRowTpl', rowTpl);
-  const cardsOnPage = [];
-  const document = {
-    getElementById: node, createElement: fakeEl,
-    querySelectorAll: () => cardsOnPage, addEventListener() {},
-  };
+  Object.entries(cardTemplates(html)).forEach(([id, tpl]) => nodes.set(id, tpl));
+  const document = { getElementById: node, createElement: fakeEl, addEventListener() {} };
   const api = {
     preflightExport: request('preflight'), startExport: request('start'),
     cancelExport: request('cancel'), deleteExport: request('delete'),
     exportFileURL: id => `/admin/api/exports/${id}/file`,
   };
-  const cards = domHarness('cards.js', { document, imports: { './card-view.mjs': cardViewModule, './format.mjs': fmt } });
+  const cards = domHarness('cards.js', { document, imports: cardsImports });
+  const list = fakeEl(); // #channelList
   const dialog = { confirmAction: o => dialog.answer(o), answer: async () => true };
   const ctx = domHarness('exports.js', {
     document,
     imports: {
       './api.js': api,
-      './cards.js': { configFor: id => ({ title: `<b>${id}</b>` }), applyRefs: cards.applyRefs, fillError: cards.fillError, patchText: cards.patchText },
+      './cards.js': { configFor: id => ({ title: `<b>${id}</b>` }), renderExportRows: cards.renderExportRows, fillError: cards.fillError },
       './dialog.js': dialog,
       './export-drawer.mjs': exportDrawer,
       './format.mjs': fmt,
@@ -607,7 +623,7 @@ function exportsDom() {
   ctx.configure({ message: (...a) => messages.push(a), changed() {} });
   ctx.initExports();
   const change = () => node('exportForm').listeners.change();
-  return { ctx, node, calls, messages, change, cardsOnPage, dialog,
+  return { ctx, cards, list, node, calls, messages, change, dialog,
     submit: () => node('exportForm').listeners.submit({ preventDefault() {} }) };
 }
 
@@ -889,34 +905,36 @@ test('the drawer draws its state: overlay, loading, error and Start', async () =
   assert.equal(h.node('exportOverlay').classList.contains('open'), false, 'a click on the backdrop closes it');
 });
 
-function exportCard(id) {
-  const box = fakeEl(), summary = fakeEl(), ul = fakeEl('ul');
-  box.querySelector = sel => (sel === 'summary' ? summary : ul);
-  const card = fakeEl(); card.dataset.channelId = id;
-  card.querySelector = () => box;
-  return { card, box, summary, ul };
-}
-
 const job = (id, state, extra = {}) => ({ id, channel_id: 'ch', state, filename: `<img src=x ${id}>.mp4`, estimated_bytes: 5000,
   size_bytes: 4096, created_at: '2026-11-01T10:00:00Z', ...extra });
 
+// A channel the card list can draw: a running VOD channel offering Export.
+const vodChannel = (extra = {}) => ({ config: { title: 'T' }, status: { running: true, mode: 'vod', actions: ['export'], ...extra } });
+
 test('Export lists: per-card rows, orphan list, buttons by state, all text', async () => {
   const h = exportsDom();
-  const c = exportCard('ch'); h.cardsOnPage.push(c.card);
+  const data = { ch: vodChannel() };
+  const draw = exports => {
+    h.cards.renderCards(h.list, plain(data), exports && plain(exports));
+    h.ctx.renderExports(exports && plain(exports), data);
+  };
   const jobs = [
     job('e3', 'running', { progress: { done_bytes: 1024, total_bytes: 4096 } }),
     job('e2', 'failed', { error: { code: 'disk_full', detail: '<script>' } }),
     job('e1', 'completed'),
     job('o1', 'completed', { channel_id: 'gone' }),
   ];
-  h.ctx.renderExports(plain(jobs), { ch: {} });
+  draw(jobs);
+  const card = h.list.children.find(c => c.dataset.channelId === 'ch');
+  const ref = name => card.querySelectorAll().find(r => r.dataset.f === name);
+  const box = ref('exportsBox'), summary = ref('exportsSummary'), ul = ref('exportsList');
   let asked = null;
   h.dialog.answer = async o => { asked = o; return false; };
   await h.ctx.deleteExport('e1');
   assert.match(asked.body.join(''), /<img src=x e1>\.mp4/, 'a delete button finds its Export by id');
-  assert.equal(c.box.hidden, false);
-  assert.equal(c.summary.textContent, '匯出檔案（3）');
-  const rows = c.ul.children.map(li => Object.fromEntries(li.querySelectorAll().map(r => [r.dataset.f, r])));
+  assert.equal(box.hidden, false);
+  assert.equal(summary.textContent, '匯出檔案（3）');
+  const rows = ul.children.map(li => Object.fromEntries(li.querySelectorAll().map(r => [r.dataset.f, r])));
   assert.equal(rows.length, 3);
   assert.equal(rows[0].name.textContent, '<img src=x e3>.mp4');
   assert.equal(rows[0].cancel.hidden, false); assert.equal(rows[0].del.hidden, true); assert.equal(rows[0].download.hidden, true);
@@ -930,16 +948,67 @@ test('Export lists: per-card rows, orphan list, buttons by state, all text', asy
   assert.equal(h.node('orphanExportList').children.length, 1);
 
   // The running one finishes, one row goes, and the same <li> is reused.
-  const li = c.ul.children[0];
-  h.ctx.renderExports(plain([job('e3', 'completed', { size_bytes: 8192 }), job('e1', 'completed')]), { ch: {} });
-  assert.equal(c.ul.children.length, 2);
-  assert.equal(c.ul.children[0], li);
+  const li = ul.children[0];
+  draw([job('e3', 'completed', { size_bytes: 8192 }), job('e1', 'completed')]);
+  assert.equal(ul.children.length, 2);
+  assert.equal(ul.children[0], li);
   assert.equal(h.node('orphanExports').hidden, true);
 
-  h.ctx.renderExports(null, { ch: {} });
-  assert.equal(c.ul.children.length, 2, 'a failed fetch changes nothing');
-  h.ctx.renderExports([], { ch: {} });
-  assert.equal(c.box.hidden, true);
+  draw(null);
+  assert.equal(ul.children.length, 2, 'a failed fetch changes nothing');
+  draw([]);
+  assert.equal(box.hidden, true);
+});
+
+test('renderCards draws a card on the real templates, Exports rows included', () => {
+  const html = fs.readFileSync(`${__dirname}/static/admin/index.html`, 'utf8');
+  const nodes = cardTemplates(html);
+  const document = { getElementById: id => nodes[id] || null, createElement: fakeEl };
+  const cards = domHarness('cards.js', { document, imports: cardsImports });
+  const list = fakeEl();
+  const track = { period_id: '0', as_id: '1', rep_id: 'v1', media_type: 'video', published: 5, committed: 4, expired: 1, max_seg_no: 9 };
+  const data = {
+    vod: vodChannel({ tracks: [track] }),
+    live: { config: { title: 'L' }, status: { running: true, mode: 'live' } },
+  };
+  const exports = [job('e2', 'running', { channel_id: 'vod' }), job('e1', 'completed', { channel_id: 'vod' })];
+  const draw = e => cards.renderCards(list, plain(data), e && plain(e));
+  const cardOf = id => list.children.find(c => c.dataset.channelId === id);
+  const refOf = (id, name) => cardOf(id).querySelectorAll().find(r => r.dataset.f === name);
+  const names = id => refOf(id, 'exportsList').children.map(li => li.querySelectorAll().find(r => r.dataset.f === 'name').textContent);
+
+  // 1. Each card shows its own Exports, and its root carries what cardView says.
+  draw(exports);
+  assert.equal(refOf('vod', 'exportsBox').hidden, false);
+  assert.equal(refOf('vod', 'exportsSummary').textContent, '匯出檔案（2）');
+  assert.deepEqual(names('vod'), ['<img src=x e2>.mp4', '<img src=x e1>.mp4']);
+  assert.equal(refOf('vod', 'tracksTable').children.length, 1);
+  assert.equal(refOf('live', 'exportsBox').hidden, true);
+  assert.equal(refOf('live', 'exportsList').children.length, 0);
+  for (const id of ['vod', 'live']) {
+    const want = cardView(id, data[id].config, data[id].status).root;
+    for (const k of ['group', 'mode', 'degraded', 'search']) {
+      assert.equal(cardOf(id).dataset[k], want[k], `${id} dataset.${k}`);
+    }
+  }
+  assert.equal(cardOf('vod').dataset.group, 'healthy');
+
+  // 2. A failed fetch (null) leaves every list and box as it is.
+  const rows = refOf('vod', 'exportsList').children.slice();
+  draw(null);
+  assert.deepEqual(refOf('vod', 'exportsList').children, rows);
+  assert.equal(refOf('vod', 'exportsBox').hidden, false);
+  assert.equal(refOf('vod', 'exportsSummary').textContent, '匯出檔案（2）');
+  assert.equal(refOf('live', 'exportsBox').hidden, true);
+
+  // 4. An Export finishing keeps its <li>.
+  draw([job('e2', 'completed', { channel_id: 'vod' }), exports[1]]);
+  assert.deepEqual(refOf('vod', 'exportsList').children, rows);
+
+  // 3. An empty list hides the box and clears the rows.
+  draw([]);
+  assert.equal(refOf('vod', 'exportsBox').hidden, true);
+  assert.equal(refOf('vod', 'exportsList').children.length, 0);
 });
 
 test('deleting an Export asks first and cancel/delete report the server message', async () => {
@@ -1139,8 +1208,16 @@ test('every ref a view writes exists in its template: card, export row and track
     { running: true, mode: 'vod_failed', progress, actions: all, vod_warnings: ['w'] },
     { running: true, mode: 'vod', progress, actions: all, tracks: [track] },
   ];
-  check('channelCardTpl', 40, statuses.map(status =>
-    cardView('c', { title: 'T', source_url: 'u', content_key_ids: ['k'] }, status).refs));
+  const cfg = { title: 'T', source_url: 'u', content_key_ids: ['k'] };
+  check('channelCardTpl', 40, [
+    ...statuses.map(status => cardView('c', cfg, status).refs),
+    ...[[], [job('e', 'completed')]].map(exports => cardView('c', cfg, statuses[1], exports).refs),
+  ]);
+  const withExports = cardView('c', cfg, statuses[1], [job('e', 'completed')]).refs;
+  assert.deepEqual([withExports.exportsBox, withExports.exportsSummary], [{ hidden: false }, { text: '匯出檔案（1）' }]);
+  assert.deepEqual(cardView('c', cfg, statuses[1], []).refs.exportsBox, { hidden: true });
+  assert.equal('exportsBox' in cardView('c', cfg, statuses[1]).refs, false, 'no Export news writes neither ref');
+  assert.equal('exportsSummary' in cardView('c', cfg, statuses[1]).refs, false);
 
   const { exportRowView } = exportDrawer;
   const jobs = ['queued', 'running', 'completed', 'failed', 'canceled'].map(state =>
@@ -1191,7 +1268,7 @@ test("a card's track table holds one tbody per track, and drops a track that is 
     return { querySelector: sel => (sel === 'tbody' ? body : null) };
   };
   const document = { getElementById: id => (id === 'trackRowTpl' ? { content: { cloneNode: clone } } : null) };
-  const cards = domHarness('cards.js', { document, imports: { './card-view.mjs': cardViewModule, './format.mjs': fmt } });
+  const cards = domHarness('cards.js', { document, imports: cardsImports });
   const table = fakeEl('table');
   const card = { refs: { tracksTable: table }, trackRows: new Map() };
   const track = (rep_id, published) => ({ period_id: '0', as_id: '1', rep_id, media_type: 'video', published, committed: 0, expired: 0, max_seg_no: published });
@@ -1274,7 +1351,7 @@ test('channels are grouped: needing attention first, then healthy, then stopped,
 
 test('placing the list moves only what is out of place, and leaves other children after it', () => {
   const list = fakeEl();
-  const cards = domHarness('cards.js', { document: {}, imports: { './card-view.mjs': cardViewModule, './format.mjs': fmt } });
+  const cards = domHarness('cards.js', { document: {}, imports: cardsImports });
   const [head, a, b, c, note] = ['head', 'a', 'b', 'c', 'note'].map(name => Object.assign(fakeEl(), { name }));
   const names = () => list.children.map(e => e.name);
   let moves = [];

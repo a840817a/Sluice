@@ -95,8 +95,12 @@ function primaryAction(status, degraded) {
  * value removes the attribute), variant (the variable class beside fixed
  * ones) and cls (the whole class name). root holds the card element's filter,
  * group and search keys and its state classes.
+ *
+ * exports is the channel's Exports, newest first, or undefined when the poll
+ * brought no news of them (the fetch failed); the Exports box and its count are
+ * then left as they are. The rows are filled in by cards.js.
  */
-export function cardView(id, cfg, status) {
+export function cardView(id, cfg, status, exports) {
   const refs = {};
   const set = (name, props) => {
     const prev = refs[name] || {};
@@ -165,6 +169,11 @@ export function cardView(id, cfg, status) {
   const tracks = status.tracks || [];
   set('tracksBox', { hidden: tracks.length === 0 });
   set('tracksSummary', { text: `每軌明細（${tracks.length}）` });
+
+  if (exports) {
+    set('exportsBox', { hidden: exports.length === 0 });
+    set('exportsSummary', { text: `匯出檔案（${exports.length}）` });
+  }
 
   return {
     refs,
@@ -352,7 +361,7 @@ function stat(set, numRef, unitRef, formatted) {
 /**
  * The newest Export of the channel, in any state, as one line and a bar. The
  * bar is determinate only while a running Export reports a total; its list of
- * files and their buttons live in exports.js.
+ * files and their buttons are the card's Exports box, drawn by cards.js.
  */
 function exportProgressView(set, job) {
   set('exportBox', { hidden: !job });
