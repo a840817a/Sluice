@@ -31,6 +31,8 @@ var (
 	ErrNotActive = errkind.New(errkind.Conflict, "export_not_active", "export is not queued or running")
 	// ErrNoFile: the Export has no file to download.
 	ErrNoFile = errkind.New(errkind.Conflict, "export_no_file", "export has no file")
+	// ErrFileMissing: the completed Export's file is not on disk.
+	ErrFileMissing = errkind.New(errkind.NotFound, "export_file_missing", "export file not found")
 	// ErrClosed: the runner was closed.
 	ErrClosed = errkind.New(errkind.Unavailable, "export_runner_closed", "export runner is closed")
 )
@@ -478,7 +480,9 @@ func (r *Runner) List(channelID string) []Job { return r.cat.list(channelID) }
 // Export lands after its removal.
 func (r *Runner) Delete(id string) error { return r.cat.remove(id) }
 
-// File returns the path of a completed Export's file.
+// File returns the path of a completed Export's file. If the file is gone,
+// the Export becomes a failed one with file_missing, as Recover would make
+// it, and File answers ErrFileMissing.
 func (r *Runner) File(id string) (string, Job, error) { return r.cat.file(id) }
 
 // Close is the gateway shutdown: it refuses new Exports, fails the queued

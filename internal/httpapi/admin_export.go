@@ -125,7 +125,7 @@ func (a *AdminServer) handleExportFile(w http.ResponseWriter, r *http.Request) {
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		writeError(w, errkind.New(errkind.NotFound, "export_file_missing", "export file not found"))
+		writeError(w, export.ErrFileMissing)
 		return
 	}
 	defer f.Close()

@@ -90,3 +90,32 @@ func TestExportConflictsOverHTTP(t *testing.T) {
 		t.Fatalf("restart after the export = %d %s", w.Code, w.Body.String())
 	}
 }
+
+// A file that is there but cannot be opened is not a missing one: the
+// download is refused, and the Export stays completed, so it works again
+// once the file can be read.
+func TestDownloadOfAnUnreadableExportLeavesItCompleted(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens a file of any mode")
+	}
+	f := newExportFixture(t)
+	job := completedExport(t, f)
+	path := filepath.Join(f.DataDir, "c", "exports", job.ID+".mp4")
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	w := f.admin(http.MethodGet, "/admin/api/exports/"+job.ID+"/file", nil)
+	if body := decode[errorBody](t, w); w.Code != http.StatusNotFound || body.Code != "export_file_missing" {
+		t.Fatalf("download = %d %s", w.Code, w.Body.String())
+	}
+	if got := decode[export.Job](t, f.admin(http.MethodGet, "/admin/api/exports/"+job.ID, nil)); got.State != export.StateCompleted || got.Error != nil {
+		t.Fatalf("the export after the download = %+v %+v", got, got.Error)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if w = f.admin(http.MethodGet, "/admin/api/exports/"+job.ID+"/file", nil); w.Code != http.StatusOK || int64(w.Body.Len()) != job.SizeBytes {
+		t.Fatalf("download once readable = %d, %d bytes of %d", w.Code, w.Body.Len(), job.SizeBytes)
+	}
+}

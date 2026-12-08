@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -250,16 +251,44 @@ func (c *catalogue) remove(id string) error {
 	return errors.Join(errs...)
 }
 
-// file returns the path of a completed Export's file.
+// fileGone makes a completed Export whose file is gone a failed one.
+func fileGone(j *Job, now time.Time) {
+	j.State, j.FinishedAt = StateFailed, &now
+	j.Error = &Failure{Code: CodeFileMissing, Detail: "the export's file is gone"}
+}
+
+// file returns the path of a completed Export's file. An Export whose file
+// is gone is stored as failed (fileGone), so the next listing says why
+// there is nothing to download; any other trouble with the file is left for
+// the caller to meet when it opens it.
 func (c *catalogue) file(id string) (string, Job, error) {
-	j, ok := c.get(id)
-	if !ok {
+	c.mu.Lock()
+	e := c.jobs[id]
+	var j Job
+	if e != nil {
+		j = c.snapshot(e)
+	}
+	c.mu.Unlock()
+	if e == nil {
 		return "", Job{}, ErrNotFound
 	}
 	if j.State != StateCompleted {
 		return "", j, ErrNoFile
 	}
-	return c.filePath(j), j, nil
+	path := c.filePath(j)
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		now := time.Now().UTC()
+		err := c.commit(e, func(j *Job) {
+			if j.State == StateCompleted {
+				fileGone(j, now)
+			}
+		})
+		if err != nil {
+			slog.Warn("export metadata not written", "export", id, "err", err)
+		}
+		return "", Job{}, ErrFileMissing
+	}
+	return path, j, nil
 }
 
 // recover sweeps what a crash or a stop left (see Runner.Recover) and lists
@@ -317,9 +346,7 @@ func (c *catalogue) recover(exists func(channelID string) bool) error {
 				changed = true
 			case StateCompleted:
 				if _, err := os.Stat(c.filePath(j)); err != nil {
-					now := time.Now().UTC()
-					j.State, j.FinishedAt = StateFailed, &now
-					j.Error = &Failure{Code: CodeFileMissing, Detail: "the export's file is gone"}
+					fileGone(&j, time.Now().UTC())
 					changed = true
 				}
 			}

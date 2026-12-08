@@ -1618,6 +1618,9 @@ test('API errors read as Chinese by field and code, and name their form field', 
   assert.equal(fmt.failureText('', { message: 'm', code: 'invalid_value', field: 'title' }).detail, 'm',
     'a code is translated only for the field it was written for');
   assert.equal(fmt.failureText('重啟失敗', { message: 'channel not found', code: 'channel_not_found' }).text, '重啟失敗：找不到這個頻道，可能已經被刪除。');
+  // An action answered 401 says what the poll says, while the login page loads.
+  assert.deepEqual(plain(fmt.failureText('重啟失敗', { message: 'unauthorized', status: 401, code: 'unauthorized' })),
+    { text: '重啟失敗：登入已失效，正在前往登入頁…', field: null, detail: '' });
   assert.deepEqual(plain(fmt.failureText('', {})), { text: '操作失敗。', field: null, detail: '' });
 });
 
@@ -1625,7 +1628,6 @@ test('API errors read as Chinese by field and code, and name their form field', 
 // operator does not meet them in ordinary use. Each is checked below: an entry
 // the page does have text for, or one the Go side no longer has, fails.
 const NO_TEXT = {
-  unauthorized: 'a 401: api.js sends the page to /admin/login before any text is shown',
   invalid_request: 'a body that does not parse, purge that is not true/false, or no video_rep: the page sends JSON.stringify output, ?purge=true or nothing, and keeps Start off without a video',
   export_file_missing: 'only the download answers it, which is a plain link the browser follows, not an api.js call',
   export_rejected: 'only a refused start answers it (409, 507), which export-drawer words by status and the re-check explains with the reasons',
