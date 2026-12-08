@@ -41,6 +41,8 @@ func (s lowSpaceState) String() string {
 // The table, with warn and stop each possibly off (0):
 //
 //	reading failed                  state unchanged, logged once per streak
+//	first reading with a total      warns once if stop > 0 and total < 2 x stop
+//	                                (a hold there could not end); no state change
 //	ok or warn, free < stop         held
 //	ok, free < warn                 warn
 //	warn, free >= warn              ok
@@ -63,6 +65,9 @@ type lowSpaceHold struct {
 	// failureLogged is whether the current streak of failed readings has
 	// already been logged; a successful reading ends the streak.
 	failureLogged bool
+	// smallWarned is whether the warning that the filesystem is too small for
+	// a hold to end has been given; it is given at most once per process.
+	smallWarned bool
 }
 
 // newLowSpaceHold returns a hold that starts in the ok state and so holds
@@ -85,10 +90,13 @@ func (h *lowSpaceHold) resumeAt() uint64 {
 // Held reports whether ingest is held.
 func (h *lowSpaceHold) Held() bool { return h.held.Load() }
 
-// Observe takes one reading of the free space. A failed one changes nothing;
-// a hold is kept rather than guessing the disk has room. Either way it is
-// logged once per streak of failed readings, unless both levels are off.
-func (h *lowSpaceHold) Observe(free uint64, err error) {
+// Observe takes one reading of the free space and the filesystem's total size.
+// A failed one changes nothing; a hold is kept rather than guessing the disk
+// has room. Either way it is logged once per streak of failed readings, unless
+// both levels are off. A total of 0 is unknown. The first successful reading
+// that knows the total warns, once, if the filesystem is smaller than the
+// resume level, since a hold there could never end by itself.
+func (h *lowSpaceHold) Observe(free, total uint64, err error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if err != nil {
@@ -104,6 +112,7 @@ func (h *lowSpaceHold) Observe(free uint64, err error) {
 	}
 	h.free = free
 	h.failureLogged = false
+	h.warnIfTooSmall(total)
 	next := h.next(free)
 	if next == h.state {
 		return
@@ -113,6 +122,20 @@ func (h *lowSpaceHold) Observe(free uint64, err error) {
 	h.held.Store(next == lowSpaceHeld)
 	metrics.DataDirLowSpaceState.Set(float64(next))
 	h.logTransition(prev, next, free)
+}
+
+// warnIfTooSmall gives the small-filesystem warning, once. mu is held.
+func (h *lowSpaceHold) warnIfTooSmall(total uint64) {
+	if h.smallWarned || total == 0 {
+		return
+	}
+	h.smallWarned = true
+	// With stop off the resume level is 0, so no total is below it.
+	if total >= h.resumeAt() {
+		return
+	}
+	slog.Warn("filesystem is smaller than twice store.low_space.stop; once ingest is held it could not end by itself on this filesystem, so lower store.low_space.stop or use a larger filesystem",
+		"total_bytes", total, "threshold_bytes", h.stop, "resume_at_bytes", h.resumeAt())
 }
 
 // next is the state free leads to from the current one.

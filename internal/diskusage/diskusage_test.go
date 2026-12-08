@@ -302,11 +302,11 @@ func TestSpaceGauges(t *testing.T) {
 func TestRefreshSpaceTellsTheListener(t *testing.T) {
 	f := newFixture(t)
 	type reading struct {
-		free uint64
-		err  error
+		free, total uint64
+		err         error
 	}
 	var got []reading
-	f.tracker.SetOnSpace(func(free uint64, err error) { got = append(got, reading{free, err}) })
+	f.tracker.SetOnSpace(func(free, total uint64, err error) { got = append(got, reading{free, total, err}) })
 
 	f.tracker.RefreshSpace()
 	unsupported := errors.New("unsupported")
@@ -315,7 +315,7 @@ func TestRefreshSpaceTellsTheListener(t *testing.T) {
 	f.tracker.SetSpace(func(string) (uint64, uint64, error) { return 7, 100, nil })
 	f.tracker.WalkAll()
 
-	want := []reading{{40, nil}, {0, unsupported}, {7, nil}}
+	want := []reading{{40, 100, nil}, {0, 0, unsupported}, {7, 100, nil}}
 	if len(got) != len(want) {
 		t.Fatalf("listener heard %v, want %v", got, want)
 	}

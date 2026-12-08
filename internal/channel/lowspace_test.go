@@ -222,7 +222,7 @@ func TestLowSpaceHoldStateTable(t *testing.T) {
 				if s.fails {
 					err = errNoSpace
 				}
-				h.Observe(s.free, err)
+				h.Observe(s.free, 0, err)
 
 				if got := h.Report().State; got != s.state {
 					t.Fatalf("step %d (free %d, fails %v): state = %s, want %s", i, s.free, s.fails, got, s.state)
@@ -270,18 +270,18 @@ func TestLowSpaceHoldReport(t *testing.T) {
 	if r := h.Report(); r.State != lowSpaceOK || !r.Since.IsZero() || r.WarnBytes != 100 || r.StopBytes != 20 || r.ResumeAtBytes != 40 {
 		t.Errorf("fresh report = %+v", r)
 	}
-	h.Observe(7, nil)
+	h.Observe(7, 0, nil)
 	r := h.Report()
 	if r.State != lowSpaceHeld || r.Since.IsZero() || r.Free != 7 {
 		t.Errorf("held report = %+v", r)
 	}
 	since := r.Since
-	h.Observe(9, nil)
-	h.Observe(0, errNoSpace)
+	h.Observe(9, 0, nil)
+	h.Observe(0, 0, errNoSpace)
 	if r := h.Report(); r.Since != since || r.Free != 9 {
 		t.Errorf("a reading that changes no state moved the report: %+v, want since %v free 9", r, since)
 	}
-	h.Observe(500, nil)
+	h.Observe(500, 0, nil)
 	if r := h.Report(); r.State != lowSpaceOK || !r.Since.IsZero() {
 		t.Errorf("recovered report = %+v", r)
 	}
@@ -309,12 +309,79 @@ func TestLowSpaceHoldMetrics(t *testing.T) {
 		free uint64
 		want float64
 	}{{1000, 0}, {200, 1}, {10, 2}, {140, 1}, {300, 0}} {
-		h.Observe(step.free, nil)
+		h.Observe(step.free, 0, nil)
 		if got := gaugeValue(t, metrics.DataDirLowSpaceState); got != step.want {
 			t.Errorf("after free %d: state gauge = %v, want %v", step.free, got, step.want)
 		}
 	}
 	if strings.TrimSpace(lowSpaceHeld.String()) != "held" {
 		t.Error("state names changed")
+	}
+}
+
+// A filesystem smaller than twice stop could never end a hold, so the first
+// reading that knows the total says so, once. Stop is 20, so the resume level
+// is 40; a total of 0 is unknown.
+func TestLowSpaceHoldWarnsOnceWhenTheFilesystemIsTooSmall(t *testing.T) {
+	type step struct {
+		free, total uint64
+		fails       bool
+		warns       bool
+	}
+	cases := []struct {
+		name  string
+		stop  uint64
+		steps []step
+	}{
+		{"total below twice stop warns once", 20, []step{
+			{free: 30, total: 39, warns: true}, {free: 30, total: 39}, {free: 30, total: 39},
+		}},
+		{"total of exactly twice stop is silent", 20, []step{{free: 30, total: 40}, {free: 30, total: 40}}},
+		{"a larger total is silent", 20, []step{{free: 30, total: 1000}}},
+		{"stop off is silent", 0, []step{{free: 3, total: 10}, {free: 3, total: 10}}},
+		{"unknown total, then known, warns once", 20, []step{
+			{fails: true}, {free: 30, total: 0}, {free: 30, total: 39, warns: true}, {free: 30, total: 39},
+		}},
+		{"a failed reading after the warning does not repeat it", 20, []step{
+			{free: 30, total: 39, warns: true}, {fails: true}, {free: 30, total: 39},
+		}},
+		{"a total that grows after a first large one stays silent", 20, []step{
+			{free: 30, total: 1000}, {free: 30, total: 39},
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := captureLogs(t)
+			h := newLowSpaceHold(0, tc.stop)
+			for i, s := range tc.steps {
+				var err error
+				if s.fails {
+					err = errNoSpace
+				}
+				before := h.Report()
+				h.Observe(s.free, s.total, err)
+				var small []recordedLog
+				for _, l := range rec.take() {
+					if l.level == slog.LevelWarn && strings.Contains(l.msg, "store.low_space.stop") {
+						small = append(small, l)
+					}
+				}
+				if s.warns != (len(small) == 1) || len(small) > 1 {
+					t.Fatalf("step %d: %d small-filesystem warnings, want warns=%v", i, len(small), s.warns)
+				}
+				if s.warns {
+					a := small[0].attrs
+					if a["total_bytes"] != s.total || a["threshold_bytes"] != tc.stop || a["resume_at_bytes"] != 2*tc.stop {
+						t.Errorf("step %d: attrs %v", i, a)
+					}
+					if !strings.Contains(small[0].msg, "could not end by itself") {
+						t.Errorf("step %d: message %q", i, small[0].msg)
+					}
+				}
+				if after := h.Report(); after.State != before.State && !s.fails && s.free >= tc.stop {
+					t.Errorf("step %d: the warning moved the state to %s", i, after.State)
+				}
+			}
+		})
 	}
 }

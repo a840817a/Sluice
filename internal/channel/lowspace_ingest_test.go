@@ -31,7 +31,7 @@ func fixedSpace(free uint64) func(string) (uint64, uint64, error) {
 func TestIngestHeldByMode(t *testing.T) {
 	m := newTestManager(t, holdConfig(t))
 	rt := completeRuntime(t, "c", Config{SourceURL: "http://127.0.0.1:1/m.m3u8", SourceType: SourceHLS})
-	m.lowSpace.Observe(500, nil)
+	m.lowSpace.Observe(500, 0, nil)
 	for _, tc := range []struct {
 		mode ChannelMode
 		held bool
@@ -48,13 +48,13 @@ func TestIngestHeldByMode(t *testing.T) {
 		}
 	}
 
-	m.lowSpace.Observe(1<<30, nil)
+	m.lowSpace.Observe(1<<30, 0, nil)
 	rt.modes.begin(ModeLive, false, 0)
 	if m.ingestHeld(rt) || m.ingestHold(rt) != nil {
 		t.Error("a live channel is held with room on the disk")
 	}
 	// Warned is not held.
-	m.lowSpace.Observe(3000, nil)
+	m.lowSpace.Observe(3000, 0, nil)
 	if m.ingestHeld(rt) || m.ingestHold(rt) != nil {
 		t.Error("a live channel is held in the warn state")
 	}
@@ -65,13 +65,13 @@ func TestIngestHeldByMode(t *testing.T) {
 func TestIngestHoldReport(t *testing.T) {
 	m := newTestManager(t, holdConfig(t))
 	rt := completeRuntime(t, "c", Config{SourceURL: "http://127.0.0.1:1/m.m3u8", SourceType: SourceHLS})
-	m.lowSpace.Observe(700, nil)
+	m.lowSpace.Observe(700, 0, nil)
 	hold := m.ingestHold(rt)
 	if hold == nil || hold.Reason != "low_disk_space" || hold.FreeBytes != 700 ||
 		hold.ResumeAtBytes != 2000 || hold.Since.IsZero() {
 		t.Fatalf("ingest_hold = %+v", hold)
 	}
-	m.lowSpace.Observe(900, nil)
+	m.lowSpace.Observe(900, 0, nil)
 	if got := m.ingestHold(rt); got == nil || got.FreeBytes != 900 || !got.Since.Equal(hold.Since) {
 		t.Errorf("a later reading below resume: ingest_hold = %+v, want free 900 and the same since", got)
 	}
