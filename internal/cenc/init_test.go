@@ -245,3 +245,100 @@ func TestTrackProtectionTrexOfAnotherTrack(t *testing.T) {
 		}
 	}
 }
+
+// withSecondProtectedEntry returns init with a copy of its encrypted sample
+// entry appended to the stsd; mutate edits the copy before it is added.
+func withSecondProtectedEntry(t *testing.T, init []byte, mutate func(entry []byte)) []byte {
+	t.Helper()
+	encv := findBox(t, init, "moov", "trak", "mdia", "minf", "stbl", "stsd", "encv")
+	entry := slices.Clone(init[encv.Start:encv.End])
+	if mutate != nil {
+		mutate(entry)
+	}
+	out, err := cenctest.Insert(init, []string{"moov", "trak", "mdia", "minf", "stbl", "stsd"}, entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stsd := findBox(t, out, "moov", "trak", "mdia", "minf", "stbl", "stsd")
+	putU32(out, stsd.Body+4, 2) // entry_count
+	return out
+}
+
+// Sample entries of one track that carry the same protection are one
+// protected track listing both entries.
+func TestReadInitProtectionAgreeingEntries(t *testing.T) {
+	for _, variant := range encryptedVariants {
+		t.Run(variant, func(t *testing.T) {
+			tr := fixtureTracks[0]
+			init := readFixture(t, variant, tr.dir, "init.mp4")
+			want := fixtureProtection(t, variant, tr)
+			want.ProtectedEntries = []uint32{1, 2}
+
+			tps, err := ReadInitProtection(withSecondProtectedEntry(t, init, nil))
+			if err != nil {
+				t.Fatalf("ReadInitProtection: %v", err)
+			}
+			if len(tps) != 1 || !reflect.DeepEqual(tps[0], want) {
+				t.Errorf("ReadInitProtection = %+v, want one track %+v", tps, want)
+			}
+		})
+	}
+}
+
+// Sample entries of one track that differ in any protection field cannot be
+// described by one TrackProtection, so the init is rejected.
+func TestReadInitProtectionDifferingEntries(t *testing.T) {
+	tencPath := []string{"encv", "sinf", "schi", "tenc"}
+	tests := []struct {
+		name    string
+		variant string
+		mutate  func(t *testing.T, entry []byte)
+	}{
+		{"scheme", SchemeCENC, func(t *testing.T, entry []byte) {
+			schm := findBox(t, entry, "encv", "sinf", "schm")
+			copy(entry[schm.Body+4:schm.Body+8], SchemeCBCS)
+		}},
+		{"kid", SchemeCENC, func(t *testing.T, entry []byte) {
+			tenc := findBox(t, entry, tencPath...)
+			entry[tenc.Body+8] ^= 0xFF
+		}},
+		{"is protected", SchemeCENC, func(t *testing.T, entry []byte) {
+			tenc := findBox(t, entry, tencPath...)
+			entry[tenc.Body+6] = 0
+		}},
+		{"per sample IV size", SchemeCENC, func(t *testing.T, entry []byte) {
+			tenc := findBox(t, entry, tencPath...)
+			entry[tenc.Body+7] = 8
+		}},
+		{"original format", SchemeCENC, func(t *testing.T, entry []byte) {
+			frma := findBox(t, entry, "encv", "sinf", "frma")
+			copy(entry[frma.Body:frma.End], "hvc1")
+		}},
+		{"constant IV", SchemeCBCS, func(t *testing.T, entry []byte) {
+			tenc := findBox(t, entry, tencPath...)
+			entry[tenc.End-1] ^= 0xFF
+		}},
+		{"crypt blocks", SchemeCBCS, func(t *testing.T, entry []byte) {
+			tenc := findBox(t, entry, tencPath...)
+			entry[tenc.Body+5] = 2<<4 | 9
+		}},
+		{"skip blocks", SchemeCBCS, func(t *testing.T, entry []byte) {
+			tenc := findBox(t, entry, tencPath...)
+			entry[tenc.Body+5] = 1<<4 | 8
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			init := readFixture(t, tt.variant, fixtureTracks[0].dir, "init.mp4")
+			data := withSecondProtectedEntry(t, init, func(entry []byte) { tt.mutate(t, entry) })
+			tps, err := ReadInitProtection(data)
+			if !errors.Is(err, ErrUnsupportedScheme) || tps != nil {
+				t.Fatalf("ReadInitProtection = %v, %v; want nil, ErrUnsupportedScheme", tps, err)
+			}
+			want := "track 1 has sample entries with different protection"
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("err = %q, want it to contain %q", err, want)
+			}
+		})
+	}
+}
