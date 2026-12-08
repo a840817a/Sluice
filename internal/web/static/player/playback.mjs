@@ -74,7 +74,6 @@ export function createPlayback({ player, video, source, onEvent,
   function state() {
     return {
       live, ready,
-      phase: disposed ? 'disposed' : failed ? 'failed' : reconnecting ? 'recovering' : starting ? 'starting' : ready ? 'ready' : 'idle',
       busy: !disposed && !failed && !!(mediaWaiting || buffering || waitingSince !== null)
         && !video.paused && !video.ended && !context.dragging(),
       // loading: nothing can play yet, because the first load or a reload is
