@@ -29,7 +29,7 @@ func TestHealthShape(t *testing.T) {
 
 	// statusIndex ends with AdaptationSets that hold no representation yet:
 	// they are reported, with "reps":{} rather than null.
-	rt := newRuntime("ch1", Config{SourceURL: "http://x/live.mpd", Title: "T"}, &ingestPipeline{index: statusIndex(t)})
+	rt := completeRuntime(t, "ch1", Config{SourceURL: "http://x/live.mpd", Title: "T"}, withIndex(statusIndex(t)))
 	m.mu.Lock()
 	m.runtimes["ch1"] = rt
 	m.mu.Unlock()

@@ -60,7 +60,7 @@ func TestLaunchIngestWatchesForAFinishedOrigin(t *testing.T) {
 	pl := newIngestPipeline(m.gwCfg, "c", cfg, nil)
 	src := &fakeSource{} // Run blocks until its context ends
 	src.finished.Store(true)
-	rt := newRuntime("c", Config{}, &ingestPipeline{index: pl.index, source: src, progress: pl.progress, fetchStore: fetchStore{broker: pl.broker}})
+	rt := completeRuntime(t, "c", Config{}, withIndex(pl.index), withSource(src), withProgress(pl.progress), withBroker(pl.broker))
 	rt.setConfig(cfg)
 	rt.modes.begin(ModeLive, false, 0)
 

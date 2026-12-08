@@ -442,7 +442,7 @@ func (m *Manager) TransitionToVOD(id string) error {
 	}
 	slog.Info("channel transitioning to VOD", "id", rt.ID, "trigger", "manual")
 	rt.wg.Add(1)
-	go func() { defer rt.wg.Done(); newVODTransition(m, rt).Run(lifecycleContext(rt)) }()
+	go func() { defer rt.wg.Done(); newVODTransition(m, rt).Run(rt.lifecycleCtx) }()
 	return nil
 }
 
@@ -451,7 +451,7 @@ func (m *Manager) TransitionToVOD(id string) error {
 // the manual/automatic race: a manual request can claim the
 // transition during this wait and thereby becomes the only one to run it.
 func (m *Manager) awaitStaticIngestComplete(rt *channelRuntime) {
-	ctx := lifecycleContext(rt)
+	ctx := rt.lifecycleCtx
 	if !rt.ingest.AwaitDrain(ctx) {
 		return
 	}
@@ -460,15 +460,6 @@ func (m *Manager) awaitStaticIngestComplete(rt *channelRuntime) {
 	}
 	slog.Info("channel transitioning to VOD", "id", rt.ID, "trigger", "auto")
 	newVODTransition(m, rt).Run(ctx)
-}
-
-// lifecycleContext is the runtime's lifecycle context, or Background for a
-// runtime built without one.
-func lifecycleContext(rt *channelRuntime) context.Context {
-	if rt.lifecycleCtx == nil {
-		return context.Background()
-	}
-	return rt.lifecycleCtx
 }
 
 // Stop shuts down the channel's goroutines and does not return until they have

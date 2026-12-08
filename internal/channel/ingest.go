@@ -458,9 +458,6 @@ const staticOriginPollInterval = time.Second
 // A channel whose auto-VOD is suppressed is left alone, matching the same
 // exemption in superviseSource.
 func (m *Manager) awaitStaticOrigin(ctx context.Context, rt *channelRuntime) {
-	if rt.Source == nil {
-		return
-	}
 	ticker := time.NewTicker(staticOriginPollInterval)
 	defer ticker.Stop()
 	for {

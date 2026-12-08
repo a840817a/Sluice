@@ -140,9 +140,6 @@ func storedSegments(ci *index.ChannelIndex) uint64 {
 // sourceStatus reports what the channel's source knows about the origin
 // ending, or nil when it knows nothing yet.
 func sourceStatus(rt *channelRuntime) *SourceStatus {
-	if rt.Source == nil {
-		return nil
-	}
 	return rt.Source.Status()
 }
 

@@ -106,9 +106,6 @@ func staticIngestShortfall(snap progress.Snapshot, dropped uint64) (short bool, 
 }
 
 func logStaticIngestShortfall(rt *channelRuntime) {
-	if rt.Broker == nil {
-		return
-	}
 	if short, stored, expected := staticIngestShortfall(rt.Progress.Snapshot(), rt.Broker.Dropped()); short {
 		// An idle broker means no work is left, not that the work was done: a
 		// task shed under load leaves the queue just as empty as a task fetched.
