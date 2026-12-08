@@ -81,6 +81,10 @@ import `static/player/playback.mjs` and exercise its complete lifecycle through
 `createPlayback`, with controllable media and clock adapters. They must not
 extract lifecycle functions from HTML or replace the recovery implementation.
 After adding a test, break the protected behavior, confirm it fails, and restore.
+Quality preference rules are tested through `createQuality` in
+`static/player/quality.mjs`, with the fake `Player` and a Map-backed storage;
+the hand-check stub below must also serve `/player-assets/player/quality.mjs`
+(it is already under the same static directory).
 
 To check the player by hand, serve a stub rather than a gateway: answer
 `/player/{id}` with `internal/web/static/player.html`,

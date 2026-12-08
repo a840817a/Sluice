@@ -718,8 +718,6 @@ const center     = document.getElementById('center');
 
 let player         = null;
 let isLive         = false;
-let abrEnabled     = true;
-let pinnedHeight   = null;  // null = ABR; persists across reconnects, and visits via saveQuality
 let hideTimer      = null;
 let toastTimer     = null;
 let dragging       = false;
@@ -727,10 +725,6 @@ let activePointerId  = null;
 let progressHoverX = null;
 let progressHovering = false;
 let pipReady = false;           // true once a manifest has loaded
-
-// Keep nearby buffered media when manually switching quality, but drop farther
-// future buffer so the new quality takes effect without a full rebuffer.
-const QUALITY_SWITCH_SAFE_MARGIN = 3;
 
 // ── Channel info ──────────────────────────────────────────────────────────
 let channelInfo = {};
@@ -763,10 +757,10 @@ async function playbackSource() {
 }
 
 let playback = null;
-let playbackState = { live: false, ready: false, phase: 'idle', busy: false, loading: false, retrying: false };
+let playbackState = { live: false, ready: false, busy: false, loading: false, retrying: false };
 
 // Playback owns media work; this is the one place that maps its events onto
-// controls. Quality preferences stay on the page and are restored after load.
+// controls. The Quality preference is playback's too: it arrives as a view.
 function renderPlaybackEvent(event) {
   switch (event.type) {
     case 'state': {
@@ -789,10 +783,10 @@ function renderPlaybackEvent(event) {
       break;
     }
     case 'loaded':
-      if (event.initial) restoreSavedQuality();
-      restoreQualityPreference();
-      buildQualityMenu();
       hideError();
+      break;
+    case 'quality':
+      renderQuality(event.view);
       break;
     case 'recovering':
       hideError();
@@ -837,6 +831,12 @@ function hideError() {
   errorDetail.textContent = '';
 }
 
+// Reading the property can itself throw (storage blocked), and then there is
+// simply no saved preference.
+function qualityStorage() {
+  try { return localStorage; } catch (_) { return null; }
+}
+
 async function init() {
   shaka.polyfill.installAll();
   if (!shaka.Player.isBrowserSupported()) {
@@ -849,10 +849,8 @@ async function init() {
   playback = createPlayback({
     player, video, source: playbackSource, onEvent: renderPlaybackEvent,
     context: { dragging: () => dragging, hidden: videoHidden },
+    quality: { storage: qualityStorage(), key: `sluice.player.quality.${channelID}` },
   });
-  player.addEventListener('trackschanged', handleTracksChanged);
-  player.addEventListener('adaptation', refreshQualityActive);
-  player.addEventListener('variantchanged', refreshQualityActive);
   video.addEventListener('volumechange', refreshVolumeUI);
   document.addEventListener('visibilitychange', () => playback.visibilityChanged());
   video.addEventListener('enterpictureinpicture', handleEnterPip);
@@ -1347,228 +1345,45 @@ function setUnmuteHintVisible(visible) {
   unmuteHint.hidden = !visible;
 }
 
-function listKey(value) {
-  return Array.isArray(value) ? value.slice().sort().join(',') : (value || '');
-}
-
-function trackAudioKey(track) {
-  if (!track) return '';
-  return [
-    track.language || '',
-    track.label || '',
-    listKey(track.audioRoles || track.roles),
-    track.channelsCount || '',
-  ].join('|');
-}
-
-function chooseHighestBandwidth(tracks) {
-  return tracks.reduce((best, t) => {
-    if (!best) return t;
-    return (t.bandwidth || 0) > (best.bandwidth || 0) ? t : best;
-  }, null);
-}
-
-function bestTrackForHeight(tracks, height, reference = null) {
-  const candidates = tracks.filter(t => (t.height || 0) === height);
-  if (!candidates.length) return null;
-
-  const ref = reference || tracks.find(t => t.active) || null;
-  const refAudio = trackAudioKey(ref);
-  if (refAudio) {
-    const sameAudio = candidates.filter(t => trackAudioKey(t) === refAudio);
-    if (sameAudio.length) return chooseHighestBandwidth(sameAudio);
-  }
-  return chooseHighestBandwidth(candidates);
-}
-
-function qualityTracksByHeight(tracks) {
-  const heights = [...new Set(tracks.map(t => t.height || 0).filter(h => h > 0))]
-    .sort((a, b) => b - a);
-  return heights
-    .map(h => bestTrackForHeight(tracks, h))
-    .filter(Boolean);
-}
-
-// Re-apply the user's quality preference after a fresh Shaka load or manifest
-// track update. Keep the preference if the height temporarily disappears so a
-// live Period change does not silently drop back to Auto.
-function restoreQualityPreference() {
-  if (!player) return;
-  if (abrEnabled || pinnedHeight === null) {
-    try {
-      player.configure({ abr: { enabled: true } });
-    } catch (err) {
-      console.warn('[quality restore auto failed]', err);
-    }
-    return;
-  }
-  let tracks = [];
-  try {
-    tracks = player.getVariantTracks();
-  } catch (err) {
-    console.warn('[quality restore tracks failed]', err);
-    return;
-  }
-  const target = bestTrackForHeight(tracks, pinnedHeight);
-  try {
-    player.configure({ abr: { enabled: false } });
-  } catch (err) {
-    console.warn('[quality restore fixed-mode failed]', err);
-  }
-  if (target) {
-    try {
-      player.selectVariantTrack(target, false);
-    } catch (err) {
-      console.warn('[quality restore select failed]', err);
-    }
-  }
-  refreshQualityActive();
-}
-
-// A pinned quality is remembered per channel, since channels offer different
-// heights. A saved height the channel no longer offers is dropped: pinning it
-// would turn ABR off with no track to select.
-const qualityKey = `sluice.player.quality.${channelID}`;
-
-function saveQuality() {
-  try {
-    if (pinnedHeight === null) localStorage.removeItem(qualityKey);
-    else localStorage.setItem(qualityKey, String(pinnedHeight));
-  } catch (_) {}
-}
-
-function restoreSavedQuality() {
-  let height;
-  try {
-    height = parseInt(localStorage.getItem(qualityKey), 10);
-  } catch (_) {
-    return;
-  }
-  if (!(height > 0)) return;
-  let tracks = [];
-  try {
-    tracks = player.getVariantTracks();
-  } catch (_) {
-    return;
-  }
-  if (!tracks.some(t => t.height === height)) {
-    saveQuality();
-    return;
-  }
-  abrEnabled = false;
-  pinnedHeight = height;
-}
-
-function handleTracksChanged() {
-  restoreQualityPreference();
-  buildQualityMenu();
-}
-
 // ── Quality selector ──────────────────────────────────────────────────────
-function buildQualityMenu() {
-  if (!player) return;
-  let tracks = [];
-  try {
-    tracks = player.getVariantTracks();
-  } catch (err) {
-    console.warn('[quality menu tracks failed]', err);
-    return;
-  }
-
-  // One visible option per height; internally prefer the variant that preserves
-  // the currently selected audio language / role / channel layout.
-  const sorted = qualityTracksByHeight(tracks);
-
-  qualMenu.innerHTML = '';
-
-  // Auto
-  const autoEl = makeQI('自動', null);
-  autoEl.addEventListener('click', () => {
-    abrEnabled = true;
-    pinnedHeight = null;
-    saveQuality();
-    if (player && playbackState.phase !== 'recovering') {
-      try {
-        player.configure({ abr: { enabled: true } });
-      } catch (err) {
-        console.warn('[quality auto failed]', err);
-      }
-    }
-    refreshQualityActive();
-    setQualityMenuOpen(false, { restoreFocus: true });
-  });
-  qualMenu.appendChild(autoEl);
-
-  for (const t of sorted) {
-    const label = `${t.height}p`;
-    const el = makeQI(label, t.id, t.height);
-    el.addEventListener('click', () => {
-      abrEnabled = false;
-      pinnedHeight = t.height;
-      saveQuality();
-      if (player && playbackState.phase !== 'recovering') {
-        try {
-          const currentTracks = player.getVariantTracks();
-          const target = bestTrackForHeight(currentTracks, t.height) || t;
-          player.configure({ abr: { enabled: false } });
-          player.selectVariantTrack(target, true, QUALITY_SWITCH_SAFE_MARGIN);
-        } catch (err) {
-          console.warn('[quality select failed]', err);
-        }
-      }
-      refreshQualityActive();
-      setQualityMenuOpen(false, { restoreFocus: true });
-    });
-    qualMenu.appendChild(el);
-  }
-  refreshQualityActive();
-}
-
-function makeQI(label, trackId, height = null) {
+// The rules live in playback's Quality preference; the page draws the view it
+// emits. The buttons are rebuilt only when the list of heights changes, so
+// keyboard focus inside the open menu survives an update that offers the same.
+function makeQI(label, height) {
   const el = document.createElement('button');
   el.type = 'button';
   el.className = 'qi';
   el.setAttribute('role', 'menuitemradio');
   el.setAttribute('aria-checked', 'false');
-  if (trackId !== null) el.dataset.tid = trackId;
   if (height !== null) el.dataset.height = String(height);
   el.innerHTML = `<span>${label}</span><span class="ck">✓</span>`;
   el.addEventListener('keydown', handleQualityMenuKeydown);
+  el.addEventListener('click', () => {
+    playback.chooseQuality(height);
+    setQualityMenuOpen(false, { restoreFocus: true });
+  });
   return el;
 }
 
-function refreshQualityActive() {
-  if (!player) return;
-  let active = null;
-  try {
-    active = player.getVariantTracks().find(t => t.active);
-  } catch (err) {
-    console.warn('[quality active failed]', err);
-    return;
+function renderQuality(view) {
+  const heights = view.items.map(item => item.height);
+  const rendered = qualityItems().map(el => el.dataset.height ? Number(el.dataset.height) : null);
+  if (heights.length !== rendered.length || heights.some((h, i) => h !== rendered[i])) {
+    qualMenu.innerHTML = '';
+    for (const item of view.items) qualMenu.appendChild(makeQI(item.label, item.height));
   }
+  qualityItems().forEach((el, i) => {
+    const item = view.items[i];
+    el.firstElementChild.textContent = item.label;
+    el.classList.toggle('active', item.checked);
+    el.setAttribute('aria-checked', item.checked ? 'true' : 'false');
+    el.tabIndex = item.checked ? 0 : -1;
+  });
   // The button is a gear with the playing height as a badge; the words for it
   // live in its aria-label and on the menu's Auto item.
-  const activeHeight = active && active.height ? active.height : null;
-  const pinned = !abrEnabled && pinnedHeight !== null;
-  const badgeHeight = pinned ? pinnedHeight : activeHeight;
-  qualBadge.textContent = badgeHeight ? String(badgeHeight) : '';
-  qualBtn.classList.toggle('pinned', pinned);
-  qualBtn.setAttribute('aria-label', pinned
-    ? `畫質選單，已指定 ${pinnedHeight}p`
-    : activeHeight ? `畫質選單，自動，目前 ${activeHeight}p` : '畫質選單，自動');
-  const autoLabel = qualMenu.querySelector('.qi span');
-  if (autoLabel) autoLabel.textContent = activeHeight ? `自動 (${activeHeight}p)` : '自動';
-  qualMenu.querySelectorAll('.qi').forEach((el, i) => {
-    const selected = i === 0
-      ? abrEnabled
-      : (!abrEnabled && (
-          (pinnedHeight !== null && String(pinnedHeight) === el.dataset.height) ||
-          (pinnedHeight === null && active && String(active.id) === el.dataset.tid)
-        ));
-    el.classList.toggle('active', selected);
-    el.setAttribute('aria-checked', selected ? 'true' : 'false');
-    el.tabIndex = selected ? 0 : -1;
-  });
+  qualBadge.textContent = view.badge;
+  qualBtn.classList.toggle('pinned', view.pinned);
+  qualBtn.setAttribute('aria-label', view.buttonLabel);
 }
 
 function qualityItems() {

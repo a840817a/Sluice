@@ -1,6 +1,8 @@
 // A channel's playback lifetime. Shaka and the media element are the production
 // media adapter; tests supply the same operations with controlled completions.
 // The page receives events, not recovery flags, and never schedules media work.
+import { createQuality } from './quality.mjs';
+
 export const LIVE_BEHIND_THRESHOLD = 10;
 
 const LIVE_STREAMING_CFG = {
@@ -26,8 +28,11 @@ export class SourceUnavailable extends Error {}
 
 // source resolves {manifestURL, drmServers}. context reports presentation-only
 // facts (dragging and whether the video is hidden, including PiP). clock is an
-// internal seam for tests; its defaults are the browser clock.
+// internal seam for tests; its defaults are the browser clock. quality says
+// where the Quality preference is saved ({ storage, key }, see quality.mjs); it
+// reaches the page as 'quality' events carrying a finished view of the menu.
 export function createPlayback({ player, video, source, onEvent,
+  quality: qualityOptions = { storage: null, key: '' },
   context = { dragging: () => false, hidden: () => false },
   clock = {
     now: () => Date.now(),
@@ -62,6 +67,7 @@ export function createPlayback({ player, video, source, onEvent,
   const intervals = new Set();
   const sleeps = new Map();
   const listeners = new Set();
+  const quality = createQuality({ player, ...qualityOptions });
 
   function emit(type, detail = {}) {
     if (!disposed) onEvent({ type, ...detail });
@@ -79,6 +85,10 @@ export function createPlayback({ player, video, source, onEvent,
     };
   }
   function publishState() { emit('state', { state: state() }); }
+  function publishQuality() {
+    const view = quality.view();
+    if (view) emit('quality', { view });
+  }
   function checkAlive() { if (disposed) throw disposedError; }
   function after(fn, delay) {
     if (disposed) return null;
@@ -310,6 +320,7 @@ export function createPlayback({ player, video, source, onEvent,
     if (reconnecting || disposed) return false;
     const { preserveTime = null, seekToLiveEdge = false, showAutoplayHint = false, resumePlayback = true } = opts;
     reconnecting = true;
+    quality.unloaded();
     failed = false;
     publishState();
     emit('recovering');
@@ -320,6 +331,8 @@ export function createPlayback({ player, video, source, onEvent,
       checkAlive();
       live = playerIsLive();
       applyMode();
+      quality.loaded(false);
+      publishQuality();
       emit('loaded', { initial: false });
       if (live && seekToLiveEdge) {
         if (typeof player.goToLive === 'function') player.goToLive();
@@ -406,6 +419,8 @@ export function createPlayback({ player, video, source, onEvent,
       if (buffering) markWaiting();
       else { if (!mediaWaiting) waitingSince = null; publishState(); }
     });
+    listen(player, 'trackschanged', () => { quality.tracksChanged(); publishQuality(); });
+    for (const type of ['adaptation', 'variantchanged']) listen(player, type, publishQuality);
     listen(video, 'waiting', () => { mediaWaiting = true; markWaiting(); });
     listen(video, 'stalled', () => { mediaWaiting = true; markWaiting(); });
     for (const type of ['playing', 'canplay', 'seeked']) listen(video, type, playbackReady);
@@ -433,6 +448,8 @@ export function createPlayback({ player, video, source, onEvent,
       ready = true;
       live = playerIsLive();
       applyMode();
+      quality.loaded(true);
+      publishQuality();
       emit('loaded', { initial: true });
       if (live) scheduleInitialResync();
       every(() => {
@@ -480,5 +497,10 @@ export function createPlayback({ player, video, source, onEvent,
     onEvent({ type: 'state', state: state() });
     return player.destroy().catch(() => {});
   }
-  return { start, play, seek, visibilityChanged, dispose };
+  function chooseQuality(height) {
+    if (disposed) return;
+    quality.choose(height);
+    publishQuality();
+  }
+  return { start, play, seek, chooseQuality, visibilityChanged, dispose };
 }

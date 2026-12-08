@@ -87,6 +87,13 @@ class Player extends Events {
   loadHandler = async () => {};
   async attach(video) { this.video = video; await this.attachHandler(); }
   configure(config) { this.configs.push(config); }
+  tracks = [];
+  selections = [];
+  tracksError = null;
+  getVariantTracks() { if (this.tracksError) throw this.tracksError; return this.tracks; }
+  selectVariantTrack(track, clearBuffer, safeMargin) {
+    this.selections.push({ track, clearBuffer, safeMargin });
+  }
   isLive() { return this.live; }
   seekRange() { return this.range; }
   async load(url, start) {
@@ -953,8 +960,10 @@ test('the markup names every control before any script runs, and marks what is a
   assert.match(html, /<div id="error-box" role="alert">/);
   assert.match(html, /<div id="seek-toast" role="status"><\/div>/);
   // The menu speaks the page's language.
-  assert.ok(script.includes("makeQI('自動', null)") && script.includes("activeHeight ? `自動 (${activeHeight}p)` : '自動'"));
-  assert.ok(!/['`]Auto\b/.test(script));
+  const qualitySource = fs.readFileSync(`${__dirname}/static/player/quality.mjs`, 'utf8');
+  assert.ok(qualitySource.includes("activeHeight ? `自動 (${activeHeight}p)` : '自動'"));
+  assert.ok(qualitySource.includes('`畫質選單，已指定 ${pinned}p`'));
+  assert.ok(!/['`]Auto\b/.test(script) && !/['`]Auto\b/.test(qualitySource));
 });
 
 test('Home and End on the progress bar go to the start and the end of what can be played', () => {
@@ -1122,4 +1131,235 @@ test("the player sets its text in the admin UI's font stack", () => {
   assert.equal(body, stack);
   // Its buttons carry words too, and a button does not inherit a font.
   assert.match(html, /\nbutton \{ font-family: inherit; \}\n/);
+});
+
+const qualityModule = import('./static/player/quality.mjs');
+const variant = (id, height, more = {}) =>
+  ({ id, height, bandwidth: height * 1000, language: 'en', active: false, ...more });
+const mapStorage = (initial = {}) => {
+  const map = new Map(Object.entries(initial));
+  return { map, getItem: k => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => { map.set(k, v); }, removeItem: k => { map.delete(k); } };
+};
+const QKEY = 'sluice.player.quality.c1';
+async function qualityHarness(t, { tracks = [], storage = mapStorage() } = {}) {
+  const { createQuality } = await qualityModule;
+  t.mock.method(console, 'warn', () => {});
+  const player = new Player();
+  player.tracks = tracks;
+  const quality = createQuality({ player, storage, key: QKEY });
+  return { player, storage, quality, abr: () => player.configs.map(c => c.abr.enabled) };
+}
+const ladder = () => [variant(1, 480), variant(2, 720, { active: true }), variant(3, 1080)];
+
+test('Quality preference: automatic by default, and the view says what is playing', async t => {
+  const h = await qualityHarness(t, { tracks: ladder() });
+  h.quality.loaded(true);
+  assert.deepEqual(h.abr(), [true]);
+  assert.deepEqual(h.player.selections, []);
+  assert.deepEqual(h.quality.view(), {
+    items: [
+      { label: '自動 (720p)', height: null, checked: true },
+      { label: '1080p', height: 1080, checked: false },
+      { label: '720p', height: 720, checked: false },
+      { label: '480p', height: 480, checked: false },
+    ],
+    badge: '720', pinned: false, buttonLabel: '畫質選單，自動，目前 720p',
+  });
+  const idle = await qualityHarness(t, { tracks: [variant(1, 480)] });
+  idle.quality.loaded(true);
+  const view = idle.quality.view();
+  assert.deepEqual([view.items[0].label, view.badge, view.buttonLabel], ['自動', '', '畫質選單，自動']);
+});
+
+test('Quality preference: choosing a height turns ABR off and selects it, keeping the choice', async t => {
+  const h = await qualityHarness(t, { tracks: ladder() });
+  h.quality.loaded(true);
+  h.quality.choose(1080);
+  assert.deepEqual(h.abr(), [true, false]);
+  assert.deepEqual(h.player.selections.map(s => [s.track.id, s.clearBuffer, s.safeMargin]), [[3, true, 3]]);
+  assert.equal(h.storage.map.get(QKEY), '1080');
+  const view = h.quality.view();
+  assert.equal(view.badge, '1080');
+  assert.equal(view.pinned, true);
+  assert.equal(view.buttonLabel, '畫質選單，已指定 1080p');
+  assert.deepEqual(view.items.map(i => i.checked), [false, true, false, false]);
+});
+
+test('Quality preference: a height means the variant with the audio being heard', async t => {
+  const tracks = [
+    variant(1, 720, { language: 'fr', active: true }),
+    variant(2, 1080, { language: 'en', bandwidth: 9000 }),
+    variant(3, 1080, { language: 'fr', bandwidth: 2000 }),
+    variant(4, 1080, { language: 'fr', bandwidth: 3000 }),
+  ];
+  const h = await qualityHarness(t, { tracks });
+  h.quality.choose(1080);
+  assert.deepEqual(h.player.selections.map(s => s.track.id), [4]);
+});
+
+test('Quality preference: a saved height comes back on the first load only', async t => {
+  const h = await qualityHarness(t, { tracks: ladder(), storage: mapStorage({ [QKEY]: '720' }) });
+  h.quality.loaded(true);
+  assert.deepEqual(h.abr(), [false]);
+  assert.deepEqual(h.player.selections.map(s => [s.track.id, s.clearBuffer, s.safeMargin]), [[2, false, undefined]]);
+  h.storage.map.set(QKEY, '480');
+  h.quality.loaded(false);
+  assert.deepEqual(h.player.selections.map(s => s.track.id), [2, 2]);
+});
+
+test('Quality preference: a saved height the channel does not offer is dropped', async t => {
+  const h = await qualityHarness(t, { tracks: ladder(), storage: mapStorage({ [QKEY]: '2160' }) });
+  h.quality.loaded(true);
+  assert.equal(h.storage.map.has(QKEY), false);
+  assert.deepEqual(h.abr(), [true]);
+  assert.equal(h.quality.view().pinned, false);
+  for (const bad of ['abc', '0', '-720']) {
+    const g = await qualityHarness(t, { tracks: ladder(), storage: mapStorage({ [QKEY]: bad }) });
+    g.quality.loaded(true);
+    assert.deepEqual(g.abr(), [true], bad);
+  }
+});
+
+test('Quality preference: a pinned height survives its own disappearance', async t => {
+  const h = await qualityHarness(t, { tracks: ladder() });
+  h.quality.loaded(true);
+  h.quality.choose(1080);
+  h.player.selections.length = 0;
+  h.player.tracks = [variant(1, 480), variant(2, 720, { active: true })];
+  h.quality.tracksChanged();
+  assert.equal(h.abr().at(-1), false);
+  assert.deepEqual(h.player.selections, []);
+  const view = h.quality.view();
+  assert.deepEqual(view.items.map(i => i.checked), [false, false, false]);
+  assert.equal(view.badge, '1080');
+  h.player.tracks = ladder();
+  h.quality.tracksChanged();
+  assert.deepEqual(h.player.selections.map(s => [s.track.id, s.clearBuffer]), [[3, false]]);
+});
+
+test('Quality preference: a choice made while reconnecting is recorded and applied after the load', async t => {
+  const h = await qualityHarness(t, { tracks: ladder() });
+  h.quality.loaded(true);
+  h.player.configs.length = 0;
+  h.quality.unloaded();
+  h.player.tracks = [];
+  h.quality.choose(720);
+  assert.deepEqual(h.player.configs, []);
+  assert.deepEqual(h.player.selections, []);
+  assert.equal(h.storage.map.get(QKEY), '720');
+  const view = h.quality.view();
+  assert.deepEqual(view.items.map(i => [i.height, i.checked]), [[null, false], [1080, false], [720, true], [480, false]]);
+  h.player.tracks = ladder();
+  h.quality.loaded(false);
+  assert.deepEqual(h.player.selections.map(s => [s.track.id, s.clearBuffer]), [[2, false]]);
+});
+
+test('Quality preference: choosing automatic after a height turns ABR on and forgets the saved height', async t => {
+  const h = await qualityHarness(t, { tracks: ladder() });
+  h.quality.loaded(true);
+  h.quality.choose(1080);
+  assert.equal(h.storage.map.get(QKEY), '1080');
+  h.quality.choose(null);
+  assert.equal(h.abr().at(-1), true);
+  assert.equal(h.storage.map.has(QKEY), false);
+  assert.equal(h.quality.view().pinned, false);
+});
+
+test('Quality preference: a storage that throws, or none, never stops the preference', async t => {
+  const boom = () => { throw new Error('storage'); };
+  for (const storage of [{ getItem: boom, setItem: boom, removeItem: boom }, null]) {
+    const h = await qualityHarness(t, { tracks: ladder(), storage });
+    h.quality.loaded(true);
+    h.quality.choose(1080);
+    assert.deepEqual(h.player.selections.map(s => s.track.id), [3]);
+    assert.equal(h.quality.view().pinned, true);
+    h.quality.choose(null);
+    assert.equal(h.abr().at(-1), true);
+    assert.equal(h.quality.view().pinned, false);
+  }
+});
+
+test('Quality preference: tracks that cannot be read give no view and no exception', async t => {
+  const h = await qualityHarness(t, { tracks: ladder() });
+  h.quality.loaded(true);
+  h.player.tracksError = new Error('unloaded');
+  h.player.configs.length = 0;
+  assert.equal(h.quality.view(), null);
+  assert.doesNotThrow(() => h.quality.choose(1080));
+  assert.doesNotThrow(() => h.quality.tracksChanged());
+  assert.deepEqual(h.player.configs, []);
+  assert.deepEqual(h.player.selections, []);
+});
+
+test('Quality preference: a height the current tracks do not offer turns ABR off and selects nothing', async t => {
+  const h = await qualityHarness(t, { tracks: [variant(1, 480), variant(2, 720, { active: true })] });
+  h.quality.loaded(true);
+  h.quality.choose(1080);
+  assert.equal(h.abr().at(-1), false);
+  assert.deepEqual(h.player.selections, []);
+  assert.equal(h.quality.view().pinned, true);
+  assert.equal(h.storage.map.get(QKEY), '1080');
+});
+
+// Through createPlayback: the module is wired to the lifecycle, not just correct.
+const qualityEvents = h => h.events.filter(e => e.type === 'quality');
+
+test('playback emits the quality view before loaded, and restores a saved height', async t => {
+  const { createPlayback } = await playbackModule;
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'error', () => {});
+  const clock = new Clock(), player = new Player(), video = new Video(), events = [];
+  player.tracks = ladder();
+  const storage = mapStorage({ [QKEY]: '1080' });
+  const playback = createPlayback({
+    player, video, clock, quality: { storage, key: QKEY },
+    context: { dragging: () => false, hidden: () => false },
+    source: async () => ({ manifestURL: '/channel/master.m3u8', drmServers: {} }),
+    onEvent: event => events.push(event),
+  });
+  t.after(() => playback.dispose());
+  await playback.start();
+  const types = events.map(e => e.type);
+  assert.ok(types.indexOf('quality') >= 0 && types.indexOf('quality') < types.indexOf('loaded'));
+  assert.deepEqual(player.selections.map(s => [s.track.id, s.clearBuffer]), [[3, false]]);
+  const view = events.findLast(e => e.type === 'quality').view;
+  assert.equal(view.pinned, true);
+  assert.equal(view.badge, '1080');
+});
+
+test('chooseQuality waits for a reconnect to finish loading, and applies at once otherwise', async t => {
+  const h = await harness(t);
+  h.player.tracks = ladder();
+  await h.playback.start();
+  h.playback.chooseQuality(1080);
+  assert.deepEqual(h.player.selections.map(s => [s.track.id, s.clearBuffer, s.safeMargin]), [[3, true, 3]]);
+  assert.equal(qualityEvents(h).at(-1).view.badge, '1080');
+  h.player.selections.length = 0;
+  const reload = deferred();
+  h.player.loadHandler = async () => { await reload.promise; };
+  h.player.emit('error', { severity: 2, code: 1001 });
+  await settle(); await h.clock.advance(5000);
+  assert.equal(h.state().phase, 'recovering');
+  h.playback.chooseQuality(480);
+  assert.deepEqual(h.player.selections, []);
+  reload.resolve(); await settle(); await h.clock.advance(5000);
+  assert.equal(h.state().phase, 'ready');
+  assert.deepEqual(h.player.selections.map(s => [s.track.id, s.clearBuffer]), [[1, false]]);
+});
+
+test('the player events that change the quality view produce one, until dispose', async t => {
+  const h = await harness(t);
+  h.player.tracks = ladder();
+  await h.playback.start();
+  for (const type of ['trackschanged', 'adaptation', 'variantchanged']) {
+    const before = qualityEvents(h).length;
+    h.player.emit(type);
+    assert.equal(qualityEvents(h).length, before + 1, type);
+  }
+  await h.playback.dispose();
+  const after = qualityEvents(h).length;
+  for (const type of ['trackschanged', 'adaptation', 'variantchanged']) h.player.emit(type);
+  h.playback.chooseQuality(720);
+  assert.equal(qualityEvents(h).length, after);
 });
