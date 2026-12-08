@@ -661,6 +661,10 @@ func TestDecryptingChannelTransitionCompletesDuringAHold(t *testing.T) {
 	if n := len(segmentNumbers(t, f.DataDir, "c")); n != int(queued) {
 		t.Errorf("the transition stored %d segments, want the %d it had queued", n, queued)
 	}
+	// A wrong key decrypts without error, so compare with the clear fixture.
+	for _, rep := range cencReps {
+		assertDecrypted(t, f, o, rep, rep.segments)
+	}
 	if got := f.lowSpace().State; got != "held" {
 		t.Errorf("low_space.state = %q, want held: the space is still low", got)
 	}
