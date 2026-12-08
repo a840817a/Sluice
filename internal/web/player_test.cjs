@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { domHarness, fakeEl, deferred } = require('./domharness.cjs');
 const playbackModule = import('./static/player/playback.mjs');
+const timelineModule = import('./static/player/timeline.mjs');
 const settle = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
 
 class Clock {
@@ -451,7 +452,7 @@ async function pageHarness(t, {
   healthFails = false, supported = true, pip = false, real = false, deferStart = false, refusePlay = false,
   storage = mapStorage(),
 } = {}) {
-  const { SourceUnavailable, LIVE_BEHIND_THRESHOLD } = await playbackModule;
+  const { SourceUnavailable } = await playbackModule, timeline = await timelineModule;
   const { createSurfaceTaps } = await tapsModule, { createShortcuts } = await keysModule;
   const clock = new Clock(), frames = [], warnings = [], players = [], calls = [];
   const window = eventTarget(), document = eventTarget();
@@ -535,12 +536,22 @@ async function pageHarness(t, {
 
   // The fake playback: it records what the page asks of it, and the test
   // sends it events through the page's own onEvent.
-  let options = null;
+  let options = null, playbackLive = false;
   const playbackFake = {
-    SourceUnavailable, LIVE_BEHIND_THRESHOLD,
+    SourceUnavailable,
     createPlayback(o) {
       options = o;
       return {
+        // Only the numbers the test set: the fake Shaka's range, the fake video
+        // and the live flag of the last state event. No rule of the bar.
+        timeline() {
+          try {
+            const range = playbackLive ? players[0].seekRange() : { start: 0, end: Number.isFinite(video.duration) ? video.duration : 0 };
+            const buffered = video.buffered;
+            return { live: playbackLive, start: range.start, end: range.end, position: video.currentTime,
+              bufferedEnd: buffered.length ? buffered.end(buffered.length - 1) : null };
+          } catch (_) { return null; }
+        },
         async start() { calls.push(['start']); },
         async play(hint) { calls.push(['play', hint]); if (!refusePlay) video.paused = false; return { ok: !refusePlay }; },
         seek(to) { calls.push(['seek', to]); video.currentTime = to; },
@@ -553,7 +564,7 @@ async function pageHarness(t, {
   const playback = {
     calls,
     get options() { return options; },
-    emit: event => options.onEvent(event),
+    emit: event => { if (event.type === 'state') playbackLive = event.state.live; options.onEvent(event); },
     seeks: () => calls.filter(c => c[0] === 'seek').map(c => c[1]),
     plays: () => calls.filter(c => c[0] === 'play'),
   };
@@ -565,7 +576,7 @@ async function pageHarness(t, {
   const location = { pathname: '/player/c1', reloads: 0, reload() { this.reloads++; } };
   domHarness('player/page.js', {
     document, window, location, navigator, shaka,
-    imports: { './playback.mjs': real ? await playbackModule : playbackFake, './taps.mjs': { createSurfaceTaps }, './keys.mjs': { createShortcuts } },
+    imports: { './playback.mjs': real ? await playbackModule : playbackFake, './taps.mjs': { createSurfaceTaps }, './keys.mjs': { createShortcuts }, './timeline.mjs': timeline },
     fetch: url => { fetched.push(url); return health$.promise; },
     localStorage: storage, performance: { now: () => clock.now() },
     setTimeout: (fn, delay) => clock.setTimeout(fn, delay), clearTimeout: id => clock.clearTimeout(id),
@@ -862,6 +873,44 @@ test('a touch that reveals the controls keeps the bars out of its way until it t
 });
 
 
+// timeline.mjs: the bar's rules, on its own.
+test('the timeline rules: fractions, times, labels and the time text', async t => {
+  const tl = await timelineModule;
+  const live = (position, more) => ({ live: true, start: 300, end: 420, position, bufferedEnd: null, ...more });
+  const vod = (position, end, more) => ({ live: false, start: 0, end, position, bufferedEnd: null, ...more });
+  assert.equal(tl.LIVE_BEHIND_THRESHOLD, 10);
+  assert.deepEqual([9.5, 10, 10.5].map(tl.atLiveEdge), [true, true, false]);
+  // Position: from the start of the range, kept inside it when live.
+  assert.deepEqual([300, 360, 420, 250, 500].map(p => tl.positionFraction(live(p))), [0, 0.5, 1, 0, 1]);
+  assert.deepEqual([0, 30, 120, 200].map(p => tl.positionFraction(vod(p, 120))), [0, 0.25, 1, 1]);
+  // A range or duration with no length has no fraction; neither has one that is not finite.
+  assert.equal(tl.positionFraction(live(300, { end: 300 })), 0);
+  assert.equal(tl.positionFraction(live(350, { end: 200 })), 0);
+  assert.equal(tl.positionFraction(vod(30, 0)), 0);
+  assert.equal(tl.positionFraction(vod(30, Infinity)), 0);
+  // Buffer.
+  assert.deepEqual([null, 300, 360, 420, 900, 100].map(b => tl.bufferFraction(live(350, { bufferedEnd: b }))), [0, 0, 0.5, 1, 1, 0]);
+  assert.equal(tl.bufferFraction(vod(0, 100, { bufferedEnd: 25 })), 0.25);
+  assert.equal(tl.bufferFraction(vod(0, 0, { bufferedEnd: 25 })), 0);
+  assert.equal(tl.bufferFraction(live(350, { end: 300, bufferedEnd: 350 })), 0);
+  // The media time a fraction means.
+  assert.deepEqual([0, 0.5, 1].map(f => tl.timeAt(live(350), f)), [300, 360, 420]);
+  assert.deepEqual([0, 0.5, 1].map(f => tl.timeAt(vod(0, 80), f)), [0, 40, 80]);
+  // The tooltip: 9.5 seconds behind the edge is at it, 10.5 is not.
+  const edge = f => tl.labelAt(live(350), f);
+  assert.deepEqual([edge(1), edge(1 - 9.5 / 120), edge(1 - 10.5 / 120), edge(0)], ['LIVE', 'LIVE', '-0:11', '-2:00']);
+  assert.equal(tl.labelAt(live(350, { end: 300 }), 0.5), 'LIVE');
+  assert.deepEqual([0, 0.5, 1].map(f => tl.labelAt(vod(0, 3725), f)), ['0:00', '31:02', '1:02:05']);
+  assert.equal(tl.labelAt(vod(0, 0), 0.5), '0:00');
+  // The time text, and whether a live viewer is behind.
+  assert.deepEqual(tl.timeDisplay(live(410.5)), { text: '', behind: false });
+  assert.deepEqual(tl.timeDisplay(live(409.5)), { text: '-0:11', behind: true });
+  assert.deepEqual(tl.timeDisplay(live(430)), { text: '', behind: false });
+  assert.deepEqual(tl.timeDisplay(vod(65, 125)), { text: '1:05 / 2:05', behind: null });
+  assert.deepEqual(tl.timeDisplay(vod(65, NaN)), { text: '1:05 / 0:00', behind: null });
+  assert.deepEqual([0, 59.9, 60, 3600, NaN, Infinity].map(tl.fmt), ['0:00', '0:59', '1:00', '1:00:00', '0:00', '0:00']);
+});
+
 const keysModule = import('./static/player/keys.mjs');
 const noFocus = { tag: '', type: '', editable: false, tabbed: false, menuItem: false };
 const keydown = (key, more = {}) => ({ key, repeat: false, ctrlKey: false, metaKey: false, altKey: false, ...more });
@@ -997,9 +1046,12 @@ test('the page runs each shortcut once and keeps the key from the browser', asyn
   const editable = page.document.createElement('div');
   editable.isContentEditable = true;
   assert.deepEqual(page.press('k', { target: editable }), { did: [], prevented: false });
-  // A live channel has no tenths to jump to.
+  // A live channel's tenths are of its seek range, as Home and End on the bar
+  // are: 5 is the middle of 300 to 420.
   const live = await keyboardPage(t, { live: true });
-  assert.deepEqual(live.press('5').did, []);
+  live.shakaPlayer.range = { start: 300, end: 420 };
+  assert.deepEqual(live.press('5').did, ['seek 310', 'controls shown']);
+  assert.deepEqual(live.playback.seeks(), [360]);
 });
 
 test('Space after a mouse click on a control pauses; after Tab it is the control\'s', async t => {
@@ -1725,12 +1777,58 @@ test('a click on the video with the quality menu or the volume popup open closes
   assert.equal(toggles(plain), 1);
 });
 
-// A live channel whose seek range is 0 to 100 seconds, the video at `at`.
+// playback.timeline() through the real createPlayback on the fake Shaka.
+test('playback.timeline says what can be played, where playback is and how far it is buffered', async t => {
+  const live = await harness(t, { live: true });
+  live.player.range = { start: 300, end: 420 };
+  live.video.currentTime = 350;
+  live.video.buffered = { length: 2, end: i => [330, 380][i] };
+  await live.playback.start();
+  live.video.currentTime = 350;
+  assert.deepEqual({ ...live.playback.timeline() }, { live: true, start: 300, end: 420, position: 350, bufferedEnd: 380 });
+  live.video.buffered = { length: 0, end: () => 0 };
+  assert.equal(live.playback.timeline().bufferedEnd, null);
+  const vod = await harness(t);
+  vod.player.range = { start: 10, end: 100 };
+  vod.video.duration = 90; vod.video.currentTime = 12;
+  await vod.playback.start();
+  vod.video.currentTime = 12;
+  assert.deepEqual({ ...vod.playback.timeline() }, { live: false, start: 0, end: 90, position: 12, bufferedEnd: null });
+  vod.video.duration = Infinity;
+  assert.equal(vod.playback.timeline().end, 0);
+  vod.video.duration = NaN;
+  assert.equal(vod.playback.timeline().end, 0);
+});
+
+test('a seek to the edge keeps liveSync pulling back, and a seek further behind than the threshold lets it go', async t => {
+  const h = await harness(t, { live: true });
+  h.player.range = { start: 300, end: 420 };
+  await h.playback.start();
+  const rate = () => h.player.configs.at(-1).streaming.liveSync.maxPlaybackRate;
+  h.playback.seek(412);
+  assert.equal(rate(), 1.1);
+  h.playback.seek(380);
+  assert.equal(rate(), 1.0);
+});
+
+test('playback.timeline is null when it cannot say: the seek range throws, or playback is disposed', async t => {
+  const h = await harness(t, { live: true });
+  await h.playback.start();
+  assert.notEqual(h.playback.timeline(), null);
+  const range = h.player.seekRange;
+  h.player.seekRange = () => { throw new Error('no range'); };
+  assert.equal(h.playback.timeline(), null);
+  h.player.seekRange = range;
+  await h.playback.dispose();
+  assert.equal(h.playback.timeline(), null);
+});
+
+// A live channel whose seek range is 300 to 400 seconds, the video `at` seconds into it.
 async function livePage(t, at, more) {
   const pg = await pageHarness(t, more);
-  pg.shakaPlayer.range = { start: 0, end: 100 };
+  pg.shakaPlayer.range = { start: 300, end: 400 };
   pg.playback.emit({ type: 'state', state: { ...LOADING, ready: true, live: true } });
-  pg.video.currentTime = at;
+  pg.video.currentTime = 300 + at;
   pg.playback.emit({ type: 'progress' });
   return pg;
 }
@@ -1740,7 +1838,7 @@ test('the Live button seeks to the end of the seek range and shows the controls 
   assert.equal(behind.el('btn-live').style.display, '');
   behind.el('overlay').classList.add('hidden');
   behind.fire('btn-live', 'click');
-  assert.deepEqual(behind.playback.seeks(), [100]);
+  assert.deepEqual(behind.playback.seeks(), [400]);
   assert.equal(behind.el('overlay').classList.contains('hidden'), false);
   const edge = await livePage(t, 95);
   edge.el('overlay').classList.add('hidden');
@@ -1755,7 +1853,7 @@ test('the Live button seeks to the end of the seek range and shows the controls 
 });
 
 test("a live channel's progress tooltip says LIVE near the edge and how far behind beyond it", async t => {
-  const { LIVE_BEHIND_THRESHOLD } = await playbackModule;
+  const { LIVE_BEHIND_THRESHOLD } = await timelineModule;
   assert.equal(LIVE_BEHIND_THRESHOLD, 10);
   const pg = await livePage(t, 50), bar = pg.el('prog-wrap'), tip = pg.el('prog-tip');
   bar.rect = { left: 0, width: 1000 };
@@ -1769,6 +1867,50 @@ test("a live channel's progress tooltip says LIVE near the edge and how far behi
   assert.deepEqual(hover(895), ['-0:11', true]);
   assert.deepEqual(hover(1000), ['LIVE', true]);
   assert.deepEqual(hover(0), ['-1:40', true]);
+});
+
+test("a live channel's bar is drawn from its seek range, which need not start at 0", async t => {
+  const pg = await livePage(t, 25), video = pg.video;
+  const drawn = () => [pg.el('prog-fill').style.width, pg.el('prog-thumb').style.left, pg.el('prog-buf').style.width,
+    pg.el('time-disp').textContent, pg.el('prog-wrap').getAttribute('aria-valuenow'), pg.el('prog-wrap').getAttribute('aria-valuetext'),
+    pg.el('btn-live').classList.contains('behind')];
+  const progress = () => pg.playback.emit({ type: 'progress' });
+  video.buffered = { length: 1, end: () => 380 };
+  progress();
+  assert.deepEqual(drawn(), ['25%', '25%', '80%', '-1:15', '25', '-1:15', true]);
+  // Nothing buffered, a buffer beyond the end, and a position outside the range.
+  video.buffered = { length: 0, end: () => 0 };
+  progress();
+  assert.equal(pg.el('prog-buf').style.width, '0%');
+  video.buffered = { length: 1, end: () => 900 };
+  video.currentTime = 500;
+  progress();
+  assert.deepEqual([pg.el('prog-buf').style.width, pg.el('prog-fill').style.width], ['100%', '100%']);
+  video.currentTime = 200;
+  progress();
+  assert.equal(pg.el('prog-fill').style.width, '0%');
+  // At the edge the time text is empty and the indicator says LIVE.
+  video.currentTime = 395;
+  progress();
+  assert.deepEqual(drawn().slice(3), ['', '95', 'LIVE', false]);
+  // A seek range that cannot be read leaves what is drawn.
+  const before = drawn();
+  pg.shakaPlayer.seekRange = () => { throw new Error('no range'); };
+  video.currentTime = 310;
+  progress();
+  assert.deepEqual(drawn(), before);
+});
+
+test('the time text of a VOD is the position over the length', async t => {
+  const pg = await pageHarness(t);
+  pg.video.duration = 125; pg.video.currentTime = 65;
+  pg.playback.emit({ type: 'progress' });
+  assert.equal(pg.el('time-disp').textContent, '1:05 / 2:05');
+  assert.equal(pg.el('prog-wrap').getAttribute('aria-valuetext'), '1:05 / 2:05');
+  // A length that is not known reads 0:00.
+  pg.video.duration = Infinity;
+  pg.playback.emit({ type: 'progress' });
+  assert.equal(pg.el('time-disp').textContent, '1:05 / 0:00');
 });
 
 test('the progress bar reports the position as a percentage', async t => {

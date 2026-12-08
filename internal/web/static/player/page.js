@@ -1,6 +1,7 @@
 // The player page. It draws the controls from playback's events and turns the
 // viewer's input into playback calls; media work belongs to playback.mjs.
-import { createPlayback, SourceUnavailable, LIVE_BEHIND_THRESHOLD } from './playback.mjs';
+import { createPlayback, SourceUnavailable } from './playback.mjs';
+import { positionFraction, bufferFraction, timeAt, labelAt, timeDisplay } from './timeline.mjs';
 import { createSurfaceTaps } from './taps.mjs';
 import { createShortcuts } from './keys.mjs';
 const channelID   = location.pathname.split('/').filter(Boolean).pop();
@@ -373,41 +374,28 @@ btnFwd.addEventListener('click',  () => seek(+10));
 
 btnLive.addEventListener('click', () => {
   // At the live edge the button is only an indicator.
-  if (!isLive || !player || !btnLive.classList.contains('behind')) return;
-  try {
-    const sr = player.seekRange();
-    playback.seek(sr.end);
-    showControls(false);
-  } catch (_) {}
+  if (!playback || !btnLive.classList.contains('behind')) return;
+  const tl = playback.timeline();
+  if (!tl) return;
+  playback.seek(tl.end);
+  showControls(false);
 });
 
 // ── Progress ──────────────────────────────────────────────────────────────
 function refreshProgress() {
   if (dragging) return;
-  let state;
-  try {
-    state = progressState();
-  } catch (_) {
-    return;
-  }
-  const { pos, total } = state;
-  const pct = total > 0 ? Math.max(0, Math.min(1, pos / total)) : 0;
+  const tl = playback && playback.timeline();
+  if (!tl) return;
+  const pct = positionFraction(tl);
   progFill.style.width  = `${pct * 100}%`;
   progThumb.style.left  = `${pct * 100}%`;
-
-  // Buffer
-  const buf = video.buffered;
-  let bufPct = 0;
-  if (buf.length > 0 && total > 0) {
-    try {
-      const start = isLive && player ? player.seekRange().start : 0;
-      bufPct = Math.max(0, Math.min(1, (buf.end(buf.length - 1) - start) / total));
-    } catch (_) {
-      bufPct = 0;
-    }
+  progBuf.style.width = `${bufferFraction(tl) * 100}%`;
+  const display = timeDisplay(tl);
+  if (display.behind !== null) {
+    btnLive.classList.toggle('behind', display.behind);
+    nameControl(btnLive, display.behind ? '回到直播' : '直播中');
   }
-  progBuf.style.width = `${bufPct * 100}%`;
-  refreshTimeDisplay(pos, total);
+  timeDisp.textContent = display.text;
   progWrap.setAttribute('aria-valuenow', String(Math.round(pct * 100)));
   // At the live edge the time display is empty; the indicator says LIVE.
   progWrap.setAttribute('aria-valuetext', timeDisp.textContent || 'LIVE');
@@ -420,29 +408,15 @@ function progressPoint(clientX) {
   return { pct, rect };
 }
 
-function progressLabelAt(pct) {
-  if (isLive) {
-    if (!player) return '';
-    const sr = player.seekRange();
-    const target = sr.start + pct * (sr.end - sr.start);
-    const behind = Math.max(0, sr.end - target);
-    return behind <= LIVE_BEHIND_THRESHOLD ? 'LIVE' : `-${fmt(Math.round(behind))}`;
-  }
-  const duration = Number.isFinite(video.duration) ? video.duration : 0;
-  return fmt(pct * duration);
-}
-
 function updateProgressTooltip(clientX) {
   const point = progressPoint(clientX);
   if (!point) return;
-  try {
-    const label = progressLabelAt(point.pct);
-    if (!label) return;
-    progressHoverX = clientX;
-    progTip.textContent = label;
-    progTip.style.left = `${point.pct * 100}%`;
-    progTip.classList.add('show');
-  } catch (_) {}
+  const tl = playback && playback.timeline();
+  if (!tl) return;
+  progressHoverX = clientX;
+  progTip.textContent = labelAt(tl, point.pct);
+  progTip.style.left = `${point.pct * 100}%`;
+  progTip.classList.add('show');
 }
 
 function refreshProgressTooltip() {
@@ -454,64 +428,12 @@ function hideProgressTooltip() {
   progTip.classList.remove('show');
 }
 
-function progressState() {
-  if (isLive) {
-    if (!player) return { pos: 0, total: 0 };
-    const sr = player.seekRange();
-    const total = Math.max(0, sr.end - sr.start);
-    const pos = Math.max(0, Math.min(total, video.currentTime - sr.start));
-    return { pos, total };
-  }
-  return { pos: video.currentTime, total: video.duration || 0 };
-}
-
-function refreshTimeDisplay(pos, total) {
-  if (isLive) {
-    let behind;
-    try {
-      behind = Math.max(0, player.seekRange().end - video.currentTime);
-    } catch (_) {
-      return;
-    }
-    // The same threshold decides whether liveSync may pull playback back to
-    // the edge, so "behind" on screen means liveSync has let go.
-    const atEdge = behind <= LIVE_BEHIND_THRESHOLD;
-    btnLive.classList.toggle('behind', !atEdge);
-    nameControl(btnLive, atEdge ? '直播中' : '回到直播');
-    timeDisp.textContent = atEdge ? '' : `-${fmt(Math.round(behind))}`;
-    return;
-  }
-  timeDisp.textContent = `${fmt(pos)} / ${fmt(total)}`;
-}
-
-function fmt(s) {
-  if (!isFinite(s) || isNaN(s)) return '0:00';
-  s = Math.floor(s);
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const sec = s % 60;
-  return h > 0
-    ? `${h}:${String(m).padStart(2,'0')}:${String(sec).padStart(2,'0')}`
-    : `${m}:${String(sec).padStart(2,'0')}`;
-}
-
 // Seeks to a fraction of what can be played: the seek range of a live channel,
 // the duration of a VOD. Reports whether it could.
 function seekToFraction(pct) {
-  if (!playback) return false;
-  if (isLive) {
-    if (!player) return false;
-    try {
-      const sr = player.seekRange();
-      playback.seek(sr.start + pct * (sr.end - sr.start));
-    } catch (err) {
-      console.warn('[progress seek failed]', err);
-      return false;
-    }
-  } else {
-    const duration = Number.isFinite(video.duration) ? video.duration : 0;
-    playback.seek(pct * duration);
-  }
+  const tl = playback && playback.timeline();
+  if (!tl) return false;
+  playback.seek(timeAt(tl, pct));
   return true;
 }
 
@@ -996,8 +918,7 @@ const SHORTCUT_ACTIONS = {
   pip() { togglePip(); },
   closeMenu() { setQualityMenuOpen(false); },
   seekTo(tenths) {
-    if (isLive) return;
-    if (playback) playback.seek((video.duration || 0) * (tenths / 10));
+    seekToFraction(tenths / 10);
     showControls(false);
   },
 };
