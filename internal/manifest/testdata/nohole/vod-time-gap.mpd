@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<MPD xmlns:cenc="urn:mpeg:cenc:2013" xmlns:mspr="urn:microsoft:playready" xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT560S" minBufferTime="PT2S" profiles="urn:mpeg:dash:profile:isoff-live:2011">
+  <BaseURL>https://gw.example.com/</BaseURL>
+  <Period start="PT0S" id="p0">
+    <AdaptationSet mimeType="video/mp4" contentType="video">
+      <Representation id="v0" width="640" height="360" bandwidth="800000" codecs="avc1.64001f">
+        <SegmentTemplate timescale="90000" media="v1/channels/ch1/segments/p0/v0/$Number%09d$.m4s" initialization="v1/channels/ch1/init/p0/v0.mp4" startNumber="1">
+          <SegmentTimeline>
+            <S t="0" d="180000" r="3"/>
+            <S t="1260000" d="180000" r="5"/>
+          </SegmentTimeline>
+        </SegmentTemplate>
+      </Representation>
+      <Representation id="v1" width="320" height="180" bandwidth="400000" codecs="avc1.64001f">
+        <SegmentTemplate duration="180000" timescale="90000" media="v1/channels/ch1/segments/p0/v1/$Number%09d$.m4s" initialization="v1/channels/ch1/init/p0/v1.mp4" startNumber="1" presentationTimeOffset="9000"/>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet mimeType="audio/mp4" contentType="audio">
+      <Representation id="a0" bandwidth="128000" codecs="mp4a.40.2">
+        <SegmentTemplate timescale="48000" media="v1/channels/ch1/segments/p0/a0/$Number%09d$.m4s" initialization="v1/channels/ch1/init/p0/a0.mp4" startNumber="1">
+          <SegmentTimeline>
+            <S t="0" d="96000" r="3"/>
+            <S t="924000" d="96000" r="5"/>
+          </SegmentTimeline>
+        </SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet mimeType="application/mp4" contentType="text" lang="en">
+      <Representation id="t0" bandwidth="1000" codecs="wvtt">
+        <SegmentTemplate timescale="1000" media="v1/channels/ch1/segments/p0/t0/$Number%09d$.m4s" initialization="v1/channels/ch1/init/p0/t0.mp4" startNumber="1">
+          <SegmentTimeline>
+            <S t="0" d="2000" r="3"/>
+            <S t="548000" d="2000" r="5"/>
+          </SegmentTimeline>
+        </SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>
