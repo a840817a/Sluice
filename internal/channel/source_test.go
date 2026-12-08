@@ -94,7 +94,7 @@ func TestAwaitStaticOriginAsksTheSource(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			src := &fakeSource{}
 			src.finished.Store(true)
-			rt := newRuntime("c", Config{}, &ingestPipeline{source: src, progress: progress.New()})
+			rt := completeRuntime(t, "c", Config{}, withSource(src), withProgress(progress.New()))
 			rt.modes.begin(ModeLive, tc.suppressed, 0)
 			ctx, cancel := context.WithTimeout(context.Background(), 3*staticOriginPollInterval)
 			defer cancel()
@@ -110,13 +110,13 @@ func TestAwaitStaticOriginAsksTheSource(t *testing.T) {
 
 func TestStatusReportsTheSourceStatus(t *testing.T) {
 	want := &SourceStatus{EndedTargets: 2, PollTargets: 3}
-	rt := newRuntime("c", Config{}, &ingestPipeline{index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), source: &fakeSource{status: want}})
+	rt := completeRuntime(t, "c", Config{}, withSource(&fakeSource{status: want}))
 	if got := buildStatus(rt).Source; got != want {
 		t.Errorf("status source = %+v, want %+v", got, want)
 	}
-	rt.Source = nil
+	rt.Source = &fakeSource{}
 	if got := buildStatus(rt).Source; got != nil {
-		t.Errorf("status source without a Source = %+v, want nil", got)
+		t.Errorf("status source of a source that knows nothing = %+v, want nil", got)
 	}
 }
 
@@ -150,7 +150,7 @@ func TestStatusListsPeriodsInTimelineOrder(t *testing.T) {
 	}
 	w := dashingest.NewWatcher(gocfg.Config{}, "c", nil, ci, nil)
 	w.Description().Accept(nil, &imdp.ParsedMPD{Periods: []*imdp.ParsedPeriod{{ID: "c"}, {ID: "a"}, {ID: "b"}}}, nil, time.Now())
-	rt := newRuntime("c", Config{}, &ingestPipeline{index: ci, watcher: w})
+	rt := completeRuntime(t, "c", Config{}, withIndex(ci), withWatcher(w))
 
 	for i := 0; i < 10; i++ { // map order varies run to run
 		var got []string

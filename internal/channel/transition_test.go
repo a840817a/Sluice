@@ -1,7 +1,6 @@
 package channel
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"sync"
@@ -10,9 +9,7 @@ import (
 
 	gocfg "github.com/a840817a/sluice/internal/config"
 	"github.com/a840817a/sluice/internal/dashingest"
-	"github.com/a840817a/sluice/internal/index"
 	imdp "github.com/a840817a/sluice/internal/mpd"
-	"github.com/a840817a/sluice/internal/progress"
 )
 
 // registerRuntime puts a minimal running channel into the manager without going
@@ -20,15 +17,7 @@ import (
 // A source snapshot supplies the required restart artifacts without network I/O.
 func registerRuntime(t *testing.T, m *Manager, id string, mode ChannelMode) *channelRuntime {
 	t.Helper()
-	_, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-
-	rt := newRuntime(id, Config{}, &ingestPipeline{
-		index:    index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}),
-		progress: progress.New(),
-	})
-	rt.cancel = cancel
-	rt.ingest = &fakeIngest{}
+	rt := completeRuntime(t, id, Config{})
 	rt.watcher = dashingest.NewWatcher(m.gwCfg, id, nil, rt.liveIndex, nil)
 	rt.Source = dashSource{rt.watcher}
 	seedVODSource(t, rt)

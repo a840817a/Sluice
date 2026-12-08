@@ -23,7 +23,7 @@ func TestHandleSegmentPathFollowsTheVODIndex(t *testing.T) {
 	vod := index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})
 	indextest.Publish(t, vod, indextest.Segs(ref, pathed(1), pathed(2))...)
 
-	rt := newRuntime("c", Config{}, &ingestPipeline{index: live})
+	rt := completeRuntime(t, "c", Config{}, withIndex(live))
 	rt.vod.setIndex(vod)
 	h := &Handle{rt: rt}
 

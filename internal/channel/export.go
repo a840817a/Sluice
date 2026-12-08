@@ -132,7 +132,7 @@ func (m *Manager) holdForExport(ctx context.Context, job export.Job, run func(co
 	}
 	defer rt.wg.Done()
 
-	jobCtx, cancel := context.WithCancel(lifecycleContext(rt))
+	jobCtx, cancel := context.WithCancel(rt.lifecycleCtx)
 	defer cancel()
 	defer context.AfterFunc(ctx, cancel)()
 

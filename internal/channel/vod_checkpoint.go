@@ -30,7 +30,7 @@ func (v vodAsset) checkpointMedia(rt *channelRuntime) []string {
 		return []string{fmt.Sprintf("checkpoint media: %v", err)}
 	}
 	var warnings []string
-	if rt.Source != nil && rt.Source.PersistsSegmentMeta() {
+	if rt.Source.PersistsSegmentMeta() {
 		// Group in-memory segments by their representation directory once;
 		// scanning every retained segment for every directory makes a
 		// many-representation HLS asset quadratic at precisely the point it

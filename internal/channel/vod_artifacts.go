@@ -51,10 +51,7 @@ func (v vodAsset) dir(channelID string) string { return store.ChannelDir(v.dataD
 // served from the in-memory index either way, and only a later restart
 // depends on these files.
 func (v vodAsset) checkpointSource(rt *channelRuntime, snapshot index.Snapshot) []string {
-	if rt.Source == nil {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(lifecycleContext(rt), keyCheckpointTimeout)
+	ctx, cancel := context.WithTimeout(rt.lifecycleCtx, keyCheckpointTimeout)
 	defer cancel()
 	return rt.Source.Checkpoint(ctx, snapshot)
 }

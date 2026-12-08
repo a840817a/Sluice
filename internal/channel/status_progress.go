@@ -57,12 +57,10 @@ type ProgressStats struct {
 	LastSegmentError *progress.ErrorRecord `json:"last_segment_error,omitempty"`
 }
 
-// buildProgress snapshots a runtime's counters. Returns nil when the channel has
-// none, which keeps the field absent for a channel that is not running.
+// buildProgress snapshots a running channel's counters, broker and queue
+// depth. buildStatus is only reached for a running channel; a stopped one's
+// status carries no progress because it never gets here.
 func buildProgress(rt *channelRuntime) *ProgressStats {
-	if rt.Progress == nil {
-		return nil
-	}
 	snap := rt.Progress.Snapshot()
 
 	ps := &ProgressStats{
@@ -82,10 +80,8 @@ func buildProgress(rt *channelRuntime) *ProgressStats {
 		t := snap.LastSegmentAt
 		ps.LastSegmentAt = &t
 	}
-	if rt.Broker != nil {
-		ps.QueueDepth = rt.Broker.Len()
-		ps.SegmentsDropped = rt.Broker.Dropped()
-	}
+	ps.QueueDepth = rt.Broker.Len()
+	ps.SegmentsDropped = rt.Broker.Dropped()
 	if eta, ok := snap.ETA(); ok {
 		secs := eta.Seconds()
 		ps.ETASeconds = &secs

@@ -315,7 +315,7 @@ func TestExportDoesNotDeadlockDeleteOrStopAll(t *testing.T) {
 					// wait group here, so only the export is joined by Stop.
 					go func() {
 						defer close(convDone)
-						_ = rt.media.exclusive(lifecycleContext(rt), func() error { ran.Store(true); return nil })
+						_ = rt.media.exclusive(rt.lifecycleCtx, func() error { ran.Store(true); return nil })
 					}()
 				} else {
 					// The lock is held by someone who is not joined by Stop

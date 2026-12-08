@@ -46,7 +46,7 @@ func TestServingResolvesIndex(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			rt := newRuntime("c", Config{}, &ingestPipeline{index: live})
+			rt := completeRuntime(t, "c", Config{}, withIndex(live))
 			driveMode(t, rt, tc.mode)
 			if tc.vodIndex != nil {
 				rt.vod.setIndex(tc.vodIndex)
@@ -65,7 +65,7 @@ func TestServingResolvesIndex(t *testing.T) {
 // Serving().Mode sees the same mode the lifecycle reached.
 func TestServingCarriesMode(t *testing.T) {
 	for _, mode := range []ChannelMode{ModeLive, ModeTransitioning, ModeVOD, ModeStaticIngesting, ModeVODFailed} {
-		rt := newRuntime("", Config{}, &ingestPipeline{index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})})
+		rt := completeRuntime(t, "", Config{})
 		driveMode(t, rt, mode)
 
 		if got := rt.Serving().Mode; got != mode {
@@ -78,7 +78,7 @@ func TestServingCarriesMode(t *testing.T) {
 // configuration that asked for it.
 func TestServingCapabilities(t *testing.T) {
 	t.Run("dash source serves dash and no keys", func(t *testing.T) {
-		rt := newRuntime("", Config{}, &ingestPipeline{index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})})
+		rt := completeRuntime(t, "", Config{})
 		sv := rt.Serving()
 
 		if sv.IsHLSSource {
@@ -95,7 +95,7 @@ func TestServingCapabilities(t *testing.T) {
 	t.Run("mpeg-ts hls source cannot serve dash", func(t *testing.T) {
 		// A zero Watcher has not discovered fMP4 segments, which is exactly the
 		// MPEG-TS case: serving it as DASH would require remuxing.
-		rt := newRuntime("", Config{}, &ingestPipeline{index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{}), hls: &hlsingest.Watcher{}})
+		rt := completeRuntime(t, "", Config{}, withHLS(&hlsingest.Watcher{}, nil))
 		sv := rt.Serving()
 
 		if !sv.IsHLSSource {
@@ -113,7 +113,7 @@ func TestServingCapabilities(t *testing.T) {
 // Serving is a value: reading it must not leave the caller holding something
 // that changes when the channel does.
 func TestServingIsASnapshot(t *testing.T) {
-	rt := newRuntime("c", Config{}, &ingestPipeline{index: index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})})
+	rt := completeRuntime(t, "c", Config{})
 	rt.setConfig(Config{Title: "before"})
 	rt.setStaticIngestStart(time.Unix(100, 0))
 

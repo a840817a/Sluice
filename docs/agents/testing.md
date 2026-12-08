@@ -205,6 +205,12 @@ release the manager lock before waiting, or every HTTP handler stalls.
 
 ## Fixtures and flakes
 
+- A channel test gets its runtime from `completeRuntime`
+  (`internal/channel/manager_test_helpers_test.go`; options replace the one
+  piece the test is about) or, for the real thing, from `startForTest`. Do not
+  hand-build an `ingestPipeline`: production code does not nil-check a
+  runtime's source, counters, broker or lifecycle context, so a half-made
+  runtime panics.
 - The DASH origin fixtures (`startClearDASHOrigin` and friends) exist twice, in
   `internal/httpapi` and `cmd/gateway`, because test files cannot be imported.
   A wire-format change must update both.
