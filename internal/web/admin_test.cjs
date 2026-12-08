@@ -266,8 +266,8 @@ function overlayPage() {
   };
   [['addOverlay', { field: true }], ['editOverlay', { field: true }], ['deleteOverlay', { safe: true }],
     ['confirmOverlay', { safe: true }], ['exportOverlay', {}]].forEach(([id, o]) => overlay(id, o));
+  // Loading the file adds its document listeners.
   const overlayNs = domHarness('overlay.js', { document });
-  overlayNs.initOverlays();
   const dispatch = (type, event) => (listeners[type] || []).forEach(fn => fn(event));
   return {
     document, shell, msg, overlays, overlay, onPage, focusable, log, listeners, overlayNs,
@@ -934,9 +934,16 @@ function exportsDom({ page = overlayPage() } = {}) {
   const request = name => (...args) => { const d = deferred(); calls.push({ name, args, ...d }); return d.promise; };
   Object.entries(cardTemplates(html)).forEach(([id, tpl]) => nodes.set(id, tpl));
   nodes.set('exportOverlay', page.overlays.exportOverlay);
-  // index.html gives the 影像 select data-autofocus: the drawer opens on it.
-  assert.match(html, /<select id="exportVideo"[^>]* data-autofocus/);
-  page.overlays.exportOverlay.safe = page.focusable(node('exportVideo'), 'exportVideo', page.overlays.exportOverlay);
+  // The drawer opens on its close button, which index.html marks with
+  // data-autofocus, and not on a control of the form: Enter on the 影像
+  // select submits the form, so a second Enter after the one that opened the
+  // drawer would start an Export.
+  const exportMarkup = html.slice(html.indexOf('id="exportOverlay"'), html.indexOf('</form>', html.indexOf('id="exportForm"')));
+  assert.deepEqual([...exportMarkup.matchAll(/<(\w+)\b[^>]*\bdata-autofocus/g)].map(m => m[0].replace(/\s+/g, ' ')),
+    ['<button type="button" class="btn btn-icon" data-action="close-export" title="關閉" aria-label="關閉" data-autofocus']);
+  assert.ok(exportMarkup.indexOf('data-autofocus') < exportMarkup.indexOf('id="exportForm"'), 'the focused control is outside the form');
+  const closeButton = page.focusable(fakeEl('button'), 'exportClose', page.overlays.exportOverlay);
+  page.overlays.exportOverlay.safe = closeButton;
   const document = Object.assign(Object.create(page.document), { getElementById: node, createElement: fakeEl });
   const api = {
     preflightExport: request('preflight'), startExport: request('start'),
@@ -960,7 +967,7 @@ function exportsDom({ page = overlayPage() } = {}) {
   ctx.configure({ message: (...a) => messages.push(a), changed() {} });
   ctx.initExports();
   const change = () => node('exportForm').listeners.change();
-  return { ctx, page, cards, list, node, calls, messages, change, dialog,
+  return { ctx, page, cards, list, node, calls, messages, change, dialog, closeButton,
     submit: () => node('exportForm').listeners.submit({ preventDefault() {} }) };
 }
 
@@ -2062,7 +2069,7 @@ test('each overlay opens on top with focus in place, and Escape and a click on i
       after: async () => { assert.equal(await pending, false, 'the dialog answers no'); },
     },
     exportOverlay: {
-      open: () => exp.ctx.openExport('ch'), focus: () => exp.node('exportVideo'),
+      open: () => exp.ctx.openExport('ch'), focus: () => exp.closeButton,
       after: async () => {
         exp.calls[exp.calls.length - 1].resolve(answer());
         await new Promise(r => setImmediate(r));
@@ -2095,7 +2102,7 @@ test('Escape closes one overlay at a time, the Export drawer under an edit drawe
   assert.deepEqual(page.openIds(), ['editOverlay', 'exportOverlay']);
   page.press('Escape');
   assert.deepEqual(page.openIds(), ['exportOverlay'], 'one Escape closes only the edit drawer');
-  assert.equal(page.document.activeElement, exp.node('exportVideo'), 'and the Export drawer has focus again');
+  assert.equal(page.document.activeElement, exp.closeButton, 'and the Export drawer has focus again');
   page.press('Escape');
   assert.deepEqual(page.openIds(), []);
 });

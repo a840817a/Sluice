@@ -63,14 +63,14 @@ export function closeOverlay(el) {
   if (wasTop && back && back.isConnected && typeof back.focus === 'function') back.focus();
 }
 
-/** Wires Escape and the backdrop click for every overlay. Call once. */
-export function initOverlays() {
-  document.addEventListener('keydown', e => {
-    const on = top();
-    if (e.key === 'Escape' && on) on.dismiss();
-  });
-  document.addEventListener('click', e => {
-    const on = top();
-    if (on && e.target === on.el) on.dismiss();
-  });
-}
+// Escape and a click on the backdrop act on the top overlay and no other. The
+// listeners are added when this file loads, which the first user's import
+// does: there is nothing to call, so nothing to forget or to call twice.
+document.addEventListener('keydown', e => {
+  const on = top();
+  if (e.key === 'Escape' && on) on.dismiss();
+});
+document.addEventListener('click', e => {
+  const on = top();
+  if (on && e.target === on.el) on.dismiss();
+});
