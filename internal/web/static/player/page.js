@@ -376,9 +376,11 @@ btnLive.addEventListener('click', () => {
   // At the live edge the button is only an indicator.
   if (!playback || !btnLive.classList.contains('behind')) return;
   const tl = playback.timeline();
-  if (!tl) return;
-  playback.seek(tl.end);
-  showControls(false);
+  if (!tl || !tl.live) return;
+  try {
+    playback.seek(tl.end);
+    showControls(false);
+  } catch (_) {}
 });
 
 // ── Progress ──────────────────────────────────────────────────────────────
@@ -433,7 +435,12 @@ function hideProgressTooltip() {
 function seekToFraction(pct) {
   const tl = playback && playback.timeline();
   if (!tl) return false;
-  playback.seek(timeAt(tl, pct));
+  try {
+    playback.seek(timeAt(tl, pct));
+  } catch (err) {
+    console.warn('[progress seek failed]', err);
+    return false;
+  }
   return true;
 }
 

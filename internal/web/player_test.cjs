@@ -546,7 +546,7 @@ async function pageHarness(t, {
         // and the live flag of the last state event. No rule of the bar.
         timeline() {
           try {
-            const range = playbackLive ? players[0].seekRange() : { start: 0, end: Number.isFinite(video.duration) ? video.duration : 0 };
+            const range = playbackLive ? players[0].seekRange() : { start: 0, end: video.duration };
             const buffered = video.buffered;
             return { live: playbackLive, start: range.start, end: range.end, position: video.currentTime,
               bufferedEnd: buffered.length ? buffered.end(buffered.length - 1) : null };
@@ -1229,6 +1229,13 @@ test('Home and End on the progress bar go to the start and the end of what can b
   pg.shakaPlayer.seekRange = () => { throw new Error('no range'); };
   assert.equal(press('End'), true);
   assert.deepEqual([take(), shown()], [[], false]);
+  // A seek playback cannot make is logged, and the controls stay as they were.
+  const refused = await livePage(t, 50);
+  Object.defineProperty(refused.video, 'currentTime', { get: () => 350, set() { throw new Error('refused'); } });
+  refused.el('overlay').classList.add('hidden');
+  assert.equal(refused.fire('prog-wrap', 'keydown', keydown('Home')).defaultPrevented, true);
+  assert.equal(refused.el('overlay').classList.contains('hidden'), true);
+  assert.deepEqual(refused.warnings.map(w => w[0]), ['[progress seek failed]']);
   // With nothing loaded the key is still the bar's, and nothing else happens.
   const none = await pageHarness(t, { supported: false });
   none.el('overlay').classList.add('hidden');
@@ -1845,11 +1852,21 @@ test('the Live button seeks to the end of the seek range and shows the controls 
   edge.fire('btn-live', 'click');
   assert.deepEqual(edge.playback.seeks(), []);
   assert.equal(edge.el('overlay').classList.contains('hidden'), true);
+  // A seek playback cannot make leaves the page as it was.
+  const refused = await livePage(t, 60);
+  Object.defineProperty(refused.video, 'currentTime', { get: () => 360, set() { throw new Error('refused'); } });
+  refused.el('overlay').classList.add('hidden');
+  refused.fire('btn-live', 'click');
+  assert.equal(refused.el('overlay').classList.contains('hidden'), true);
   // On VOD the button is not displayed.
   const vod = await pageHarness(t);
   assert.equal(vod.el('btn-live').style.display, 'none');
   behind.playback.emit({ type: 'state', state: { ...LOADING, ready: true, live: false } });
   assert.equal(behind.el('btn-live').style.display, 'none');
+  // The hidden button of a channel that became VOD seeks nowhere, whatever it last showed.
+  assert.equal(behind.el('btn-live').classList.contains('behind'), true);
+  behind.fire('btn-live', 'click');
+  assert.deepEqual(behind.playback.seeks(), [400]);
 });
 
 test("a live channel's progress tooltip says LIVE near the edge and how far behind beyond it", async t => {
@@ -1867,6 +1884,12 @@ test("a live channel's progress tooltip says LIVE near the edge and how far behi
   assert.deepEqual(hover(895), ['-0:11', true]);
   assert.deepEqual(hover(1000), ['LIVE', true]);
   assert.deepEqual(hover(0), ['-1:40', true]);
+  // A seek range that cannot be read shows no tooltip.
+  pg.fire(bar, 'pointerleave', { pointerType: 'mouse' });
+  assert.equal(tip.classList.contains('show'), false);
+  pg.shakaPlayer.seekRange = () => { throw new Error('no range'); };
+  pg.fire(bar, 'pointerenter', { pointerType: 'mouse', clientX: 500 });
+  assert.equal(tip.classList.contains('show'), false);
 });
 
 test("a live channel's bar is drawn from its seek range, which need not start at 0", async t => {
