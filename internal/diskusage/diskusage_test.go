@@ -297,6 +297,35 @@ func TestSpaceGauges(t *testing.T) {
 	}
 }
 
+// RefreshSpace hands the listener each reading, a failed one with its error,
+// and a walk's own reading reaches it too.
+func TestRefreshSpaceTellsTheListener(t *testing.T) {
+	f := newFixture(t)
+	type reading struct {
+		free uint64
+		err  error
+	}
+	var got []reading
+	f.tracker.SetOnSpace(func(free uint64, err error) { got = append(got, reading{free, err}) })
+
+	f.tracker.RefreshSpace()
+	unsupported := errors.New("unsupported")
+	f.tracker.SetSpace(func(string) (uint64, uint64, error) { return 0, 0, unsupported })
+	f.tracker.RefreshSpace()
+	f.tracker.SetSpace(func(string) (uint64, uint64, error) { return 7, 100, nil })
+	f.tracker.WalkAll()
+
+	want := []reading{{40, nil}, {0, unsupported}, {7, nil}}
+	if len(got) != len(want) {
+		t.Fatalf("listener heard %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("reading %d = %v, want %v", i, got[i], want[i])
+		}
+	}
+}
+
 func eventually(t *testing.T, what string, ok func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)

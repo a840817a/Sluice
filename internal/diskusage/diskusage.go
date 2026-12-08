@@ -70,6 +70,8 @@ type Tracker struct {
 	space      SpaceFunc
 	// spaceEvery is how often the filesystem gauges are refreshed.
 	spaceEvery time.Duration
+	// onSpace, when set, is handed every reading of the space, failed or not.
+	onSpace func(free uint64, err error)
 
 	mu      sync.Mutex
 	dirs    map[string]*entry
@@ -111,6 +113,15 @@ func New(dataDir string, configured func() []string, isChannel func(string) bool
 func (t *Tracker) SetSpace(space SpaceFunc) {
 	t.mu.Lock()
 	t.space = space
+	t.mu.Unlock()
+}
+
+// SetOnSpace sets a function that is handed every reading of the filesystem's
+// space, with the error of one that failed, on the goroutine that took it. It
+// must return quickly and must not call the Tracker.
+func (t *Tracker) SetOnSpace(onSpace func(free uint64, err error)) {
+	t.mu.Lock()
+	t.onSpace = onSpace
 	t.mu.Unlock()
 }
 
@@ -361,15 +372,24 @@ func unpublish(name string) {
 	metrics.ChannelDiskBytes.DeleteLabelValues(name, "exports")
 }
 
+// RefreshSpace reads the filesystem's space now, sets the gauges and hands
+// the reading to the function SetOnSpace set.
+func (t *Tracker) RefreshSpace() { t.refreshSpace() }
+
 // refreshSpace sets the filesystem gauges. It leaves them alone when the
 // space is unknown.
 func (t *Tracker) refreshSpace() {
 	free, total, err := t.spaceFunc()(t.dataDir)
-	if err != nil {
-		return
+	if err == nil {
+		metrics.DataDirFreeBytes.Set(float64(free))
+		metrics.DataDirTotalBytes.Set(float64(total))
 	}
-	metrics.DataDirFreeBytes.Set(float64(free))
-	metrics.DataDirTotalBytes.Set(float64(total))
+	t.mu.Lock()
+	onSpace := t.onSpace
+	t.mu.Unlock()
+	if onSpace != nil {
+		onSpace(free, err)
+	}
 }
 
 // measure sums the regular files under dir. A symlink is not followed, and a
