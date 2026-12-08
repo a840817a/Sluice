@@ -1,5 +1,5 @@
 // Run with: node --test internal/web/admin_test.cjs
-const { before, test } = require('node:test');
+const { afterEach, before, test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 // The names the Go side defines and this page must handle: modes, actions,
@@ -7,18 +7,193 @@ const fs = require('node:fs');
 // test TestAdminNames derives the file from the code; refresh it with the
 // command that test prints.
 const names = JSON.parse(fs.readFileSync(`${__dirname}/../httpapi/testdata/admin-names.json`, 'utf8'));
-// The modules tests import natively, loaded once before any test runs.
+// ── Data that stands for what the Go side sends or receives ─────────────────
+//
+// named(type, value) holds test data to the JSON field names the names file
+// lists under `types`. A type word is a struct's name, `[]T` or `map[string]T`.
+//
+//  - Every key of a struct value, at any depth, must be a field of its type:
+//    a fixture cannot invent a name.
+//  - Reading a key that is not a field of the type throws: code under test
+//    cannot read a name Go does not send. A struct, list or map that a field
+//    holds comes back wrapped the same way, so the check follows nesting.
+//
+// Only names are checked, not the types or values of fields. A failure is also
+// recorded in `violations`, and the afterEach below fails the test for it:
+// the UI catches errors in places (a submit, a preflight), and one of them
+// would otherwise vanish into an error message the test does not look at.
+const violations = [];
+// What the UI itself adds to a type's data, which Go does not send: type →
+// { name: why }. Every entry must be read or present in test data at least
+// once, and must not be a field Go has (the last test of this file).
+const UI_ONLY = {
+  errorBody: {
+    status: 'api.js puts the HTTP status on the Error it throws for an error body (ApiError.status); startFailure and pollReason read it',
+  },
+};
+const uiOnlyUsed = new Set();
+const namedProxies = new WeakMap(); // proxy → the type word it checks
+const fail = message => { violations.push(message); throw new Error(message); };
+// Keys any object answers (constructor, toString...) and the ones the runtime
+// asks of anything it awaits or serialises.
+const passesCheck = key => typeof key === 'symbol' || key in Object.prototype || key === 'then' || key === 'toJSON';
+const structFields = type => {
+  const fields = names.types[type];
+  if (!fields) throw new Error(`the names file has no type ${type}`);
+  return fields;
+};
+const isStruct = type => !(type === 'string' || type === 'number' || type === 'bool' || type.startsWith('[]') || type.startsWith('map[string]'));
+// An allowed UI-only name of a struct type, noted as used.
+const uiOnly = (type, key) => {
+  if (!UI_ONLY[type] || !(key in UI_ONLY[type])) return false;
+  uiOnlyUsed.add(`${type}.${key}`);
+  return true;
+};
+
+// Checks every key of value, to any depth, against type.
+function validate(type, value) {
+  if (value === null || typeof value !== 'object') return;
+  if (type.startsWith('[]')) {
+    if (!Array.isArray(value)) fail(`${type} is not a list`);
+    value.forEach(item => validate(type.slice(2), item));
+  } else if (type.startsWith('map[string]')) {
+    Object.keys(value).forEach(key => validate(type.slice(11), value[key]));
+  } else if (isStruct(type)) {
+    const fields = structFields(type);
+    for (const key of Object.keys(value)) {
+      if (key in fields) validate(fields[key], value[key]);
+      else if (!uiOnly(type, key)) fail(`${type} has no field ${key}`);
+    }
+  }
+}
+
+function named(type, value) {
+  if (value === null || typeof value !== 'object') return value;
+  if (namedProxies.get(value) === type) return value;
+  validate(type, value);
+  let proxy;
+  if (type.startsWith('[]')) {
+    const elem = type.slice(2);
+    proxy = new Proxy(value, {
+      get: (target, key) => (typeof key === 'string' && /^\d+$/.test(key) ? named(elem, target[key]) : Reflect.get(target, key)),
+    });
+  } else if (type.startsWith('map[string]')) {
+    const elem = type.slice(11);
+    proxy = new Proxy(value, {
+      get: (target, key) => (typeof key === 'string' && !passesCheck(key) ? named(elem, target[key]) : Reflect.get(target, key)),
+    });
+  } else if (isStruct(type)) {
+    const fields = structFields(type);
+    proxy = new Proxy(value, {
+      get(target, key) {
+        if (passesCheck(key)) return Reflect.get(target, key);
+        if (key in fields) return named(fields[key], target[key]);
+        if (uiOnly(type, key)) return target[key];
+        return fail(`${type} has no field ${key}`);
+      },
+    });
+  } else {
+    return value;
+  }
+  namedProxies.set(proxy, type);
+  return proxy;
+}
+
+// A function that holds its arguments (a type word each, or null for one that
+// is not Go data) and its answer to named().
+const checked = (fn, argTypes, ret) => (...args) => {
+  const answer = fn(...args.map((a, i) => (argTypes[i] ? named(argTypes[i], a) : a)));
+  return ret ? named(ret, answer) : answer;
+};
+// A copy of a module namespace in which the listed functions are checked.
+// spec: name → [argument types, answer type], or name → fn => replacement.
+function checkedNamespace(ns, spec) {
+  const out = { ...ns };
+  for (const [name, how] of Object.entries(spec)) {
+    if (typeof ns[name] !== 'function') throw new Error(`${name} is not a function of the module`);
+    out[name] = typeof how === 'function' ? how(ns[name]) : checked(ns[name], how[0], how[1]);
+  }
+  return out;
+}
+
+// The names an api.js call rejects with: the error body's code, field and
+// item, and the status api.js adds. The fake api's rejections stand for them.
+const checkError = err => {
+  const props = {};
+  for (const key of Object.keys(err)) props[key] = err[key];
+  named('errorBody', props);
+};
+// The promise a fake api call gives the code under test: the answer or the
+// rejection of promise, checked as the call's answer type.
+function answerOf(promise, type) {
+  return promise.then(value => named(type, value), err => { checkError(err); throw err; });
+}
+// A body the UI sent, checked against the call's request type. The call is
+// made inside the UI's own try/catch, so a failure is left to afterEach.
+function bodyOf(type, body) {
+  try { named(type, body); } catch { /* recorded in violations */ }
+}
+// The request and answer types the names file gives an admin API call.
+const endpoint = (method, path) => {
+  const row = names.endpoints.find(e => e.method === method && e.path === path);
+  if (!row) throw new Error(`the names file has no endpoint ${method} ${path}`);
+  return row;
+};
+const PREFLIGHT = endpoint('POST', '/admin/api/channels/{channelID}/exports/preflight');
+const START = endpoint('POST', '/admin/api/channels/{channelID}/exports');
+const CANCEL = endpoint('POST', '/admin/api/exports/{exportID}/cancel');
+const CREATE = endpoint('POST', '/admin/api/channels');
+const UPDATE = endpoint('PUT', '/admin/api/channels/{channelID}');
+const KEYS = endpoint('POST', '/admin/api/channels/{channelID}/keys');
+
+afterEach(() => {
+  const found = violations.splice(0);
+  assert.deepEqual(found, [], 'test data or code under test used a name the Go side does not have');
+});
+
+// The modules tests import natively, loaded once before any test runs, with
+// the entry points that take Go data checked (checkedNamespace). The real
+// modules hand each other what they were given, so the data stays checked as
+// it travels down.
 // What cards.js imports: the real view modules (set below, once loaded), and a
 // fake api for the file URL.
 const cardsImports = { './api.js': { exportFileURL: id => `/admin/api/exports/${id}/file` } };
 let fmt, cardViewModule, cardView, channelForm, dashboard, exportDrawer;
 before(async () => {
-  fmt = await import('./static/admin/js/format.mjs');
-  cardViewModule = await import('./static/admin/js/card-view.mjs');
+  fmt = checkedNamespace(await import('./static/admin/js/format.mjs'), {
+    trackSpec: [['TrackStats']], reasonText: [['Reason']], exportErrorText: [['Failure']],
+    exportActive: [['Job']], exportPercent: [['Job']], exportLine: [['Job']], holeRanges: [['Hole']],
+    repOptionLabel: [['RepOption']], includedText: [['IncludedTrack']],
+  });
+  cardViewModule = checkedNamespace(await import('./static/admin/js/card-view.mjs'), {
+    cardView: [[null, 'PublicConfig', 'ChannelStatus', '[]Job']], trackRowView: [['TrackStats']],
+    isDegraded: [['ChannelStatus']], groupChannels: [['map[string]ChannelInfo']],
+    summarize: [['map[string]ChannelInfo']], sourceLabel: [['SourceStatus']],
+  });
   ({ cardView } = cardViewModule);
-  channelForm = await import('./static/admin/js/channel-form.mjs');
+  channelForm = checkedNamespace(await import('./static/admin/js/channel-form.mjs'), {
+    // What an add or an edit sends: a Config (an add may also send an id,
+    // which the form does not).
+    channelBody: [[], 'Config'], restartFields: [[null, 'PublicConfig']],
+  });
   dashboard = await import('./static/admin/js/dashboard.mjs');
-  exportDrawer = await import('./static/admin/js/export-drawer.mjs');
+  exportDrawer = checkedNamespace(await import('./static/admin/js/export-drawer.mjs'), {
+    groupExports: [['[]Job', 'map[string]ChannelInfo']], sizeView: [['Preflight']],
+    allowHolesRowVisible: [['Preflight']], exportRowView: [['Job']],
+    // What the drawer asks the server and is told, and what it draws from.
+    createExportDrawer: create => opts => create({
+      ...opts,
+      readSelection: () => named('Selection', opts.readSelection()),
+      api: {
+        preflight: (id, selection) => { bodyOf(PREFLIGHT.request, selection); return answerOf(opts.api.preflight(id, selection), PREFLIGHT.response); },
+        start: (id, selection) => { bodyOf(START.request, selection); return answerOf(opts.api.start(id, selection), START.response); },
+      },
+    }),
+    exportActions: actions => opts => {
+      const made = actions({ ...opts, api: { ...opts.api, cancel: id => answerOf(opts.api.cancel(id), CANCEL.response) } });
+      return { ...made, remove: (id, job) => made.remove(id, named('Job', job)) };
+    },
+  });
   Object.assign(cardsImports, {
     './card-view.mjs': cardViewModule, './export-drawer.mjs': exportDrawer, './format.mjs': fmt,
   });
@@ -27,7 +202,23 @@ before(async () => {
 const view = status => cardView('c', { title: 'T' }, status).refs;
 // What the page scripts' tests share: the harness, fakeEl, deferred and plain.
 const { domHarness: harness, fakeEl, deferred, plain } = require('./domharness.cjs');
-const domHarness = (file, opts) => harness(`admin/js/${file}`, opts);
+// The page scripts' entry points that take Go data, checked as the view modules
+// are (checkedNamespace): what each is given, as its types. The scripts call
+// each other through these names too, which only repeats the check.
+const DOM_ENTRIES = {
+  'cards.js': {
+    renderCards: [[null, 'map[string]ChannelInfo', '[]Job']], renderExportRows: [[null, '[]Job']], renderTracks: [[null, '[]TrackStats']],
+  },
+  'exports.js': { renderExports: [['[]Job', 'map[string]ChannelInfo']] },
+};
+function domHarness(file, opts) {
+  const ctx = harness(`admin/js/${file}`, opts);
+  for (const [name, how] of Object.entries(DOM_ENTRIES[file] || {})) {
+    if (typeof ctx[name] !== 'function') throw new Error(`${file} has no function ${name}`);
+    ctx[name] = checked(ctx[name], how[0], how[1]);
+  }
+  return ctx;
+}
 
 // forms.js, initialised, on a fake document that holds just the elements it
 // looks up by id; channel-form.mjs and format.mjs are the real modules.
@@ -60,18 +251,29 @@ function formsDom({ FormData, config = {}, restartFields = [] } = {}) {
   add('channelFieldsTpl', { content: { cloneNode: () => fragment } });
   const document = { getElementById: id => nodes.get(id) || null, createElement: fakeEl, addEventListener() {}, activeElement: null };
   const cards = domHarness('cards.js', { document, imports: cardsImports });
-  const request = (...args) => { const d = deferred(); calls.push({ ...d, args }); return d.promise; };
+  // The api's answer is given by the type the names file gives the call, and
+  // the body the UI sends is held to the call's request type.
+  const request = (call, bodyAt) => (...args) => {
+    const d = deferred();
+    calls.push({ ...d, args });
+    // addKeys is given the keys; api.js builds its body, which no test sees.
+    if (bodyAt !== undefined) bodyOf(call.request, args[bodyAt]);
+    return answerOf(d.promise, call.response);
+  };
   const ctx = domHarness('forms.js', {
     document,
     FormData: FormData || class { entries() { return [['title', 'draft']]; } },
     imports: {
-      './api.js': { createChannel: request, updateChannel: request, addKeys: request },
-      './cards.js': { configFor: () => config, restartFieldsFor: () => restartFields, fillError: cards.fillError },
+      './api.js': { createChannel: request(CREATE, 0), updateChannel: request(UPDATE, 1), addKeys: request(KEYS) },
+      './cards.js': { configFor: () => named('PublicConfig', config), restartFieldsFor: () => restartFields, fillError: cards.fillError },
       './channel-form.mjs': channelForm,
       './dialog.js': { confirmAction: async () => true },
       './format.mjs': fmt,
     },
   });
+  // A test may replace configFor; what it answers is a PublicConfig too.
+  let configFor = ctx.configFor;
+  Object.defineProperty(ctx, 'configFor', { get: () => id => named('PublicConfig', configFor(id)), set: fn => { configFor = fn; }, configurable: true });
   ctx.configure({ message: (...args) => messages.push(args), changed() {} });
   ctx.initForms();
   return { ctx, node: id => nodes.get(id), calls, messages, submit: id => nodes.get(id).listeners.submit({ preventDefault() {} }) };
@@ -556,7 +758,7 @@ function exportsDom() {
     document,
     imports: {
       './api.js': api,
-      './cards.js': { configFor: id => ({ title: `<b>${id}</b>` }), renderExportRows: cards.renderExportRows, fillError: cards.fillError },
+      './cards.js': { configFor: id => named('PublicConfig', { title: `<b>${id}</b>` }), renderExportRows: cards.renderExportRows, fillError: cards.fillError },
       './dialog.js': dialog,
       './export-drawer.mjs': exportDrawer,
       './format.mjs': fmt,
@@ -1757,4 +1959,152 @@ test('a field error on a radio group goes after its segmented box', async () => 
   assert.match(placed[0][1].textContent, /^入庫時解密的頻道不能改來源類型/);
   assert.deepEqual(described, ['editForm-source_type-error'], 'the checked option is described by it');
   assert.equal(band.textContent, '無法儲存：請修正「來源類型」。');
+});
+
+// ── The check on field names ────────────────────────────────────────────────
+
+// An error named() raised on purpose is not a finding of the test around it:
+// the message is taken out of violations.
+const refused = fn => {
+  assert.throws(fn, /has no field/);
+  return violations.splice(0)[0];
+};
+
+test('named refuses a field Go does not have, in a fixture and in a read, at any depth', () => {
+  assert.equal(refused(() => named('Job', { id: 'e', bogus_field: 1 })), 'Job has no field bogus_field');
+  assert.equal(refused(() => named('Job', { error: { code: 'x', nope: 1 } })), 'Failure has no field nope', 'a nested struct');
+  assert.equal(refused(() => named('[]Job', [{ id: 'e' }, { sized: 1 }])), 'Job has no field sized', 'a list');
+  assert.equal(refused(() => named('map[string]ChannelInfo', { c: { status: { runing: true } } })), 'ChannelStatus has no field runing', 'a map, then two levels');
+  const job = named('Job', { id: 'e', error: { code: 'x' }, state: 'queued' });
+  assert.equal(job.id, 'e');
+  assert.equal(job.error.code, 'x');
+  assert.equal(refused(() => job.error.codee), 'Failure has no field codee', 'a read');
+  assert.equal(refused(() => job.size), 'Job has no field size');
+  const channels = named('map[string]ChannelInfo', { c: { status: { running: true, actions: ['restart'], progress: {} } } });
+  assert.equal(channels.c.status.actions.includes('restart'), true, 'a list answers its own methods');
+  assert.equal(refused(() => channels.c.status.progress.segments_stored_), 'ProgressStats has no field segments_stored_');
+});
+
+test('named passes null, scalars, symbols and what every object answers', () => {
+  assert.equal(named('Job', null), null);
+  assert.equal(named('Job', undefined), undefined);
+  assert.equal(named('string', 'x'), 'x');
+  const job = named('Job', { id: 'e' });
+  assert.equal(job.state, undefined, 'a field Go has, absent from this value');
+  assert.equal(typeof job.toString, 'function');
+  assert.equal(job.constructor, Object);
+  assert.equal(job.then, undefined, 'awaiting a value does not trip it');
+  assert.equal(JSON.stringify(job), '{"id":"e"}');
+  assert.equal(job[Symbol.toStringTag], undefined);
+  assert.deepEqual([...named('[]Job', [{ id: 'a' }, { id: 'b' }])].map(j => j.id), ['a', 'b']);
+});
+
+test('the entry points the tests use hold what they are given to the names file', () => {
+  const bogus = { running: true, mode: 'live', segments_stored_total: 1 };
+  assert.equal(refused(() => cardView('c', {}, bogus)), 'ChannelStatus has no field segments_stored_total');
+  assert.equal(refused(() => cardView('c', { sourceUrl: 'x' }, { running: true })), 'PublicConfig has no field sourceUrl');
+  assert.equal(refused(() => exportDrawer.exportRowView({ id: 'e', bogus_field: 1 }, false)), 'Job has no field bogus_field');
+  assert.equal(refused(() => cardViewModule.trackRowView({ rep_id: 'v', repId: 'v' })), 'TrackStats has no field repId');
+  assert.equal(refused(() => cardViewModule.summarize({ c: { config: {}, status: bogus } })), 'ChannelStatus has no field segments_stored_total');
+  assert.equal(refused(() => fmt.reasonText({ code: 'holes', rep: 'v' })), 'Reason has no field rep');
+  assert.equal(refused(() => channelForm.channelBody({ source_type: 'dash', sourceUrl: 'x', fetch_headers: [], license_headers: [] }, { keepEmptyHeaders: false })), 'Config has no field sourceUrl');
+  const cards = domHarness('cards.js', { document: {}, imports: cardsImports });
+  assert.equal(refused(() => cards.renderCards(fakeEl(), { c: { config: { title: 'T' }, status: { running: true, bogus_field: 1 } } }, null)), 'ChannelStatus has no field bogus_field');
+  assert.equal(refused(() => cards.renderExportRows(fakeEl(), [{ id: 'e', bogus_field: 1 }], false)), 'Job has no field bogus_field');
+});
+
+test('an answer the fake api gives is held to the call\'s answer type, even where the UI would swallow the failure', async () => {
+  const calls = [];
+  const request = () => { const d = deferred(); calls.push(d); return d.promise; };
+  const drawer = exportDrawer.createExportDrawer({
+    api: { preflight: request, start: request },
+    readSelection: () => ({ video_rep: 'v' }), render() {}, notify() {}, changed() {},
+  });
+  drawer.open('ch');
+  calls[0].resolve({ eligible: true, bogus_field: 1 });
+  await tick();
+  assert.deepEqual(violations.splice(0), ['Preflight has no field bogus_field']);
+});
+
+test('the add form sends a body whose names are the Config\'s', async () => {
+  const bad = formsDom({ FormData: class { entries() { return [['title', 'x'], ['sourceUrl', 'y']]; } } });
+  bad.ctx.openAdd();
+  await assert.rejects(bad.submit('addForm'), /Config has no field sourceUrl/);
+  assert.deepEqual(violations.splice(0), ['Config has no field sourceUrl']);
+});
+
+// api.js is where the page's requests are spelled and where an error body
+// becomes the Error the rest of the page reads.
+test('api.js calls only endpoints the Go side serves, sends each its names, and reads an error body by its names', async () => {
+  const sent = [], went = [];
+  let reply = { status: 200, text: '' }, parseAs = null;
+  const api = domHarness('api.js', {
+    window: { location: { assign: url => went.push(url) } },
+    fetch: async (url, init) => {
+      sent.push({ method: init.method, url, body: init.body });
+      return { status: reply.status, ok: reply.status >= 200 && reply.status < 300, text: async () => reply.text };
+    },
+    // What api.js parses out of an answer is Go data.
+    JSON: { stringify: JSON.stringify, parse: text => (parseAs ? named(parseAs, JSON.parse(text)) : JSON.parse(text)) },
+  });
+  const selection = { video_rep: 'v', audio_reps: ['a'], allow_holes: false };
+  await api.listChannels();
+  await api.createChannel({ source_url: 'u', title: 't' });
+  await api.updateChannel('ch id', { source_url: 'u' });
+  await api.deleteChannel('ch id');
+  await api.deleteChannel('ch id', { purge: true });
+  await api.restartChannel('ch id');
+  await api.transitionToVOD('ch id');
+  await api.restoreToLive('ch id');
+  await api.addKeys('ch id', ['kid:key']);
+  await api.preflightExport('ch id');
+  await api.startExport('ch id', selection);
+  await api.listExports();
+  await api.cancelExport('ex id');
+  await api.deleteExport('ex id');
+  sent.push({ method: 'GET', url: api.exportFileURL('ex id') });
+
+  const rowOf = ({ method, url }) => names.endpoints.find(e => e.method === method
+    && e.path.replace('{channelID}', 'ch%20id').replace('{exportID}', 'ex%20id') === url.split('?')[0]);
+  const called = new Set();
+  for (const call of sent) {
+    const row = rowOf(call);
+    assert.ok(row, `${call.method} ${call.url} is not an endpoint in the names file`);
+    called.add(row);
+    if (call.body === undefined) continue;
+    assert.ok(row.request, `${call.method} ${row.path} takes no body, and api.js sends one`);
+    named(row.request, JSON.parse(call.body));
+  }
+  assert.deepEqual(names.endpoints.filter(e => !called.has(e)).map(e => `${e.method} ${e.path}`), [],
+    'endpoints the names file lists that api.js never calls');
+  assert.deepEqual(JSON.parse(sent.find(c => c.url.endsWith('/keys')).body), { content_keys: ['kid:key'] });
+
+  // An error body becomes an Error with the body's code, field and item, and
+  // the HTTP status.
+  parseAs = 'errorBody';
+  reply = { status: 409, text: JSON.stringify({ error: 'server words', code: 'wrong_mode', field: 'source_url', item: 2 }) };
+  const err = await api.restartChannel('ch id').then(() => null, e => e);
+  assert.deepEqual({ message: err.message, status: err.status, code: err.code, field: err.field, item: err.item },
+    { message: 'server words', status: 409, code: 'wrong_mode', field: 'source_url', item: 2 });
+  // An answer that is not JSON still fails, by its status.
+  parseAs = null;
+  reply = { status: 502, text: '<html>' };
+  assert.equal((await api.listChannels().then(() => null, e => e)).message, 'HTTP 502');
+  assert.deepEqual(went, []);
+  // An ended session sends the page to log in.
+  reply = { status: 401, text: '' };
+  await api.listChannels().then(() => null, () => null);
+  assert.deepEqual(went, ['/admin/login']);
+});
+
+// Last: each UI-only name was read or present somewhere above, and is not a
+// name Go has since taken, so the table cannot rot.
+test('every UI_ONLY entry is used, and none is a field the Go side has', () => {
+  for (const [type, entries] of Object.entries(UI_ONLY)) {
+    assert.ok(names.types[type], `UI_ONLY lists ${type}, which the names file does not have`);
+    for (const name of Object.keys(entries)) {
+      assert.equal(name in names.types[type], false, `${type}.${name} is a field now; remove it from UI_ONLY`);
+      assert.ok(uiOnlyUsed.has(`${type}.${name}`), `no test data or read uses ${type}.${name}; remove it from UI_ONLY`);
+    }
+  }
 });

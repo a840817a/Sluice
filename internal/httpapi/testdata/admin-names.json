@@ -15,7 +15,7 @@
     {
       "method": "POST",
       "path": "/admin/api/channels",
-      "request": "Config",
+      "request": "createRequest",
       "response": "createResponse"
     },
     {
@@ -43,6 +43,7 @@
     {
       "method": "POST",
       "path": "/admin/api/channels/{channelID}/keys",
+      "request": "addKeysRequest",
       "response": "keysAddedResponse"
     },
     {
@@ -519,6 +520,27 @@
       "kind": "string",
       "message": "string",
       "period": "string"
+    },
+    "addKeysRequest": {
+      "content_keys": "[]string"
+    },
+    "createRequest": {
+      "content_keys": "[]string",
+      "enable_playready": "bool",
+      "enable_widevine": "bool",
+      "enabled": "bool",
+      "fetch_headers": "[]Header",
+      "forward_client_ip": "bool",
+      "id": "string",
+      "is_vod": "bool",
+      "keep_all_segments": "bool",
+      "key_mode": "string",
+      "license_headers": "[]Header",
+      "playready_license_url": "string",
+      "source_type": "string",
+      "source_url": "string",
+      "title": "string",
+      "widevine_license_url": "string"
     },
     "createResponse": {
       "id": "string",

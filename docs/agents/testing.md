@@ -85,7 +85,15 @@ handle it, then refresh the file with
 `go test ./internal/httpapi -run TestAdminNames -update`. `admin_test.cjs`
 reads that file instead of Go source, and fails for a name the UI has no
 label, class or action for; an error code the UI deliberately has no text for
-goes in its `NO_TEXT` table with the reason.
+goes in its `NO_TEXT` table with the reason. The file's `types` also hold the
+JSON field names of every request and answer, and test data that stands for Go
+data goes through `named(type, value)` in that test: a fixture with a field Go
+does not have, or code under test that reads one, fails. The entry points that
+take Go data are wrapped once where the test binds them (`checkedNamespace`,
+`DOM_ENTRIES`, the fake `api` of each DOM helper), so a new fixture passed to
+one of them is checked without more work; wrap a new entry point the same way.
+A name the UI itself adds to Go's data goes in `UI_ONLY` with the reason, and
+fails the test once nothing uses it. Only names are checked, not values.
 
 ## Looking at the player
 
