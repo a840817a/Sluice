@@ -212,6 +212,32 @@ func (b *Broker) Pop() *Attempt {
 	return &Attempt{SegmentTask: result, completion: c}
 }
 
+// PruneExpired removes the queued tasks whose deadline had passed at now and
+// counts each as dropped, as Pop does for an expired task. A task with no
+// deadline is never removed. A pool that takes nothing calls it, because
+// expired tasks that no Pop removes would otherwise fill the queue and make
+// Push evict tasks that are still worth fetching.
+func (b *Broker) PruneExpired(now time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	kept := b.pq[:0]
+	for _, t := range b.pq {
+		if t.ExpiredAt(now) {
+			delete(b.seen, t.Key())
+			b.dropped.Add(1)
+			continue
+		}
+		kept = append(kept, t)
+	}
+	if len(kept) == len(b.pq) {
+		return
+	}
+	clear(b.pq[len(kept):])
+	b.pq = kept
+	heap.Init(&b.pq)
+}
+
 // Idle reports that this broker has no work anywhere: nothing queued and
 // nothing in flight.
 //

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/a840817a/sluice/internal/queue"
@@ -132,7 +133,16 @@ type Pool struct {
 	broker     *queue.Broker
 	numWorkers int
 	results    chan Result
+	// held, when set, says whether the workers must take no task now.
+	held func() bool
+	// lastPrune is when a held worker last pruned the queue, in Unix
+	// nanoseconds, so that the workers share one prune a second.
+	lastPrune atomic.Int64
 }
+
+// pruneInterval is how often a held pool drops the tasks whose deadline has
+// passed.
+const pruneInterval = time.Second
 
 // NewPool creates a worker pool but does not start it yet.
 func NewPool(fetcher *Fetcher, broker *queue.Broker, workers int) *Pool {
@@ -144,6 +154,14 @@ func NewPool(fetcher *Fetcher, broker *queue.Broker, workers int) *Pool {
 		results:    make(chan Result, workers*4),
 	}
 }
+
+// SetHold makes the workers take no task while held reports true: each waits
+// as it does on an empty queue and still ends with the context. A fetch under
+// way when the hold begins finishes. While held the pool drops the queued
+// tasks whose deadline has passed, about once a second, so that a queue no
+// worker pops does not fill with them. It must be called before Run; a pool
+// with no hold takes tasks as always.
+func (p *Pool) SetHold(held func() bool) { p.held = held }
 
 // Results returns the channel on which fetch outcomes are published.
 func (p *Pool) Results() <-chan Result {
@@ -180,9 +198,14 @@ func (p *Pool) worker(ctx context.Context) {
 		default:
 		}
 
-		attempt := p.broker.Pop()
+		var attempt *queue.Attempt
+		if p.held != nil && p.held() {
+			p.pruneHeld()
+		} else {
+			attempt = p.broker.Pop()
+		}
 		if attempt == nil {
-			// Queue empty or next task not ready; yield briefly
+			// Queue empty, next task not ready or pool held; yield briefly
 			select {
 			case <-ctx.Done():
 				return
@@ -201,6 +224,17 @@ func (p *Pool) worker(ctx context.Context) {
 			return
 		}
 	}
+}
+
+// pruneHeld drops the expired tasks of a held pool's queue unless another
+// worker did so within pruneInterval.
+func (p *Pool) pruneHeld() {
+	now := time.Now()
+	last := p.lastPrune.Load()
+	if now.UnixNano()-last < int64(pruneInterval) || !p.lastPrune.CompareAndSwap(last, now.UnixNano()) {
+		return
+	}
+	p.broker.PruneExpired(now)
 }
 
 // Fetcher is the Fetcher the pool's workers use, for requests ingest makes
