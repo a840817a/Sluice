@@ -15,7 +15,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
-	"sort"
 	"strings"
 	"sync"
 
@@ -89,7 +88,7 @@ type playlistEntry struct {
 // continues its numbering across periods keeps its numbers, and one that
 // rewound after an origin reset is numbered after what came before it
 // instead of below it, which players would read as going backwards. Each
-// period contributes its contiguous run (contiguousRun) in the requested mode.
+// period contributes its contiguous run (index.ContiguousRun) in the requested mode.
 func numberPeriods(periods []index.TimelinePeriod, vod bool) []playlistEntry {
 	var out []playlistEntry
 	var offset int64
@@ -99,7 +98,7 @@ func numberPeriods(periods []index.TimelinePeriod, vod bool) []playlistEntry {
 		if started {
 			offset = prevLast + 1 - int64(p.First)
 		}
-		for _, s := range contiguousRun(p.Segments, vod) {
+		for _, s := range index.ContiguousRun(p.Segments, vod) {
 			out = append(out, playlistEntry{seg: s, msn: offset + int64(s.SegNo), periodIdx: i})
 		}
 		prevLast = offset + int64(p.Last)
@@ -109,8 +108,8 @@ func numberPeriods(periods []index.TimelinePeriod, vod bool) []playlistEntry {
 }
 
 // consecutiveRun keeps the longest run of consecutive media sequence numbers,
-// anchored like contiguousRun: at the oldest entry for VOD, the newest for
-// live. Within a period contiguousRun already guarantees this; across a
+// anchored like index.ContiguousRun: at the oldest entry for VOD, the newest for
+// live. Within a period index.ContiguousRun already guarantees this; across a
 // boundary it holds unless a period is missing its first or last segment.
 func consecutiveRun(entries []playlistEntry, vod bool) []playlistEntry {
 	if len(entries) == 0 {
@@ -220,7 +219,7 @@ func master(variants []hlsdesc.Variant, o MasterOptions, mediaURI func(string) s
 //
 // Only a run of consecutive media sequence numbers is ever emitted: a playlist
 // that skips one desynchronises players. Which run is chosen depends on the
-// mode — see contiguousRun. Each period boundary inside the run is marked
+// mode — see index.ContiguousRun. Each period boundary inside the run is marked
 // with EXT-X-DISCONTINUITY and a fresh EXT-X-MAP, as is each origin
 // discontinuity, and EXT-X-DISCONTINUITY-SEQUENCE counts both kinds already
 // before it (discontinuitiesBefore).
@@ -399,52 +398,6 @@ func keyLineFor(s index.SegmentState, keyProxyBase string) string {
 	}
 	uri := strings.TrimRight(keyProxyBase, "/") + "/" + hlskey.KeyID(s.KeyURI)
 	return fmt.Sprintf("#EXT-X-KEY:METHOD=AES-128,URI=%q,IV=0x%s", uri, hex.EncodeToString(s.IV))
-}
-
-// contiguousRun returns the longest run of consecutive segment numbers.
-//
-// For VOD the run is anchored at the oldest segment: the history is meant to be
-// complete, so a hole means everything after it is untrustworthy and is cut.
-// For live the run is anchored at the newest segment, so that a permanently
-// lost segment does not stall the playlist at the hole forever — the gateway
-// keeps following the live edge.
-func contiguousRun(segs []index.SegmentState, vod bool) []index.SegmentState {
-	if len(segs) == 0 {
-		return nil
-	}
-
-	sorted := make([]index.SegmentState, len(segs))
-	copy(sorted, segs)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].SegNo < sorted[j].SegNo })
-
-	// A repeated segment number is not a break in coverage, but it fails the
-	// "next == prev+1" test below and would truncate the playlist to a couple of
-	// segments — a silent stall for every player. The index collapses duplicates
-	// before they reach here; this keeps a regression in the index from turning
-	// into an outage.
-	uniq := sorted[:1]
-	for _, s := range sorted[1:] {
-		if s.SegNo == uniq[len(uniq)-1].SegNo {
-			uniq[len(uniq)-1] = s // keep the later state
-			continue
-		}
-		uniq = append(uniq, s)
-	}
-	sorted = uniq
-
-	if vod {
-		end := 1
-		for end < len(sorted) && sorted[end].SegNo == sorted[end-1].SegNo+1 {
-			end++
-		}
-		return sorted[:end]
-	}
-
-	start := len(sorted) - 1
-	for start > 0 && sorted[start].SegNo == sorted[start-1].SegNo+1 {
-		start--
-	}
-	return sorted[start:]
 }
 
 // segmentDuration returns the segment's duration in seconds. For TS sources

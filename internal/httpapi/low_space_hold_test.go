@@ -469,7 +469,10 @@ func TestLiveHLSIngestHeldPastItsWindow(t *testing.T) {
 	}
 }
 
-// The same for a live DASH channel.
+// The same for a live DASH channel. The hold leaves a hole in what is stored
+// (1 to 3, then 7 to 9), and a client numbers the segments of the manifest by
+// position, so the manifest lists the run at the live edge alone and every
+// segment it lists is served.
 func TestLiveDASHIngestHeldPastItsWindow(t *testing.T) {
 	f, space := holdFixture(t)
 	o := startLiveDASHOrigin(t, 3, 3)
@@ -480,8 +483,20 @@ func TestLiveDASHIngestHeldPastItsWindow(t *testing.T) {
 		t.Fatalf("manifest.mpd: %d", code)
 	}
 	t.Logf("manifest after the hold:\n%s", mpd)
-	if _, periods := summarizeDASH(t, mpd); len(periods) != 1 || periods[0].Segments != 6 {
-		t.Errorf("the manifest names %+v, want one period of 6 segments:\n%s", periods, mpd)
+	if _, periods := summarizeDASH(t, mpd); len(periods) != 1 || periods[0].Segments != 3 {
+		t.Errorf("the manifest names %+v, want one period of the 3 segments of the new window:\n%s", periods, mpd)
+	}
+	media, listed := listedSegments(t, mpd)
+	var numbers []uint64
+	for _, s := range listed {
+		numbers = append(numbers, s.number)
+		path := strings.ReplaceAll(media, "$Number%09d$", fmt.Sprintf("%09d", s.number))
+		if code, _ := f.get(path); code != http.StatusOK {
+			t.Errorf("the manifest lists segment %d, and %s answers %d", s.number, path, code)
+		}
+	}
+	if want := []uint64{7, 8, 9}; !slices.Equal(numbers, want) {
+		t.Errorf("the manifest lists segments %v, want %v", numbers, want)
 	}
 }
 
