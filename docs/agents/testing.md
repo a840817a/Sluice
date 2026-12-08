@@ -114,7 +114,10 @@ The page script is `static/player/page.js`. Page tests load all of it with
 `player.html`'s own `<body>` (an id the markup lacks throws), gives the page a
 fake playback (events go in through the `onEvent` it was given, and the calls it
 received are read back; one test uses the real `playback.mjs` on a fake Shaka),
-the real `taps.mjs` and `keys.mjs`, and a clock the test moves. Start-up is the
+the real `taps.mjs`, `keys.mjs` and `timeline.mjs`, and a clock the test moves.
+The fake's `timeline()` reports only numbers the test set (the fake Shaka's
+`range`, the video, the live flag of the last state event); the bar's rules are
+`timeline.mjs`'s and have their own table test. Start-up is the
 page's own: the health fetch is answered and `DOMContentLoaded` is dispatched.
 Send DOM events with `fire` and read the DOM. Do not cut functions out of
 `page.js` or compare its text; a test that needs a page function by name means

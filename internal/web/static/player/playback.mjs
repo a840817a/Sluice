@@ -2,8 +2,7 @@
 // media adapter; tests supply the same operations with controlled completions.
 // The page receives events, not recovery flags, and never schedules media work.
 import { createQuality } from './quality.mjs';
-
-export const LIVE_BEHIND_THRESHOLD = 10;
+import { atLiveEdge } from './timeline.mjs';
 
 const LIVE_STREAMING_CFG = {
   bufferingGoal: 90, rebufferingGoal: 2, bufferBehind: 90,
@@ -197,7 +196,7 @@ export function createPlayback({ player, video, source, onEvent,
   function syncLiveRate() {
     if (!live || disposed) return;
     try {
-      const active = player.seekRange().end - video.currentTime <= LIVE_BEHIND_THRESHOLD;
+      const active = atLiveEdge(player.seekRange().end - video.currentTime);
       player.configure({ streaming: { liveSync: active
         ? { maxPlaybackRate: 1.1, minPlaybackRate: 0.9 }
         : { maxPlaybackRate: 1.0, minPlaybackRate: 1.0 } } });
@@ -215,13 +214,29 @@ export function createPlayback({ player, video, source, onEvent,
     }
     syncLiveRate();
   }
+  // What can be played, where playback is and how far it is buffered, in media
+  // seconds (see timeline.mjs); null when that cannot be said.
+  function timeline() {
+    if (disposed) return null;
+    let start = 0, end = 0;
+    try {
+      if (live) ({ start, end } = player.seekRange());
+      else if (Number.isFinite(video.duration)) end = video.duration;
+    } catch (_) { return null; }
+    let bufferedEnd = null;
+    try {
+      const buffered = video.buffered;
+      if (buffered.length > 0) bufferedEnd = buffered.end(buffered.length - 1);
+    } catch (_) {}
+    return { live, start, end, position: video.currentTime, bufferedEnd };
+  }
   function recoveryOptions() {
     const base = { showAutoplayHint: true, resumePlayback: !video.paused && !video.ended };
     if (!playerIsLive()) return { ...base, preserveTime: video.currentTime };
     try {
       const sr = player.seekRange();
       const behind = sr.end - video.currentTime;
-      if (video.currentTime >= sr.start && video.currentTime <= sr.end && behind > LIVE_BEHIND_THRESHOLD) {
+      if (video.currentTime >= sr.start && video.currentTime <= sr.end && !atLiveEdge(behind)) {
         return { ...base, preserveTime: video.currentTime };
       }
     } catch (_) {}
@@ -502,5 +517,5 @@ export function createPlayback({ player, video, source, onEvent,
     quality.choose(height);
     publishQuality();
   }
-  return { start, play, seek, chooseQuality, visibilityChanged, dispose };
+  return { start, play, seek, timeline, chooseQuality, visibilityChanged, dispose };
 }
