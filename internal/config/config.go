@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
+	"strconv"
 	"time"
 
 	"go.yaml.in/yaml/v4"
@@ -91,10 +93,30 @@ type StoreConfig struct {
 	// (store.RepLocation).
 	DataDir string      `yaml:"data_dir"`
 	Cleanup CleanupMode `yaml:"cleanup"` // default: "disabled"; any other value fails Load
+	// LowSpace says when the gateway reacts to little free space under
+	// DataDir.
+	LowSpace LowSpaceConfig `yaml:"low_space"`
 	// KeepAllSegments is per-channel only; populated by the channel manager from
 	// the channel config. Keeps every fetched segment available in live DVR,
 	// which also means Cleanup is ignored: no segments are deleted.
 	KeepAllSegments bool `yaml:"-"`
+}
+
+// LowSpaceConfig sets the two free-space levels of the data directory's
+// filesystem. A size is an integer followed by B, KiB, MiB, GiB or TiB, or 0,
+// which turns that level off; empty means the default.
+type LowSpaceConfig struct {
+	// Warn: below this much free space the gateway tells the operator.
+	// Default "10GiB".
+	Warn string `yaml:"warn"`
+	// Stop: below this much free space every ingesting channel stops fetching
+	// until free space is back to twice this. Default "2GiB".
+	Stop string `yaml:"stop"`
+
+	// WarnBytes and StopBytes are Warn and Stop in bytes, 0 for a level that
+	// is off; Load sets them.
+	WarnBytes uint64 `yaml:"-"`
+	StopBytes uint64 `yaml:"-"`
 }
 
 type WindowConfig struct {
@@ -140,7 +162,7 @@ func (c *Config) validate() error {
 		return fmt.Errorf("store.cleanup: unknown value %q (want %q or %q)",
 			c.Store.Cleanup, CleanupDisabled, CleanupOnExpire)
 	}
-	return nil
+	return c.Store.LowSpace.parse()
 }
 
 func (c *Config) applyDefaults() {
@@ -177,4 +199,48 @@ func (c *Config) applyDefaults() {
 	if c.Store.Cleanup == "" {
 		c.Store.Cleanup = CleanupDisabled
 	}
+	if c.Store.LowSpace.Warn == "" {
+		c.Store.LowSpace.Warn = "10GiB"
+	}
+	if c.Store.LowSpace.Stop == "" {
+		c.Store.LowSpace.Stop = "2GiB"
+	}
+}
+
+// parse fills WarnBytes and StopBytes. A misspelt size is an error because it
+// would otherwise have to mean either "off" or the default, and either hides
+// the typo; so is a warn level that is not above the stop level, which would
+// never be told apart from it.
+func (l *LowSpaceConfig) parse() error {
+	var err error
+	if l.WarnBytes, err = parseSize(l.Warn); err != nil {
+		return fmt.Errorf("store.low_space.warn: %w", err)
+	}
+	if l.StopBytes, err = parseSize(l.Stop); err != nil {
+		return fmt.Errorf("store.low_space.stop: %w", err)
+	}
+	if l.WarnBytes != 0 && l.StopBytes != 0 && l.WarnBytes <= l.StopBytes {
+		return fmt.Errorf("store.low_space.warn (%s) must be larger than store.low_space.stop (%s)", l.Warn, l.Stop)
+	}
+	return nil
+}
+
+var sizePattern = regexp.MustCompile(`^(\d+)(B|KiB|MiB|GiB|TiB)$`)
+
+var sizeUnits = map[string]uint64{"B": 1, "KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30, "TiB": 1 << 40}
+
+// parseSize reads an integer followed by B, KiB, MiB, GiB or TiB, or 0.
+func parseSize(s string) (uint64, error) {
+	if s == "0" {
+		return 0, nil
+	}
+	m := sizePattern.FindStringSubmatch(s)
+	if m == nil {
+		return 0, fmt.Errorf("invalid size %q (want an integer followed by B, KiB, MiB, GiB or TiB, such as 10GiB, or 0)", s)
+	}
+	n, err := strconv.ParseUint(m[1], 10, 64)
+	if err != nil || n > ^uint64(0)/sizeUnits[m[2]] {
+		return 0, fmt.Errorf("size %q is too large", s)
+	}
+	return n * sizeUnits[m[2]], nil
 }
