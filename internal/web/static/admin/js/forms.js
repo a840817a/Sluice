@@ -8,6 +8,7 @@ import {
 } from './channel-form.mjs';
 import { confirmAction } from './dialog.js';
 import * as fmt from './format.mjs';
+import { closeOverlay, openOverlay } from './overlay.js';
 
 let showMsg = () => {};
 let onChanged = () => {};
@@ -147,31 +148,6 @@ function bindVisibility(prefix) {
 
 // ── drawers ─────────────────────────────────────────────────────────────────
 
-/** What had focus before a drawer opened, so closing it can hand focus back. */
-let returnFocus = null;
-
-function openDrawer(id) {
-  const el = document.getElementById(id);
-  returnFocus = document.activeElement || null;
-  el.classList.add('open');
-  // A form starts on its first field; a confirmation marks its safe choice
-  // with data-autofocus. Without either, focus would stay behind the overlay.
-  const first = el.querySelector('[data-autofocus]') || el.querySelector('input:not([type="checkbox"])');
-  if (first) first.focus();
-}
-
-function closeDrawer(id) {
-  document.getElementById(id).classList.remove('open');
-  const back = returnFocus;
-  returnFocus = null;
-  // The trigger may be gone: a deleted channel's card leaves the page.
-  if (back && back.isConnected && typeof back.focus === 'function') back.focus();
-}
-
-function isOpen(id) {
-  return document.getElementById(id).classList.contains('open');
-}
-
 // The add, edit and delete drawers' submits (FormSession).
 const addSession = new FormSession();
 const editSession = new FormSession();
@@ -238,7 +214,7 @@ function setSubmitting(form, pending) {
 export function openAdd() {
   addSession.open();
   clearFormError(document.getElementById('addForm'));
-  openDrawer('addOverlay');
+  openOverlay(document.getElementById('addOverlay'), { dismiss: closeAdd });
 }
 
 /**
@@ -248,7 +224,7 @@ export function openAdd() {
  */
 function closeAdd() {
   addSession.close();
-  closeDrawer('addOverlay');
+  closeOverlay(document.getElementById('addOverlay'));
 }
 
 function initAddForm() {
@@ -257,9 +233,6 @@ function initAddForm() {
   bindVisibility('add');
 
   document.getElementById('openAdd').addEventListener('click', openAdd);
-  document.getElementById('addOverlay').addEventListener('click', e => {
-    if (e.target === e.currentTarget) closeAdd();
-  });
 
   form.addEventListener('submit', async e => {
     e.preventDefault();
@@ -347,7 +320,7 @@ export function openEdit(id) {
   applyVisibility('edit');
   refreshRestartNote();
   clearFormError(f);
-  openDrawer('editOverlay');
+  openOverlay(document.getElementById('editOverlay'), { dismiss: closeEdit });
 }
 
 function closeEdit() {
@@ -355,18 +328,13 @@ function closeEdit() {
   editingID = null;
   editingCfg = null;
   document.getElementById('editRestartNote').hidden = true;
-  closeDrawer('editOverlay');
+  closeOverlay(document.getElementById('editOverlay'));
 }
 
 function initEditModal() {
-  const overlay = document.getElementById('editOverlay');
   const form = document.getElementById('editForm');
   mountFields(form, 'edit', { showRestart: true, editing: true });
   bindVisibility('edit');
-
-  overlay.addEventListener('click', e => {
-    if (e.target === e.currentTarget) closeEdit();
-  });
 
   // Re-evaluate on every edit so the warning appears the moment a restart-forcing
   // field diverges, rather than only on submit.
@@ -414,7 +382,7 @@ export function deleteChannel(id) {
   document.getElementById('deletePurge').checked = false;
   refreshPurgeWarning();
   clearFormError(document.getElementById('deleteForm'));
-  openDrawer('deleteOverlay');
+  openOverlay(document.getElementById('deleteOverlay'), { dismiss: closeDelete });
 }
 
 // Ticking the purge box makes what the button will do impossible to miss.
@@ -426,14 +394,10 @@ function refreshPurgeWarning() {
 
 function closeDelete() {
   deletingID = null;
-  closeDrawer('deleteOverlay');
+  closeOverlay(document.getElementById('deleteOverlay'));
 }
 
 function initDeleteModal() {
-  const overlay = document.getElementById('deleteOverlay');
-  overlay.addEventListener('click', e => {
-    if (e.target === e.currentTarget) closeDelete();
-  });
   document.getElementById('deletePurge').addEventListener('change', refreshPurgeWarning);
   document.getElementById('deleteForm').addEventListener('submit', async e => {
     e.preventDefault();
@@ -581,12 +545,5 @@ export function initForms() {
     if (!form) return;
     e.preventDefault();
     submitKeys(form);
-  });
-
-  document.addEventListener('keydown', e => {
-    if (e.key !== 'Escape') return;
-    if (isOpen('deleteOverlay')) closeDelete();
-    else if (isOpen('editOverlay')) closeEdit();
-    else if (isOpen('addOverlay')) closeAdd();
   });
 }

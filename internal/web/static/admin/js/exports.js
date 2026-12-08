@@ -12,6 +12,7 @@ import { configFor, fillError, renderExportRows } from './cards.js';
 import { confirmAction } from './dialog.js';
 import { allowHolesRowVisible, createExportDrawer, exportActions, groupExports, sizeView } from './export-drawer.mjs';
 import * as fmt from './format.mjs';
+import { closeOverlay, openOverlay } from './overlay.js';
 
 let showMsg = () => {};
 let onChanged = () => {};
@@ -40,16 +41,13 @@ function currentSelection() {
   };
 }
 
-function isOpen() {
-  return $('exportOverlay').classList.contains('open');
-}
-
 /** The answer last drawn, so a render that repeats it redraws nothing. */
 let drawn;
 
 /** Draws a drawer state: the controls and verdict of a new answer, then the rest. */
 function renderDrawer(state) {
-  $('exportOverlay').classList.toggle('open', state.open);
+  if (state.open) openOverlay($('exportOverlay'), { dismiss: () => drawer.close() });
+  else closeOverlay($('exportOverlay'));
   if (state.answer !== drawn) {
     drawn = state.answer;
     if (state.build) {
@@ -220,17 +218,10 @@ export function renderExports(all, channels) {
 // ── init ────────────────────────────────────────────────────────────────────
 
 export function initExports() {
-  const overlay = $('exportOverlay');
   const form = $('exportForm');
 
-  overlay.addEventListener('click', e => {
-    if (e.target === e.currentTarget) drawer.close();
-  });
   document.addEventListener('click', e => {
     if (e.target.closest('[data-action="close-export"]')) drawer.close();
-  });
-  document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && isOpen()) drawer.close();
   });
 
   // A change of any control asks again. `input` would fire on every keystroke of

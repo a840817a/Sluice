@@ -220,9 +220,71 @@ function domHarness(file, opts) {
   return ctx;
 }
 
+// The page the overlays share: .shell, the toast, and the five .drawer-overlay
+// elements, with the document-level listeners overlay.js registers. The real
+// overlay.js runs on it; each user (forms.js, dialog.js, exports.js) is
+// loaded on a document that inherits from it, so they all see one focus, one
+// stack and one set of listeners. An element that is inert, or sits inside
+// one, takes no focus (as in a browser).
+function overlayPage() {
+  const log = [], listeners = {};
+  let active = null;
+  const base = {
+    get activeElement() { return active; },
+    set activeElement(el) { active = el; },
+    addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+  };
+  const shell = Object.assign(fakeEl(), { id: 'shell', inert: false });
+  const msg = Object.assign(fakeEl(), { id: 'msg', inert: false });
+  const overlays = {};
+  const match = {
+    '.shell': () => [shell], '.drawer-overlay': () => Object.values(overlays), '#msg': () => [msg],
+  };
+  base.querySelector = sel => (match[sel] ? match[sel]()[0] || null : null);
+  base.querySelectorAll = sel => sel.split(',').map(s => s.trim()).flatMap(s => (match[s] ? match[s]() : []));
+  const document = Object.create(base);
+  // Makes el take focus as a browser does: not while it is inert or inside an
+  // inert container. A name for the log.
+  const focusable = (el, name, within) => Object.assign(el, {
+    name, within, isConnected: true,
+    focus() {
+      if (within && within.inert) { log.push(`${name}: blocked`); return; }
+      active = el; log.push(name);
+    },
+  });
+  // A control on the page behind the overlays, such as a card's button.
+  const onPage = name => focusable(Object.assign(fakeEl('button'), { closest: () => null }), name, shell);
+  const overlay = (id, { safe = false, field = false } = {}) => {
+    const el = Object.assign(fakeEl(), { id, inert: false, closest: () => null });
+    el.safe = safe ? focusable(fakeEl('button'), `${id}.safe`, el) : null;
+    el.field = field ? focusable(fakeEl('input'), `${id}.field`, el) : null;
+    el.querySelector = sel => (sel === '[data-autofocus]' ? el.safe : sel.startsWith('input') ? el.field : null);
+    // What the click on the card inside the overlay targets.
+    el.drawer = Object.assign(fakeEl(), { closest: () => null });
+    overlays[id] = el;
+    return el;
+  };
+  [['addOverlay', { field: true }], ['editOverlay', { field: true }], ['deleteOverlay', { safe: true }],
+    ['confirmOverlay', { safe: true }], ['exportOverlay', {}]].forEach(([id, o]) => overlay(id, o));
+  // Loading the file adds its document listeners.
+  const overlayNs = domHarness('overlay.js', { document });
+  const dispatch = (type, event) => (listeners[type] || []).forEach(fn => fn(event));
+  return {
+    document, shell, msg, overlays, overlay, onPage, focusable, log, listeners, overlayNs,
+    // The keys and clicks, as the document's listeners see them.
+    press: key => dispatch('keydown', { key }),
+    click: target => dispatch('click', { target }),
+    // The elements that are open, by id, in the order of the page.
+    openIds: () => Object.values(overlays).filter(o => o.classList.contains('open')).map(o => o.id),
+    inertIds: () => [shell, ...Object.values(overlays)].filter(o => o.inert).map(o => o.id),
+    // What is inert while `id` is the top overlay: the page and every other overlay, open or not.
+    inertExcept: id => ['shell', ...Object.keys(overlays).filter(k => k !== id)],
+  };
+}
+
 // forms.js, initialised, on a fake document that holds just the elements it
 // looks up by id; channel-form.mjs and format.mjs are the real modules.
-function formsDom({ FormData, config = {}, restartFields = [] } = {}) {
+function formsDom({ FormData, config = {}, restartFields = [], page = overlayPage() } = {}) {
   const nodes = new Map(), calls = [], messages = [];
   const add = (id, props = {}) => {
     const el = Object.assign(fakeEl(), { id, querySelector: () => null }, props);
@@ -241,7 +303,8 @@ function formsDom({ FormData, config = {}, restartFields = [] } = {}) {
   form('addForm', ['content_keys']);
   form('editForm'); // an edit has no key input
   form('deleteForm');
-  ['openAdd', 'addOverlay', 'editOverlay', 'editTitle', 'editRestartNote', 'deleteOverlay', 'deleteTitle',
+  ['addOverlay', 'editOverlay', 'deleteOverlay'].forEach(id => nodes.set(id, page.overlays[id]));
+  ['openAdd', 'editTitle', 'editRestartNote', 'deleteTitle',
     'deletePurge', 'deletePurgeWarning', 'deleteSubmit', 'addKeysField'].forEach(id => add(id));
   for (const prefix of ['add', 'edit']) {
     ['SourceType', 'KeyMode', 'SourceURL', 'DrmSection', 'KeyModeDesc', 'FetchHeaders', 'LicenseHeaders']
@@ -249,7 +312,7 @@ function formsDom({ FormData, config = {}, restartFields = [] } = {}) {
   }
   const fragment = { querySelectorAll: () => [], querySelector: () => ({ hidden: true, remove() {} }) };
   add('channelFieldsTpl', { content: { cloneNode: () => fragment } });
-  const document = { getElementById: id => nodes.get(id) || null, createElement: fakeEl, addEventListener() {}, activeElement: null };
+  const document = Object.assign(Object.create(page.document), { getElementById: id => nodes.get(id) || null, createElement: fakeEl });
   const cards = domHarness('cards.js', { document, imports: cardsImports });
   // The api's answer is given by the type the names file gives the call, and
   // the body the UI sends is held to the call's request type.
@@ -269,6 +332,7 @@ function formsDom({ FormData, config = {}, restartFields = [] } = {}) {
       './channel-form.mjs': channelForm,
       './dialog.js': { confirmAction: async () => true },
       './format.mjs': fmt,
+      './overlay.js': page.overlayNs,
     },
   });
   // A test may replace configFor; what it answers is a PublicConfig too.
@@ -276,7 +340,7 @@ function formsDom({ FormData, config = {}, restartFields = [] } = {}) {
   Object.defineProperty(ctx, 'configFor', { get: () => id => named('PublicConfig', configFor(id)), set: fn => { configFor = fn; }, configurable: true });
   ctx.configure({ message: (...args) => messages.push(args), changed() {} });
   ctx.initForms();
-  return { ctx, node: id => nodes.get(id), calls, messages, submit: id => nodes.get(id).listeners.submit({ preventDefault() {} }) };
+  return { ctx, page, node: id => nodes.get(id), calls, messages, submit: id => nodes.get(id).listeners.submit({ preventDefault() {} }) };
 }
 
 test('busy while in flight', async () => {
@@ -468,23 +532,147 @@ test('stopping aborts the request in flight and schedules nothing more', async (
   assert.deepEqual(h.gateway, []);
 });
 
-test('the delete dialog starts on its safe choice and hands focus back on close', () => {
-  const h = formsDom();
-  const focused = [];
-  const cancel = { focus: () => focused.push('cancel') };
-  const trigger = { isConnected: true, focus: () => focused.push('trigger') };
-  h.node('deleteOverlay').querySelector = sel => (sel === '[data-autofocus]' ? cancel : null);
-  h.ctx.document.activeElement = trigger;
-  h.ctx.deleteChannel('c');
-  assert.deepEqual(focused, ['cancel']);
-  h.ctx.closeDelete();
-  assert.deepEqual(focused, ['cancel', 'trigger']);
+// ── overlay.js ──────────────────────────────────────────────────────────────
+
+// An overlay whose dismiss closes it, as every user's does, and counts the calls.
+function dismissing(page, id, { safe = false, field = false } = {}) {
+  const el = page.overlays[id] || page.overlay(id, { safe, field });
+  const o = { el, dismissed: 0 };
+  o.open = () => page.overlayNs.openOverlay(el, { dismiss: () => { o.dismissed++; page.overlayNs.closeOverlay(el); } });
+  o.close = () => page.overlayNs.closeOverlay(el);
+  return o;
+}
+
+test('an overlay takes focus on open: its safe choice, else its first field, else focus stays', () => {
+  const page = overlayPage();
+  const trigger = page.onPage('trigger');
+  const set = () => { page.document.activeElement = trigger; };
+
+  set(); const del = dismissing(page, 'deleteOverlay'); del.open();
+  assert.equal(del.el.classList.contains('open'), true);
+  assert.equal(page.document.activeElement, del.el.safe, 'the safe choice takes focus');
+  del.close();
+
+  set(); const add = dismissing(page, 'addOverlay'); add.open();
+  assert.equal(page.document.activeElement, add.el.field, 'a form starts on its first field');
+  add.close();
+
+  const both = dismissing(page, 'both', { safe: true, field: true });
+  set(); both.open();
+  assert.equal(page.document.activeElement, both.el.safe, 'the safe choice wins over a field');
+  both.close();
+
+  set(); const none = dismissing(page, 'exportOverlay'); none.open();
+  assert.equal(none.el.classList.contains('open'), true);
+  assert.equal(page.document.activeElement, trigger, 'with nothing to focus, focus stays where it was');
+});
+
+test('closing the top overlay hands focus back to what had it, after the page is usable again, unless that left the page', () => {
+  const page = overlayPage();
+  const trigger = page.onPage('trigger');
+  page.document.activeElement = trigger;
+  const del = dismissing(page, 'deleteOverlay'); del.open();
+  del.close();
+  assert.equal(del.el.classList.contains('open'), false);
+  assert.equal(page.document.activeElement, trigger, 'an inert page takes no focus, so inert must be cleared first');
+  assert.deepEqual(page.log.filter(l => l.endsWith('blocked')), []);
 
   // A trigger that left the page (its card was deleted) is not focused.
-  trigger.isConnected = false;
-  h.ctx.deleteChannel('c');
-  h.ctx.closeDelete();
-  assert.deepEqual(focused, ['cancel', 'trigger', 'cancel']);
+  const gone = page.onPage('gone');
+  page.document.activeElement = gone;
+  del.open(); gone.isConnected = false;
+  del.close();
+  assert.equal(page.document.activeElement, del.el.safe, 'focus is not moved to a disconnected element');
+  assert.equal(page.log.includes('gone: blocked'), false);
+  assert.equal(page.log.filter(l => l === 'gone').length, 0);
+
+  // Closing an overlay that is not open does nothing.
+  page.document.activeElement = trigger;
+  const before = page.log.length;
+  del.close();
+  assert.equal(page.log.length, before);
+  assert.deepEqual(page.inertIds(), []);
+});
+
+test('closing an overlay that is not on top moves no focus, and the one on top gives back what it remembered', () => {
+  const page = overlayPage();
+  const trigger = page.onPage('trigger');
+  page.document.activeElement = trigger;
+  const edit = dismissing(page, 'editOverlay'); edit.open();
+  const confirm = dismissing(page, 'confirmOverlay'); confirm.open();
+  const before = page.log.length;
+  edit.close();
+  assert.equal(page.log.length, before, 'no focus moved');
+  assert.equal(page.document.activeElement, confirm.el.safe);
+  assert.deepEqual(page.openIds(), ['confirmOverlay']);
+  assert.deepEqual(page.inertIds(), page.inertExcept('confirmOverlay'), 'the page stays behind the one still open');
+  confirm.close();
+  assert.equal(page.document.activeElement, edit.el.field, 'it remembered the field that had focus when it opened');
+});
+
+test('Escape dismisses the top overlay only, and does nothing when none is open', () => {
+  const page = overlayPage();
+  page.press('Escape');
+  const add = dismissing(page, 'addOverlay'); add.open();
+  const del = dismissing(page, 'deleteOverlay'); del.open();
+  page.press('a'); page.press('Enter');
+  assert.deepEqual([add.dismissed, del.dismissed], [0, 0], 'other keys do nothing');
+  page.press('Escape');
+  assert.deepEqual([add.dismissed, del.dismissed], [0, 1]);
+  assert.deepEqual(page.openIds(), ['addOverlay']);
+  page.press('Escape');
+  assert.deepEqual([add.dismissed, del.dismissed], [1, 1]);
+  page.press('Escape');
+  assert.deepEqual([add.dismissed, del.dismissed], [1, 1]);
+});
+
+test('a click on the top overlay\'s backdrop dismisses it; one inside its drawer or on a lower backdrop does not', () => {
+  const page = overlayPage();
+  const add = dismissing(page, 'addOverlay'); add.open();
+  const del = dismissing(page, 'deleteOverlay'); del.open();
+  page.click(add.el);
+  assert.equal(add.dismissed, 0, 'the backdrop of an overlay that is not on top');
+  page.click(del.el.drawer);
+  page.click(page.shell);
+  assert.equal(del.dismissed, 0, 'a click inside the drawer is not outside it');
+  page.click(del.el);
+  assert.equal(del.dismissed, 1);
+  assert.deepEqual(page.openIds(), ['addOverlay']);
+  page.click(add.el);
+  assert.equal(add.dismissed, 1);
+  page.click(add.el);
+  assert.equal(add.dismissed, 1, 'nothing is open any more');
+});
+
+test('while an overlay is open the page and every overlay below the top are inert, and the toast never is', () => {
+  const page = overlayPage();
+  assert.deepEqual(page.inertIds(), []);
+  const add = dismissing(page, 'addOverlay'); add.open();
+  assert.deepEqual(page.inertIds(), page.inertExcept('addOverlay'));
+  const del = dismissing(page, 'deleteOverlay'); del.open();
+  assert.deepEqual(page.inertIds(), page.inertExcept('deleteOverlay'));
+  assert.equal(page.msg.inert, false, 'the toast stays usable over a drawer');
+  del.close();
+  assert.deepEqual(page.inertIds(), page.inertExcept('addOverlay'));
+  add.close();
+  assert.deepEqual(page.inertIds(), [], 'the last close makes the page usable again');
+  assert.equal(page.msg.inert, false);
+});
+
+test('opening an overlay that is open changes nothing: its place, its remembered focus, its focus', () => {
+  const page = overlayPage();
+  const trigger = page.onPage('trigger');
+  page.document.activeElement = trigger;
+  const add = dismissing(page, 'addOverlay'); add.open();
+  const del = dismissing(page, 'deleteOverlay'); del.open();
+  const logged = page.log.length;
+  add.open(); del.open();
+  assert.equal(page.log.length, logged, 'no refocus');
+  assert.equal(page.document.activeElement, del.el.safe);
+  page.press('Escape');
+  assert.deepEqual([add.dismissed, del.dismissed], [0, 1], 'the order did not change');
+  add.close();
+  assert.equal(page.document.activeElement, trigger, 'the remembered focus is still the first one');
 });
 
 test('markFilter presses the active pill only, and 異常 comes right after 全部', () => {
@@ -732,7 +920,7 @@ function cardTemplates(html) {
 // exports.js on a fake document that holds the elements it looks up by id, with
 // the real export-drawer.mjs, cards.js and format.mjs. The api and the confirm
 // dialog are fakes the test answers.
-function exportsDom() {
+function exportsDom({ page = overlayPage() } = {}) {
   const nodes = new Map(), calls = [], messages = [];
   // The page's markup: an id index.html does not declare is an error, and the
   // row template's refs are the data-f names it declares.
@@ -745,7 +933,18 @@ function exportsDom() {
   };
   const request = name => (...args) => { const d = deferred(); calls.push({ name, args, ...d }); return d.promise; };
   Object.entries(cardTemplates(html)).forEach(([id, tpl]) => nodes.set(id, tpl));
-  const document = { getElementById: node, createElement: fakeEl, addEventListener() {} };
+  nodes.set('exportOverlay', page.overlays.exportOverlay);
+  // The drawer opens on its close button, which index.html marks with
+  // data-autofocus, and not on a control of the form: Enter on the 影像
+  // select submits the form, so a second Enter after the one that opened the
+  // drawer would start an Export.
+  const exportMarkup = html.slice(html.indexOf('id="exportOverlay"'), html.indexOf('</form>', html.indexOf('id="exportForm"')));
+  assert.deepEqual([...exportMarkup.matchAll(/<(\w+)\b[^>]*\bdata-autofocus/g)].map(m => m[0].replace(/\s+/g, ' ')),
+    ['<button type="button" class="btn btn-icon" data-action="close-export" title="關閉" aria-label="關閉" data-autofocus']);
+  assert.ok(exportMarkup.indexOf('data-autofocus') < exportMarkup.indexOf('id="exportForm"'), 'the focused control is outside the form');
+  const closeButton = page.focusable(fakeEl('button'), 'exportClose', page.overlays.exportOverlay);
+  page.overlays.exportOverlay.safe = closeButton;
+  const document = Object.assign(Object.create(page.document), { getElementById: node, createElement: fakeEl });
   const api = {
     preflightExport: request('preflight'), startExport: request('start'),
     cancelExport: request('cancel'), deleteExport: request('delete'),
@@ -762,12 +961,13 @@ function exportsDom() {
       './dialog.js': dialog,
       './export-drawer.mjs': exportDrawer,
       './format.mjs': fmt,
+      './overlay.js': page.overlayNs,
     },
   });
   ctx.configure({ message: (...a) => messages.push(a), changed() {} });
   ctx.initExports();
   const change = () => node('exportForm').listeners.change();
-  return { ctx, cards, list, node, calls, messages, change, dialog,
+  return { ctx, page, cards, list, node, calls, messages, change, dialog, closeButton,
     submit: () => node('exportForm').listeners.submit({ preventDefault() {} }) };
 }
 
@@ -1045,7 +1245,7 @@ test('the drawer draws its state: overlay, loading, error and Start', async () =
   assert.equal(h.node('exportError').hidden, false);
   assert.equal(h.node('exportOverlay').classList.contains('open'), true);
   assert.equal(h.messages.length, 0, 'nothing goes to the toast behind the drawer');
-  h.node('exportOverlay').listeners.click({ target: h.node('exportOverlay'), currentTarget: h.node('exportOverlay') });
+  h.page.click(h.node('exportOverlay'));
   assert.equal(h.node('exportOverlay').classList.contains('open'), false, 'a click on the backdrop closes it');
 });
 
@@ -1832,27 +2032,89 @@ test('the page has a place for every summary figure and filter count, and no oth
   assert.equal(/data-sum-tile|degradedTile/.test(html), false);
 });
 
-test('the confirm dialog resolves on its buttons, Escape and the overlay, and hands focus back', async () => {
+// dialog.js on a page it shares with the other users, with the real overlay.js.
+function dialogDom(page = overlayPage()) {
   const els = {};
-  const el = id => (els[id] ||= Object.assign(fakeEl(), { dataset: {}, id }));
-  const cancel = Object.assign(fakeEl('button'), { focused: 0, focus() { this.focused++; } });
-  el('confirmOverlay').querySelector = sel => (sel === '[data-autofocus]' ? cancel : null);
-  const docListeners = {};
-  const trigger = { isConnected: true, focused: 0, focus() { this.focused++; } };
-  const ctx = domHarness('dialog.js', {
-    document: {
-      getElementById: el, createElement: fakeEl, activeElement: trigger,
-      addEventListener(type, fn) { docListeners[type] = fn; },
-    },
-  });
+  const el = id => (els[id] ||= page.overlays[id] || Object.assign(fakeEl(), { dataset: {}, id }));
+  const document = Object.assign(Object.create(page.document), { getElementById: el, createElement: fakeEl });
+  const ctx = domHarness('dialog.js', { document, imports: { './overlay.js': page.overlayNs } });
   ctx.initDialog();
-  const click = target => el('confirmOverlay').listeners.click({ target });
-  const button = kind => ({ closest: sel => (sel === '[data-confirm]' ? { dataset: { confirm: kind } } : null) });
-  const ask = () => ctx.confirmAction({ title: 'T', body: ['a', 'b'], warning: 'w', confirmLabel: '重啟', destructive: true });
+  return {
+    ctx, el, page,
+    ask: () => ctx.confirmAction({ title: 'T', body: ['a', 'b'], warning: 'w', confirmLabel: '重啟', destructive: true }),
+    click: target => el('confirmOverlay').listeners.click({ target }),
+    button: kind => ({ closest: sel => (sel === '[data-confirm]' ? { dataset: { confirm: kind } } : null) }),
+  };
+}
+
+test('each overlay opens on top with focus in place, and Escape and a click on its backdrop run its own close', async () => {
+  const page = overlayPage();
+  const forms = formsDom({ page }), exp = exportsDom({ page }), dialog = dialogDom(page);
+  let pending;
+  const cases = {
+    addOverlay: {
+      open: () => forms.ctx.openAdd(), focus: () => page.overlays.addOverlay.field,
+      after: () => { assert.equal(forms.node('addForm').resets, 0, 'closing the add drawer keeps what was typed'); },
+    },
+    editOverlay: {
+      open: () => forms.ctx.openEdit('a'), focus: () => page.overlays.editOverlay.field,
+      after: async () => { await forms.submit('editForm'); assert.equal(forms.calls.length, 0, 'closeEdit ran: nothing is being edited'); },
+    },
+    deleteOverlay: {
+      open: () => forms.ctx.deleteChannel('c'), focus: () => page.overlays.deleteOverlay.safe,
+      after: async () => { await forms.submit('deleteForm'); assert.equal(forms.calls.length, 0, 'closeDelete ran: nothing is being deleted'); },
+    },
+    confirmOverlay: {
+      open: () => { pending = dialog.ask(); }, focus: () => page.overlays.confirmOverlay.safe,
+      after: async () => { assert.equal(await pending, false, 'the dialog answers no'); },
+    },
+    exportOverlay: {
+      open: () => exp.ctx.openExport('ch'), focus: () => exp.closeButton,
+      after: async () => {
+        exp.calls[exp.calls.length - 1].resolve(answer());
+        await new Promise(r => setImmediate(r));
+        assert.equal(page.overlays.exportOverlay.classList.contains('open'), false, 'drawer.close() ran: a late answer does not reopen it');
+      },
+    },
+  };
+  for (const [id, c] of Object.entries(cases)) {
+    for (const way of ['Escape', 'a click on the backdrop']) {
+      const trigger = page.onPage('trigger');
+      page.document.activeElement = trigger;
+      c.open();
+      assert.deepEqual(page.openIds(), [id], `${id} is the top overlay`);
+      assert.deepEqual(page.inertIds(), page.inertExcept(id), `${id}: the page behind is inert`);
+      assert.equal(page.document.activeElement, c.focus(), `${id} takes focus`);
+      if (way === 'Escape') page.press('Escape'); else page.click(page.overlays[id]);
+      assert.deepEqual(page.openIds(), [], `${id} closes on ${way}`);
+      assert.deepEqual(page.inertIds(), []);
+      assert.equal(page.document.activeElement, trigger, `${id} gives focus back`);
+      await c.after();
+    }
+  }
+});
+
+test('Escape closes one overlay at a time, the Export drawer under an edit drawer last', () => {
+  const page = overlayPage();
+  const edit = formsDom({ page }), exp = exportsDom({ page });
+  exp.ctx.openExport('ch');
+  edit.ctx.openEdit('a');
+  assert.deepEqual(page.openIds(), ['editOverlay', 'exportOverlay']);
+  page.press('Escape');
+  assert.deepEqual(page.openIds(), ['exportOverlay'], 'one Escape closes only the edit drawer');
+  assert.equal(page.document.activeElement, exp.closeButton, 'and the Export drawer has focus again');
+  page.press('Escape');
+  assert.deepEqual(page.openIds(), []);
+});
+
+test('the confirm dialog resolves on its buttons, and a second request answers the first with no', async () => {
+  const d = dialogDom();
+  const { el, ask, click, button, page } = d;
+  const trigger = page.onPage('trigger');
+  page.document.activeElement = trigger;
 
   let answer = ask();
   assert.equal(el('confirmOverlay').classList.contains('open'), true);
-  assert.equal(cancel.focused, 1, 'the safe choice takes focus');
   assert.equal(el('confirmOk').textContent, '重啟');
   assert.equal(el('confirmOk').classList.contains('btn-destructive'), true);
   assert.deepEqual(el('confirmBody').children.map(p => p.textContent), ['a', 'b', 'w']);
@@ -1860,21 +2122,21 @@ test('the confirm dialog resolves on its buttons, Escape and the overlay, and ha
   click(button('ok'));
   assert.equal(await answer, true);
   assert.equal(el('confirmOverlay').classList.contains('open'), false);
-  assert.equal(trigger.focused, 1, 'focus goes back to what opened it');
-
-  answer = ask();
-  let stopped = false;
-  docListeners.keydown({ key: 'Escape', stopPropagation: () => { stopped = true; } });
-  assert.equal(await answer, false);
-  assert.equal(stopped, true, 'Escape is not also handled by the drawers');
-
-  answer = ask();
-  click(el('confirmOverlay'));
-  assert.equal(await answer, false, 'a click on the backdrop cancels');
 
   answer = ask();
   click(button('cancel'));
   assert.equal(await answer, false);
+
+  // A request while one is unanswered answers it no and reuses the dialog;
+  // focus still goes back to what had it before the first.
+  page.document.activeElement = trigger;
+  const first = ask();
+  const second = ask();
+  assert.equal(await first, false);
+  assert.deepEqual(page.openIds(), ['confirmOverlay']);
+  click(button('ok'));
+  assert.equal(await second, true);
+  assert.equal(page.document.activeElement, trigger);
 });
 
 test('a field error on a radio group marks its segmented box and focuses the checked option', () => {
