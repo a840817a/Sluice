@@ -946,6 +946,10 @@ test('Export lists: per-card rows, orphan list, buttons by state, all text', asy
   assert.equal(rows[2].del.dataset.exportId, 'e1');
   assert.equal(h.node('orphanExports').hidden, false);
   assert.equal(h.node('orphanExportList').children.length, 1);
+  // Only the page-level list names the channel: a card's rows are already in it.
+  const channelOf = li => li.querySelectorAll().find(r => r.dataset.f === 'channel');
+  assert.equal(channelOf(h.node('orphanExportList').children[0]).hidden, false);
+  assert.equal(rows[0].channel.hidden, true);
 
   // The running one finishes, one row goes, and the same <li> is reused.
   const li = ul.children[0];
@@ -982,6 +986,9 @@ test('renderCards draws a card on the real templates, Exports rows included', ()
   assert.equal(refOf('vod', 'exportsBox').hidden, false);
   assert.equal(refOf('vod', 'exportsSummary').textContent, '匯出檔案（2）');
   assert.deepEqual(names('vod'), ['<img src=x e2>.mp4', '<img src=x e1>.mp4']);
+  for (const li of refOf('vod', 'exportsList').children) {
+    assert.equal(li.querySelectorAll().find(r => r.dataset.f === 'channel').hidden, true, 'a card row does not name its channel');
+  }
   assert.equal(refOf('vod', 'tracksTable').children.length, 1);
   assert.equal(refOf('live', 'exportsBox').hidden, true);
   assert.equal(refOf('live', 'exportsList').children.length, 0);
