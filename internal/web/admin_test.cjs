@@ -2033,6 +2033,70 @@ test('the add form sends a body whose names are the Config\'s', async () => {
   assert.deepEqual(violations.splice(0), ['Config has no field sourceUrl']);
 });
 
+// api.js is where the page's requests are spelled and where an error body
+// becomes the Error the rest of the page reads.
+test('api.js calls only endpoints the Go side serves, sends each its names, and reads an error body by its names', async () => {
+  const sent = [], went = [];
+  let reply = { status: 200, text: '' }, parseAs = null;
+  const api = domHarness('api.js', {
+    window: { location: { assign: url => went.push(url) } },
+    fetch: async (url, init) => {
+      sent.push({ method: init.method, url, body: init.body });
+      return { status: reply.status, ok: reply.status >= 200 && reply.status < 300, text: async () => reply.text };
+    },
+    // What api.js parses out of an answer is Go data.
+    JSON: { stringify: JSON.stringify, parse: text => (parseAs ? named(parseAs, JSON.parse(text)) : JSON.parse(text)) },
+  });
+  const selection = { video_rep: 'v', audio_reps: ['a'], allow_holes: false };
+  await api.listChannels();
+  await api.createChannel({ source_url: 'u', title: 't' });
+  await api.updateChannel('ch id', { source_url: 'u' });
+  await api.deleteChannel('ch id');
+  await api.deleteChannel('ch id', { purge: true });
+  await api.restartChannel('ch id');
+  await api.transitionToVOD('ch id');
+  await api.restoreToLive('ch id');
+  await api.addKeys('ch id', ['kid:key']);
+  await api.preflightExport('ch id');
+  await api.startExport('ch id', selection);
+  await api.listExports();
+  await api.cancelExport('ex id');
+  await api.deleteExport('ex id');
+  sent.push({ method: 'GET', url: api.exportFileURL('ex id') });
+
+  const rowOf = ({ method, url }) => names.endpoints.find(e => e.method === method
+    && e.path.replace('{channelID}', 'ch%20id').replace('{exportID}', 'ex%20id') === url.split('?')[0]);
+  const called = new Set();
+  for (const call of sent) {
+    const row = rowOf(call);
+    assert.ok(row, `${call.method} ${call.url} is not an endpoint in the names file`);
+    called.add(row);
+    if (call.body === undefined) continue;
+    assert.ok(row.request, `${call.method} ${row.path} takes no body, and api.js sends one`);
+    named(row.request, JSON.parse(call.body));
+  }
+  assert.deepEqual(names.endpoints.filter(e => !called.has(e)).map(e => `${e.method} ${e.path}`), [],
+    'endpoints the names file lists that api.js never calls');
+  assert.deepEqual(JSON.parse(sent.find(c => c.url.endsWith('/keys')).body), { content_keys: ['kid:key'] });
+
+  // An error body becomes an Error with the body's code, field and item, and
+  // the HTTP status.
+  parseAs = 'errorBody';
+  reply = { status: 409, text: JSON.stringify({ error: 'server words', code: 'wrong_mode', field: 'source_url', item: 2 }) };
+  const err = await api.restartChannel('ch id').then(() => null, e => e);
+  assert.deepEqual({ message: err.message, status: err.status, code: err.code, field: err.field, item: err.item },
+    { message: 'server words', status: 409, code: 'wrong_mode', field: 'source_url', item: 2 });
+  // An answer that is not JSON still fails, by its status.
+  parseAs = null;
+  reply = { status: 502, text: '<html>' };
+  assert.equal((await api.listChannels().then(() => null, e => e)).message, 'HTTP 502');
+  assert.deepEqual(went, []);
+  // An ended session sends the page to log in.
+  reply = { status: 401, text: '' };
+  await api.listChannels().then(() => null, () => null);
+  assert.deepEqual(went, ['/admin/login']);
+});
+
 // Last: each UI-only name was read or present somewhere above, and is not a
 // name Go has since taken, so the table cannot rot.
 test('every UI_ONLY entry is used, and none is a field the Go side has', () => {
