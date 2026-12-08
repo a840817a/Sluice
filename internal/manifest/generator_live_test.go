@@ -8,11 +8,13 @@ import (
 	"github.com/a840817a/sluice/internal/index"
 )
 
+// Consecutive numbers across a gap in time are one run, and the timeline names
+// the gap: its second entry starts where the third segment does.
 func TestBuildTimelineDoesNotCollapseGaps(t *testing.T) {
 	segs := []index.SegmentState{
 		{SegNo: 1, StartPTS: 0, EndPTS: 2, Timescale: 1},
 		{SegNo: 2, StartPTS: 2, EndPTS: 4, Timescale: 1},
-		{SegNo: 4, StartPTS: 6, EndPTS: 8, Timescale: 1},
+		{SegNo: 3, StartPTS: 6, EndPTS: 8, Timescale: 1},
 	}
 
 	tl := buildTimeline(segs)
