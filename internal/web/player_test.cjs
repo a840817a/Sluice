@@ -1165,6 +1165,11 @@ test('Home and End on the progress bar go to the start and the end of what can b
     assert.equal(shown(), false, key);
   }
   assert.deepEqual(take(), []);
+  // ArrowLeft is the page's shortcut, ten seconds back: the bar does not also
+  // take it for a jump of its own.
+  pg.video.currentTime = 360;
+  press('ArrowLeft');
+  assert.deepEqual(take(), [350]);
   // A seek range that cannot be read is a seek that did not happen.
   pg.shakaPlayer.seekRange = () => { throw new Error('no range'); };
   assert.equal(press('End'), true);
