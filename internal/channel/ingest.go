@@ -457,6 +457,13 @@ const staticOriginPollInterval = time.Second
 // return and the pipeline to drain, because that is what says the work is done.
 // A channel whose auto-VOD is suppressed is left alone, matching the same
 // exemption in superviseSource.
+//
+// It stops once a run of the source has returned with the origin finished.
+// The source's answer is then that run's until the origin is read again, and
+// promoting on it leaves a channel static ingesting whose origin has gone
+// back to live: a restored channel waits between runs, and a segment stored
+// during the wait lifts its suppression. superviseSource promotes instead,
+// when the next run returns.
 func (m *Manager) awaitStaticOrigin(ctx context.Context, rt *channelRuntime) {
 	ticker := time.NewTicker(staticOriginPollInterval)
 	defer ticker.Stop()
@@ -465,7 +472,14 @@ func (m *Manager) awaitStaticOrigin(ctx context.Context, rt *channelRuntime) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if !staticIngestVisible(rt.Source.FinishedAsset(), rt.autoVODAllowed()) {
+			visible := staticIngestVisible(rt.Source.FinishedAsset(), rt.autoVODAllowed())
+			// Read after autoVODAllowed, which superviseSource reads after
+			// setting this: a promotion that slips in as a run returns is one
+			// superviseSource then finds allowed too, and completes.
+			if rt.finishedRunReturned.Load() {
+				return
+			}
+			if !visible {
 				continue
 			}
 			if _, ok := rt.modes.PromoteStatic(); ok {
@@ -490,6 +504,10 @@ func (m *Manager) superviseSource(ctx context.Context, rt *channelRuntime) {
 	backoff := 2 * time.Second
 	for {
 		err := rt.Source.Run(ctx)
+		// Before anything reads autoVODAllowed: see awaitStaticOrigin.
+		if rt.Source.FinishedAsset() {
+			rt.finishedRunReturned.Store(true)
+		}
 		if err == nil {
 			// A cancellation-aware source can race the manual transition and
 			// return nil after its context has been cancelled. That is not an

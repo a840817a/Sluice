@@ -3,6 +3,7 @@ package channel
 import (
 	"context"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -160,5 +161,62 @@ func TestStatusListsPeriodsInTimelineOrder(t *testing.T) {
 		if !slices.Equal(got, []string{"c", "a", "b"}) {
 			t.Fatalf("status periods = %v, want the MPD's order [c a b]", got)
 		}
+	}
+}
+
+// flippingSource reads a finished origin on its first Run and returns, as a
+// DASH watcher does on a static MPD. Every later Run reads a live origin and
+// stays in it.
+type flippingSource struct {
+	fakeSource
+	runs      atomic.Int32
+	firstDone chan struct{}
+	secondRun chan struct{}
+}
+
+func (f *flippingSource) Run(ctx context.Context) error {
+	switch f.runs.Add(1) {
+	case 1:
+		f.finished.Store(true)
+		close(f.firstDone)
+		return nil
+	case 2:
+		f.finished.Store(false)
+		close(f.secondRun)
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// A channel restored to live whose origin is still a finished asset waits and
+// reads the origin again. What the source says about the origin during that
+// wait is what the run that returned read: a segment of that asset stored
+// meanwhile lifts the suppression, and must not promote the channel on it. If
+// the origin is live when it is read again, the channel is still live.
+func TestOriginLiveAgainAfterAFinishedReadStaysLive(t *testing.T) {
+	src := &flippingSource{firstDone: make(chan struct{}), secondRun: make(chan struct{})}
+	rt := completeRuntime(t, "c", Config{}, withSource(src), withProgress(progress.New()))
+	rt.modes.begin(ModeLive, true, 0)
+	ctx, cancel := context.WithCancel(context.Background())
+	m := &Manager{}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); m.superviseSource(ctx, rt) }()
+	go func() { defer wg.Done(); m.awaitStaticOrigin(ctx, rt) }()
+	defer func() { cancel(); wg.Wait() }()
+
+	<-src.firstDone
+	// The supervisor has found auto-VOD suppressed and is waiting to read the
+	// origin again by the time this segment is stored.
+	time.Sleep(100 * time.Millisecond)
+	rt.Progress.AddStored(1, 1)
+
+	select {
+	case <-src.secondRun:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the source was not run again")
+	}
+	if got := rt.Mode(); got != ModeLive {
+		t.Errorf("mode = %s once the origin is live again, want %s", got, ModeLive)
 	}
 }
