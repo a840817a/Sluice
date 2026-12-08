@@ -112,6 +112,9 @@ func TestManifestsWithoutAHoleAreUnchanged(t *testing.T) {
     </AdaptationSet>
   </Period>
 </MPD>`
+	// v9 is in the index but not in the origin description, and longer than
+	// the rest, so a duration that counts it shows.
+	unnamed := append(goldenTracks("p0", singleSpans), video("p0", "v9", nos(1, 12)))
 	videoOnly := func(spans []span) []track { return []track{video("p0", "v0", spans)} }
 
 	cases := []struct {
@@ -125,6 +128,8 @@ func TestManifestsWithoutAHoleAreUnchanged(t *testing.T) {
 		{"live-first-missing", single, ModeLive, goldenTracks("p0", nos(3, 10))},
 		{"live-multi-period", multi, ModeLive, multiTracks},
 		{"live-period-missing-start", multi, ModeLive, missingStart},
+		{"live-unnamed-representation", single, ModeLive, unnamed},
+		{"vod-unnamed-representation", single, ModeVOD, unnamed},
 		{"static-ingesting", single, ModeStaticIngesting, goldenTracks("p0", singleSpans)},
 		{"static-ingesting-multi-period", multi, ModeStaticIngesting, multiTracks},
 		{"static", single, ModeStatic, goldenTracks("p0", singleSpans)},
