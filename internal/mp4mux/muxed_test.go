@@ -183,6 +183,58 @@ func TestMuxedInitChangeRenumbersTracks(t *testing.T) {
 	}
 }
 
+// Load reads a segment against the init in force for it: a segment that
+// follows an init numbering the traks the other way round yields the video
+// fragment from the video trak and the audio fragment from the audio trak,
+// while a segment before that init is still read with the first one.
+func TestFMP4SourceLoadUsesInitInForce(t *testing.T) {
+	vi, vs := fixtureSegments(t, fixtureTracks[0])
+	ai, as := fixtureSegments(t, fixtureTracks[1])
+	first, err := mp4muxtest.MuxInits(vi, ai)
+	if err != nil {
+		t.Fatal(err)
+	}
+	swapped, err := mp4muxtest.MuxInits(ai, vi)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seg0, err := mp4muxtest.MuxSegments(vs[0], as[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	seg1, err := mp4muxtest.MuxSegments(as[1], vs[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := newFMP4Source(first, []FMP4Segment{
+		{Load: bytesLoader(seg0)},
+		{Init: swapped, Load: bytesLoader(seg1)},
+	}, []string{"vide", "soun"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vin, ain := oneInit(t, vi), oneInit(t, ai)
+	for n := range 2 {
+		got, err := src.Load(context.Background(), n, true)
+		if err != nil {
+			t.Fatalf("Load(%d): %v", n, err)
+		}
+		wantV, err := parseFragment(vs[n], vin, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantA, err := parseFragment(as[n], ain, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 2 {
+			t.Fatalf("Load(%d) returned %d fragments, want 2", n, len(got))
+		}
+		sameFragment(t, n, "video", got[0], wantV)
+		sameFragment(t, n, "audio", got[1], wantA)
+	}
+}
+
 // A role picks the first trak of its handler; others are not read.
 func TestMuxedRoles(t *testing.T) {
 	trs, _ := muxedTracks(t, []string{"soun"}, nil)
