@@ -1,14 +1,18 @@
 package channel
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	imdp "github.com/a840817a/sluice/internal/mpd"
+	"github.com/a840817a/sluice/internal/queue"
 )
 
 // fakeIngest is an ingestControl whose steps succeed at once unless gated. A
@@ -205,5 +209,128 @@ func TestAutomaticClaimYieldsToManualDuringDrain(t *testing.T) {
 	}
 	if rt.Mode() != ModeTransitioning {
 		t.Errorf("mode = %s, want the manual claim's transitioning", rt.Mode())
+	}
+}
+
+// lockedBuffer is a log sink that a transition goroutine and the test can both
+// touch.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// A static ingest that finished with fewer segments than the source named, or
+// that shed work, is reported when the transition runs, so a partial asset
+// does not pass for a finished one. A complete one logs nothing.
+func TestVODTransitionReportsStaticIngestShortfall(t *testing.T) {
+	tests := []struct {
+		name     string
+		stored   uint64
+		expected uint64
+		drop     bool
+		want     bool
+	}{
+		{"fewer stored than the source named", 3, 10, false, true},
+		{"count reached but work was shed", 10, 10, true, true},
+		{"complete", 10, 10, false, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			m, rt, _ := claimedRuntime(t)
+			rt.Progress.SetExpectedTotal(tc.expected)
+			rt.Progress.AddStored(tc.stored, 100)
+			if tc.drop {
+				b := queue.NewBroker(1)
+				b.Push(&queue.SegmentTask{ChannelID: rt.ID, RepID: "r0", SegNo: 1, Priority: 0})
+				b.Push(&queue.SegmentTask{ChannelID: rt.ID, RepID: "r0", SegNo: 2, Priority: 9}) // rejected
+				if b.Dropped() == 0 {
+					t.Fatal("setup shed nothing")
+				}
+				rt.Broker = b
+			}
+			var logs lockedBuffer
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			t.Cleanup(func() { slog.SetDefault(prev) })
+
+			if got := newVODTransition(m, rt).Run(context.Background()); got != vodCompleted {
+				t.Fatalf("outcome = %v, want completed", got)
+			}
+
+			var errs []string
+			for _, line := range strings.Split(logs.String(), "\n") {
+				if strings.Contains(line, "level=ERROR") && strings.Contains(line, "static ingest finished short") {
+					errs = append(errs, line)
+				}
+			}
+			if !tc.want {
+				if len(errs) != 0 {
+					t.Fatalf("complete ingest logged a shortfall: %q", errs)
+				}
+				return
+			}
+			if len(errs) != 1 {
+				t.Fatalf("logged %d shortfall errors, want 1:\n%s", len(errs), logs.String())
+			}
+			for _, want := range []string{"channel=" + rt.ID, "expected=10"} {
+				if !strings.Contains(errs[0], want) {
+					t.Errorf("shortfall log %q lacks %q", errs[0], want)
+				}
+			}
+		})
+	}
+}
+
+// Stopping the channel ends the automatic transition, both while it waits for
+// the admitted work to drain and once it is quiescing ingest: it runs on the
+// runtime's lifecycle context, not one that outlives Stop.
+func TestAwaitStaticIngestCompleteEndsWhenTheChannelStops(t *testing.T) {
+	tests := []struct {
+		name      string
+		blocked   string
+		wantCalls []string
+		wantMode  ChannelMode
+	}{
+		{"waiting for the drain", stepAwaitDrain, []string{stepAwaitDrain}, ModeStaticIngesting},
+		{"joining ingest after the claim", stepJoin, []string{stepAwaitDrain, stepStopAdmission, stepAwaitDrain, stepJoin}, ModeTransitioning},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			m := managerForTransition(t)
+			rt := registerRuntime(t, m, "c", ModeStaticIngesting)
+			in := &fakeIngest{}
+			rt.ingest = in
+			entered, release := in.gate(tc.blocked)
+			defer release()
+
+			done := make(chan struct{})
+			go func() { defer close(done); m.awaitStaticIngestComplete(rt) }()
+			<-entered
+			rt.cancel()
+
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("awaitStaticIngestComplete outlived the cancelled channel")
+			}
+			if got := in.Calls(); !slices.Equal(got, tc.wantCalls) {
+				t.Errorf("ingest calls = %v, want %v", got, tc.wantCalls)
+			}
+			if rt.Mode() != tc.wantMode || rt.VODIndex() != nil {
+				t.Errorf("mode = %s, VOD index = %v; want %s and nothing published", rt.Mode(), rt.VODIndex(), tc.wantMode)
+			}
+		})
 	}
 }

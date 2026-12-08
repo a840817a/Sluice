@@ -93,6 +93,62 @@ func TestBuildProgressCappedTotalSuppressesETA(t *testing.T) {
 	}
 }
 
+// An ETA is reported only when it can be computed honestly: an exact total,
+// forward progress, and ingest still running. Each case withholds it for one
+// reason, and the first shows the same counters do yield one.
+func TestBuildProgressReportsETAOnlyWhenItIsHonest(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(*progress.Counters)
+		want  bool
+	}{
+		{"exact total and forward progress", func(c *progress.Counters) {
+			c.SetExpectedTotal(1000)
+			c.AddStored(400, 4_000_000)
+		}, true},
+		{"no total, as a live channel", func(c *progress.Counters) {
+			c.AddStored(400, 4_000_000)
+		}, false},
+		{"total is a floor", func(c *progress.Counters) {
+			c.SetExpectedTotal(1000)
+			c.MarkCapped()
+			c.AddStored(400, 4_000_000)
+		}, false},
+		{"ingest finished short of the total", func(c *progress.Counters) {
+			c.SetExpectedTotal(1000)
+			c.AddStored(400, 4_000_000)
+			c.MarkIngestComplete()
+		}, false},
+		{"nothing stored lately, as after a restart", func(c *progress.Counters) {
+			c.SetExpectedTotal(1000)
+			c.SeedStored(400)
+		}, false},
+		{"everything stored", func(c *progress.Counters) {
+			c.SetExpectedTotal(400)
+			c.AddStored(400, 4_000_000)
+		}, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			prog := progress.New()
+			tc.setup(prog)
+			rt := completeRuntime(t, "ch1", Config{}, withProgress(prog), withBroker(queue.NewBroker(16)))
+			rt.setConfig(Config{})
+
+			p := buildStatus(rt).Progress
+			if !tc.want {
+				if p.ETASeconds != nil {
+					t.Errorf("ETASeconds = %v, want nil", *p.ETASeconds)
+				}
+				return
+			}
+			if p.ETASeconds == nil || *p.ETASeconds <= 0 {
+				t.Errorf("ETASeconds = %v, want a positive estimate", p.ETASeconds)
+			}
+		})
+	}
+}
+
 // TestBuildProgressReportsQueueAndDrops covers the two numbers that explain a
 // download stuck below its total.
 func TestBuildProgressReportsQueueAndDrops(t *testing.T) {
