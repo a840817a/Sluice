@@ -178,6 +178,9 @@ start with an error naming the key.
   created, restarted or restored to live during a hold is held from its first task,
   and a gateway that starts below `stop` holds its channels before they write a
   segment.
+  A filesystem smaller than twice `stop` (4 GiB with the default) can never leave a
+  hold by itself: the gateway logs a warning at start-up, and `stop` should be
+  lowered or the filesystem enlarged.
 - **What keeps working:** everything stored plays as before and `/healthz` still
   answers 200. No admin action is refused. A manual transition to VOD completes,
   and writes what the channel had already queued. VOD channels, the fetch of

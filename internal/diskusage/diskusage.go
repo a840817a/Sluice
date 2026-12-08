@@ -71,7 +71,7 @@ type Tracker struct {
 	// spaceEvery is how often the filesystem gauges are refreshed.
 	spaceEvery time.Duration
 	// onSpace, when set, is handed every reading of the space, failed or not.
-	onSpace func(free uint64, err error)
+	onSpace func(free, total uint64, err error)
 
 	mu      sync.Mutex
 	dirs    map[string]*entry
@@ -117,9 +117,10 @@ func (t *Tracker) SetSpace(space SpaceFunc) {
 }
 
 // SetOnSpace sets a function that is handed every reading of the filesystem's
-// space, with the error of one that failed, on the goroutine that took it. It
-// must return quickly and must not call the Tracker.
-func (t *Tracker) SetOnSpace(onSpace func(free uint64, err error)) {
+// free and total space, with the error of one that failed (the figures are 0
+// then), on the goroutine that took it. It must return quickly and must not
+// call the Tracker.
+func (t *Tracker) SetOnSpace(onSpace func(free, total uint64, err error)) {
 	t.mu.Lock()
 	t.onSpace = onSpace
 	t.mu.Unlock()
@@ -388,7 +389,7 @@ func (t *Tracker) refreshSpace() {
 	onSpace := t.onSpace
 	t.mu.Unlock()
 	if onSpace != nil {
-		onSpace(free, err)
+		onSpace(free, total, err)
 	}
 }
 
