@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -215,6 +216,52 @@ func TestDASHConvertVODAfterKeysAdded(t *testing.T) {
 	assertConvertedOutput(f, o)
 	assertNoStaging(f)
 	waitSavedManifestClear(t, saved, "a.mp4?c=1")
+}
+
+// dirDataBytes sums every regular file under channel c's directory.
+func dirDataBytes(t *testing.T, dataDir string) int64 {
+	t.Helper()
+	var sum int64
+	err := filepath.WalkDir(store.ChannelDir(dataDir, "c"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		info, err := d.Info()
+		if err == nil {
+			sum += info.Size()
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sum
+}
+
+// A conversion ends with a walk of the channel's directory: the figure the
+// status reports follows what the conversion wrote, which no segment write
+// reported.
+func TestDASHConvertAsksForAWalk(t *testing.T) {
+	o := startCENCOrigin(t, "cenc", nil)
+	f := newFixture(t)
+	f.createChannel("c", cencChannelConfig(o, cencVideoKey))
+	f.waitMode("c", ch.ModeVOD.String())
+	f.waitStatus("c", "the channel's disk to match its directory", func(st ch.ChannelStatus) bool {
+		return st.Disk != nil && st.Disk.DataBytes == dirDataBytes(t, f.DataDir)
+	})
+	before := dirDataBytes(t, f.DataDir)
+
+	addKeys(f, cencAudioKey)
+	waitConverted(f)
+	assertNoStaging(f)
+	waitSavedManifestClear(t, filepath.Join(store.ChannelDir(f.DataDir, "c"), "manifest.mpd"), "a.mp4?c=1")
+	after := dirDataBytes(t, f.DataDir)
+	if after == before {
+		t.Fatalf("the directory holds %d bytes before and after the conversion; the test cannot tell a walk", after)
+	}
+	f.waitStatus("c", "the channel's disk to follow the conversion", func(st ch.ChannelStatus) bool {
+		return st.Disk != nil && st.Disk.DataBytes == dirDataBytes(t, f.DataDir)
+	})
 }
 
 // Keys added while the channel is stopped are stored only; the channel

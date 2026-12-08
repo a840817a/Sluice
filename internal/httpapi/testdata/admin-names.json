@@ -63,6 +63,11 @@
     },
     {
       "method": "GET",
+      "path": "/admin/api/disk",
+      "response": "diskResponse"
+    },
+    {
+      "method": "GET",
       "path": "/admin/api/exports",
       "response": "[]Job"
     },
@@ -326,6 +331,7 @@
     "ChannelStatus": {
       "actions": "[]string",
       "decrypt_warnings": "[]Warning",
+      "disk": "DiskStats",
       "export": "Job",
       "id": "string",
       "mode": "string",
@@ -353,6 +359,10 @@
       "source_url": "string",
       "title": "string",
       "widevine_license_url": "string"
+    },
+    "DiskStats": {
+      "data_bytes": "number",
+      "export_bytes": "number"
     },
     "ErrorRecord": {
       "at": "string",
@@ -545,6 +555,17 @@
     "createResponse": {
       "id": "string",
       "title": "string"
+    },
+    "diskLeftover": {
+      "data_bytes": "number",
+      "export_bytes": "number",
+      "name": "string"
+    },
+    "diskResponse": {
+      "free_bytes": "number",
+      "leftovers": "[]diskLeftover",
+      "total_bytes": "number",
+      "used_bytes": "number"
     },
     "errorBody": {
       "code": "string",
