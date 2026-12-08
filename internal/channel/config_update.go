@@ -213,6 +213,7 @@ func (m *Manager) Create(ctx context.Context, id string, req Config) error {
 	if err := m.store.Put(id, cfg); err != nil {
 		return fmt.Errorf("store error: %w", err)
 	}
+	m.usage.Request(id)
 	if _, err := m.start(ctx, id, cfg); err != nil {
 		return fmt.Errorf("start error: %w", err)
 	}
@@ -267,6 +268,8 @@ func (m *Manager) Delete(id string, opts DeleteOptions) error {
 	if err := m.store.Delete(id); err != nil {
 		return fmt.Errorf("store error: %w", err)
 	}
+	// Whatever stays of the directory is a leftover now, however Delete ends.
+	defer m.usage.ChannelDeleted(id)
 	// A channel created under this ID later is a new channel: it is not held
 	// to the target durations this one advertised.
 	m.presentations.ForgetChannel(id)

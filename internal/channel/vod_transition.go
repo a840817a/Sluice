@@ -61,6 +61,7 @@ const (
 
 // Run performs the attempt. ctx is the runtime's lifecycle context.
 func (t *vodTransition) Run(ctx context.Context) vodOutcome {
+	defer t.m.usage.Request(t.rt.ID)
 	finalMPD, ok := t.quiesce(ctx)
 	if !ok {
 		return vodAbandoned

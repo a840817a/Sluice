@@ -11,6 +11,7 @@ import (
 	gocfg "github.com/a840817a/sluice/internal/config"
 	"github.com/a840817a/sluice/internal/dashdecrypt"
 	"github.com/a840817a/sluice/internal/dashingest"
+	"github.com/a840817a/sluice/internal/diskusage"
 	"github.com/a840817a/sluice/internal/export"
 	"github.com/a840817a/sluice/internal/fetch"
 	"github.com/a840817a/sluice/internal/hlsingest"
@@ -21,6 +22,7 @@ import (
 	"github.com/a840817a/sluice/internal/presentation"
 	"github.com/a840817a/sluice/internal/progress"
 	"github.com/a840817a/sluice/internal/queue"
+	"github.com/a840817a/sluice/internal/store"
 )
 
 // channelRuntime holds the live state for one running channel.
@@ -264,22 +266,28 @@ type Manager struct {
 	suppressVOD map[string]bool
 	// exports queues and runs the Exports of every channel, one at a time.
 	exports *export.Runner
+	// usage measures what each directory of the data dir holds. Boot starts
+	// its goroutine and StopAll ends it.
+	usage *diskusage.Tracker
 }
 
-// NewManager creates a Manager over the channel configurations in store. gwCfg
+// NewManager creates a Manager over the channel configurations in chStore. gwCfg
 // supplies gateway-level defaults.
-func NewManager(gwCfg gocfg.Config, store *Store) *Manager {
+func NewManager(gwCfg gocfg.Config, chStore *Store) *Manager {
 	presentations := presentation.NewGenerator(gwCfg)
 	m := &Manager{
 		gwCfg:          gwCfg,
 		presentations:  presentations,
 		vod:            vodAsset{dataDir: gwCfg.Store.DataDir, render: presentations},
-		store:          store,
+		store:          chStore,
 		runtimes:       make(map[string]*channelRuntime),
 		suppressVOD:    make(map[string]bool),
 		operationLocks: make(map[string]*channelOperationLock),
 	}
 	m.exports = export.NewRunner(gwCfg.Store.DataDir, m.holdForExport)
+	m.usage = diskusage.New(gwCfg.Store.DataDir, m.channelIDs, m.hasChannel, store.Space)
+	// An Export's file appears when it completes and goes when it is deleted.
+	m.exports.Changed = m.usage.Request
 	return m
 }
 
@@ -307,6 +315,7 @@ func (m *Manager) Boot(ctx context.Context) {
 	if err := m.recoverExports(); err != nil {
 		slog.Warn("recovering interrupted exports", "err", err)
 	}
+	m.usage.Start(ctx)
 	m.startEnabled(ctx)
 }
 
@@ -374,6 +383,7 @@ func (m *Manager) start(parentCtx context.Context, id string, cfg Config) (*chan
 	poolCtx, poolCancel := context.WithCancel(lifecycleCtx)
 
 	pl := newIngestPipeline(m.gwCfg, id, cfg, decrypt)
+	pl.processor.SetUsage(m.usage.Meter(id))
 	var parsedMPD func() *imdp.ParsedMPD
 	if pl.watcher != nil {
 		parsedMPD = pl.watcher.Description().Live
@@ -575,6 +585,7 @@ func (m *Manager) StopAll() {
 		rt.closeStores()
 		slog.Info("channel stopped", "id", id)
 	}
+	m.usage.Stop()
 }
 
 // Presentations returns the generator that renders this manager's channels.

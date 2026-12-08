@@ -3,7 +3,11 @@ package channel
 // Channel status: what the manager reports about its configured channels.
 
 import (
+	"maps"
+	"slices"
+
 	"github.com/a840817a/sluice/internal/dashdecrypt"
+	"github.com/a840817a/sluice/internal/diskusage"
 	"github.com/a840817a/sluice/internal/export"
 	"github.com/a840817a/sluice/internal/index"
 )
@@ -27,6 +31,9 @@ func (m *Manager) info(id string, cfg Config, rt *channelRuntime) ChannelInfo {
 		st = buildStatus(rt)
 	}
 	st.Export = m.latestExport(id)
+	if f, ok := m.usage.Figures(id); ok {
+		st.Disk = &DiskStats{DataBytes: f.Data, ExportBytes: f.Export}
+	}
 	st.Actions = allowedActions(cfg, rt, m.exports.Busy(id))
 	// The defaults are filled in for the reader only: a stored config that
 	// leaves them out stays as it is in the store.
@@ -53,6 +60,19 @@ func (m *Manager) Channels() map[string]ChannelInfo {
 	}
 	return out
 }
+
+// channelIDs lists the configured channels.
+func (m *Manager) channelIDs() []string {
+	return slices.Collect(maps.Keys(m.store.List()))
+}
+
+// DiskUsage reports what the data dir's directories hold and how much room the
+// filesystem under it has left.
+func (m *Manager) DiskUsage() diskusage.Report { return m.usage.Report() }
+
+// SetSpaceFunc replaces how the manager reads the filesystem's free and total
+// bytes; tests use it to inject a size, or that the size is unknown.
+func (m *Manager) SetSpaceFunc(space diskusage.SpaceFunc) { m.usage.SetSpace(space) }
 
 // hasChannel reports whether a channel with this ID is configured, running or
 // not, without building its status.
@@ -100,10 +120,22 @@ type ChannelStatus struct {
 	// included, so a poll never misses how one finished. It is read from
 	// memory and costs no disk access. Absent when there never was one.
 	Export *export.Job `json:"export,omitempty"`
+	// Disk is what the channel's directory holds, as the last walk and the
+	// segments written and removed since measured it. Present for every
+	// configured channel, whatever its mode; absent until the first walk of
+	// its directory has finished.
+	Disk *DiskStats `json:"disk,omitempty"`
 	// Actions is what the manager would accept for this channel now. Absent
 	// when there is none (an export is running on a stopped channel), and on
 	// a status that info did not put together.
 	Actions []Action `json:"actions,omitempty"`
+}
+
+// DiskStats is what one directory under the data dir holds: the Exports'
+// files, and everything else.
+type DiskStats struct {
+	DataBytes   int64 `json:"data_bytes"`
+	ExportBytes int64 `json:"export_bytes"`
 }
 
 // SourceStatus reports the origin's end-of-stream signal, which is what
