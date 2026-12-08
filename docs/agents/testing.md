@@ -76,6 +76,17 @@ the applier reads or writes that a template lacks fails there.
 The export harness reads the row template and element ids from `index.html`,
 and throws for an id the page does not declare.
 
+`internal/httpapi/testdata/admin-names.json` lists the names the admin API and
+the admin UI share: Channel modes, actions, Export states, reason, failure and
+error codes, and the JSON fields of the types the UI's calls reach.
+`TestAdminNames` owns it: it derives the list from the Go code and fails, with
+a diff, when the file differs. After a rename or a new name, make the admin UI
+handle it, then refresh the file with
+`go test ./internal/httpapi -run TestAdminNames -update`. `admin_test.cjs`
+reads that file instead of Go source, and fails for a name the UI has no
+label, class or action for; an error code the UI deliberately has no text for
+goes in its `NO_TEXT` table with the reason.
+
 ## Looking at the player
 
 `make verify` runs the Node front-end tests as well as the Go checks and the

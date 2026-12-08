@@ -2,6 +2,11 @@
 const { before, test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+// The names the Go side defines and this page must handle: modes, actions,
+// Export states, reason and failure codes, error codes and JSON fields. The Go
+// test TestAdminNames derives the file from the code; refresh it with the
+// command that test prints.
+const names = JSON.parse(fs.readFileSync(`${__dirname}/../httpapi/testdata/admin-names.json`, 'utf8'));
 // The modules tests import natively, loaded once before any test runs.
 // What cards.js imports: the real view modules (set below, once loaded), and a
 // fake api for the file URL.
@@ -1377,8 +1382,8 @@ test('a live card leads with its rate; an ingest without a total keeps the cumul
 });
 
 test('every failure code the Go side defines reads as text, not as the raw code', () => {
-  const codes = [...fs.readFileSync(`${__dirname}/../export/types.go`, 'utf8').matchAll(/^\tCode\w+\s*=\s*"([a-z_]+)"$/gm)].map(m => m[1]);
-  assert.ok(codes.length >= 20, `found only ${codes.length} codes in types.go`);
+  const codes = [...names.export_reason_codes, ...names.export_failure_codes];
+  assert.ok(codes.length >= 20, `found only ${codes.length} codes in admin-names.json`);
   for (const code of codes) {
     // With no reasons, as a job fails before it has any (disk_full) or after
     // its first Reason (the other codes), and with a detail.
@@ -1414,19 +1419,78 @@ test('API errors read as Chinese by field and code, and name their form field', 
   assert.deepEqual(plain(fmt.failureText('', {})), { text: '操作失敗。', field: null, detail: '' });
 });
 
-test('every admin error code the Go side defines reads as text', () => {
-  const dir = `${__dirname}/../channel`;
-  const files = fs.readdirSync(dir).filter(f => f.endsWith('.go') && !f.endsWith('_test.go')).map(f => `${dir}/${f}`)
-    .concat(`${__dirname}/../export/runner.go`);
-  const errs = files.flatMap(f => [...fs.readFileSync(f, 'utf8')
-    .matchAll(/errkind\.(?:New\(errkind\.\w+, "([a-z_]+)"|Field\(errkind\.\w+, "([a-z_]+)", "([a-z_]+)")/g)]
-    .map(m => ({ code: m[1] || m[2], field: m[3], item: 1 })));
-  assert.ok(errs.length >= 20, `found only ${errs.length} errors`);
-  for (const err of errs) {
-    const f = fmt.failureText('', { message: 'server words', ...err });
-    assert.equal(f.detail, '', `${err.field || ''}/${err.code} has no text`);
+// Errors the admin API can answer that this page has no text for, and why the
+// operator does not meet them in ordinary use. Each is checked below: an entry
+// the page does have text for, or one the Go side no longer has, fails.
+const NO_TEXT = {
+  unauthorized: 'a 401: api.js sends the page to /admin/login before any text is shown',
+  invalid_request: 'a body that does not parse, purge that is not true/false, or no video_rep: the page sends JSON.stringify output, ?purge=true or nothing, and keeps Start off without a video',
+  export_file_missing: 'only the download answers it, which is a plain link the browser follows, not an api.js call',
+  export_rejected: 'only a refused start answers it (409, 507), which export-drawer words by status and the re-check explains with the reasons',
+  internal: 'an error that carries no code at all (a server fault such as a failed write); the page shows what failed and the server words as detail',
+};
+const errorKey = e => (e.field ? `${e.field}/${e.code}` : e.code);
+
+test('every admin error code the Go side defines reads as text, unless it is listed as one the operator does not meet', () => {
+  assert.ok(names.errors.length >= 20, `found only ${names.errors.length} errors in admin-names.json`);
+  for (const err of names.errors) {
+    const key = errorKey(err);
+    const f = fmt.failureText('', { message: 'server words', code: err.code, field: err.field, item: 1 });
+    if (NO_TEXT[key]) {
+      assert.equal(f.detail, 'server words', `${key} has text now; remove it from NO_TEXT`);
+      continue;
+    }
+    assert.equal(f.detail, '', `${key} has no text`);
     assert.equal(f.field, err.field || null);
   }
+  const defined = new Set(names.errors.map(errorKey));
+  for (const key of Object.keys(NO_TEXT)) assert.ok(defined.has(key), `NO_TEXT lists ${key}, which the Go side no longer defines`);
+});
+
+// A running channel of each kind the names file lists, one card per mode.
+test('every Channel mode the Go side defines has a label, a class and no raw name on its card', () => {
+  assert.ok(names.modes.length >= 5, `found only ${names.modes.length} modes`);
+  for (const mode of names.modes) {
+    assert.notEqual(fmt.modeLabel(mode), mode, `${mode} has no label`);
+    assert.ok(fmt.modeClass(mode), `${mode} has no class`);
+    const refs = plain(view({ running: true, mode, progress: { segments_stored: 1 }, actions: ['restart'] }));
+    for (const [ref, v] of Object.entries(refs)) {
+      assert.ok(!(v.text || '').includes(mode), `the card writes ${mode} as text in ${ref}: ${JSON.stringify(v.text)}`);
+    }
+  }
+});
+
+test('every Export state the Go side defines has a label and a tag class, and no raw name in a row or a card line', () => {
+  assert.ok(names.export_states.length >= 5, `found only ${names.export_states.length} states`);
+  for (const state of names.export_states) {
+    assert.notEqual(fmt.exportStateLabel(state), state, `${state} has no label`);
+    const row = plain(exportDrawer.exportRowView(job('e', state), true)).refs.state;
+    assert.match(row.cls, /^tag \S/, `${state}: the tag has no class of its own: ${JSON.stringify(row.cls)}`);
+    assert.ok(!row.text.includes(state), `the row writes ${state} as text: ${JSON.stringify(row.text)}`);
+    const line = fmt.exportLine(job('e', state));
+    assert.ok(!line.includes(state), `the card line writes ${state}: ${JSON.stringify(line)}`);
+  }
+});
+
+test('every action the Go side defines changes the card when it alone is offered', () => {
+  // A status in which the page can show the action; the card of that status
+  // with no actions offered is what it must differ from.
+  const statusFor = {
+    restart: { running: true, mode: 'live' },
+    transition_to_vod: { running: true, mode: 'live' },
+    restore_to_live: { running: true, mode: 'vod' },
+    export: { running: true, mode: 'vod' },
+    add_keys: { running: true, mode: 'live' },
+  };
+  assert.ok(names.actions.length >= 5, `found only ${names.actions.length} actions`);
+  for (const action of names.actions) {
+    const base = statusFor[action];
+    assert.ok(base, `no status is chosen for action ${action}; the page may not know it`);
+    const progress = { segments_stored: 1 };
+    assert.notDeepEqual(plain(view({ ...base, progress, actions: [action] })), plain(view({ ...base, progress, actions: [] })),
+      `offering ${action} changes nothing on the card`);
+  }
+  for (const action of Object.keys(statusFor)) assert.ok(names.actions.includes(action), `statusFor lists ${action}, which the Go side no longer defines`);
 });
 
 test('a failed create shows its error under the field it names, and names the field by the buttons', async () => {

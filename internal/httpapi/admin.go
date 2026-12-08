@@ -50,7 +50,28 @@ func (a *AdminServer) handleCreateChannel(w http.ResponseWriter, r *http.Request
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]string{"id": req.ID, "title": req.Config.Title})
+	writeJSON(w, http.StatusCreated, createResponse{ID: req.ID, Title: req.Config.Title})
+}
+
+// createResponse is the answer to creating a channel: the ID it was given (the
+// one the server made up, when the request had none) and its title.
+type createResponse struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+}
+
+// keysAddedResponse is the answer to adding content keys: the KIDs that were
+// added, never the key values.
+type keysAddedResponse struct {
+	AddedKIDs []string `json:"added_kids"`
+}
+
+// modeResponse is the answer to a request that changes a channel's mode: the
+// channel and the mode it is in, or is on its way to, as the status API
+// names it.
+type modeResponse struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
 }
 
 // updateResponse tells the caller whether the edit interrupted the channel, so
@@ -116,7 +137,7 @@ func (a *AdminServer) handleAddKeys(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string][]string{"added_kids": added})
+	writeJSON(w, http.StatusOK, keysAddedResponse{AddedKIDs: added})
 }
 
 // handleRestartChannel stops and starts a channel with its stored config,
@@ -177,10 +198,7 @@ func (a *AdminServer) handleTransitionToVOD(w http.ResponseWriter, r *http.Reque
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, map[string]string{
-		"id":     id,
-		"status": "transitioning",
-	})
+	writeJSON(w, http.StatusAccepted, modeResponse{ID: id, Status: ch.ModeTransitioning.String()})
 }
 
 // handleRestoreToLive brings a VOD channel back to live ingest, undoing an
@@ -195,10 +213,7 @@ func (a *AdminServer) handleRestoreToLive(w http.ResponseWriter, r *http.Request
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{
-		"id":     id,
-		"status": "live",
-	})
+	writeJSON(w, http.StatusOK, modeResponse{ID: id, Status: ch.ModeLive.String()})
 }
 
 // --- helpers ---
