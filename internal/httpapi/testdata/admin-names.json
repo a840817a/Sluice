@@ -1,0 +1,548 @@
+{
+  "actions": [
+    "add_keys",
+    "export",
+    "restart",
+    "restore_to_live",
+    "transition_to_vod"
+  ],
+  "endpoints": [
+    {
+      "method": "GET",
+      "path": "/admin/api/channels",
+      "response": "map[string]ChannelInfo"
+    },
+    {
+      "method": "POST",
+      "path": "/admin/api/channels",
+      "request": "Config",
+      "response": "createResponse"
+    },
+    {
+      "method": "DELETE",
+      "path": "/admin/api/channels/{channelID}"
+    },
+    {
+      "method": "PUT",
+      "path": "/admin/api/channels/{channelID}",
+      "request": "Config",
+      "response": "updateResponse"
+    },
+    {
+      "method": "POST",
+      "path": "/admin/api/channels/{channelID}/exports",
+      "request": "Selection",
+      "response": "Job"
+    },
+    {
+      "method": "POST",
+      "path": "/admin/api/channels/{channelID}/exports/preflight",
+      "request": "Selection",
+      "response": "Preflight"
+    },
+    {
+      "method": "POST",
+      "path": "/admin/api/channels/{channelID}/keys",
+      "response": "keysAddedResponse"
+    },
+    {
+      "method": "POST",
+      "path": "/admin/api/channels/{channelID}/restart",
+      "response": "updateResponse"
+    },
+    {
+      "method": "POST",
+      "path": "/admin/api/channels/{channelID}/restore-to-live",
+      "response": "modeResponse"
+    },
+    {
+      "method": "POST",
+      "path": "/admin/api/channels/{channelID}/transition-to-vod",
+      "response": "modeResponse"
+    },
+    {
+      "method": "GET",
+      "path": "/admin/api/exports",
+      "response": "[]Job"
+    },
+    {
+      "method": "DELETE",
+      "path": "/admin/api/exports/{exportID}"
+    },
+    {
+      "method": "POST",
+      "path": "/admin/api/exports/{exportID}/cancel",
+      "response": "Job"
+    },
+    {
+      "method": "GET",
+      "path": "/admin/api/exports/{exportID}/file"
+    }
+  ],
+  "errors": [
+    {
+      "code": "channel_exists",
+      "from": [
+        "channel"
+      ]
+    },
+    {
+      "code": "channel_not_found",
+      "from": [
+        "channel"
+      ]
+    },
+    {
+      "code": "channel_not_running",
+      "from": [
+        "channel"
+      ]
+    },
+    {
+      "code": "duplicate_kid",
+      "field": "content_keys",
+      "from": [
+        "channel"
+      ]
+    },
+    {
+      "code": "export_active",
+      "from": [
+        "channel"
+      ]
+    },
+    {
+      "code": "export_file_missing",
+      "from": [
+        "httpapi"
+      ]
+    },
+    {
+      "code": "export_no_file",
+      "from": [
+        "export"
+      ]
+    },
+    {
+      "code": "export_not_active",
+      "from": [
+        "export"
+      ]
+    },
+    {
+      "code": "export_not_found",
+      "from": [
+        "export"
+      ]
+    },
+    {
+      "code": "export_rejected",
+      "from": [
+        "httpapi"
+      ]
+    },
+    {
+      "code": "export_runner_closed",
+      "from": [
+        "export"
+      ]
+    },
+    {
+      "code": "export_running",
+      "from": [
+        "export"
+      ]
+    },
+    {
+      "code": "fixed_at_creation",
+      "field": "key_mode",
+      "from": [
+        "channel"
+      ]
+    },
+    {
+      "code": "internal",
+      "from": [
+        "httpapi"
+      ]
+    },
+    {
+      "code": "invalid_channel_id",
+      "field": "id",
+      "from": [
+        "channel"
+      ]
+    },
+    {
+      "code": "invalid_request",
+      "from": [
+        "httpapi"
+      ]
+    },
+    {
+      "code": "invalid_url",
+      "field": "source_url",
+      "from": [
+        "channel"
+      ]
+    },
+    {
+      "code": "invalid_value",
+      "field": "key_mode",
+      "from": [
+        "channel"
+      ]
+    },
+    {
+      "code": "invalid_value",
+      "field": "source_type",
+      "from": [
+        "channel"
+      ]
+    },
+    {
+      "code": "key_exists",
+      "field": "content_keys",
+      "from": [
+        "channel"
+      ]
+    },
+    {
+      "code": "malformed_key",
+      "field": "content_keys",
+      "from": [
+        "channel"
+      ]
+    },
+    {
+      "code": "missing_host",
+      "field": "source_url",
+      "from": [
+        "channel"
+      ]
+    },
+    {
+      "code": "not_applicable",
+      "field": "content_keys",
+      "from": [
+        "channel"
+      ]
+    },
+    {
+      "code": "purge_incomplete",
+      "from": [
+        "channel"
+      ]
+    },
+    {
+      "code": "required",
+      "field": "content_keys",
+      "from": [
+        "channel"
+      ]
+    },
+    {
+      "code": "required",
+      "field": "source_url",
+      "from": [
+        "channel"
+      ]
+    },
+    {
+      "code": "strands_keys",
+      "field": "source_type",
+      "from": [
+        "channel"
+      ]
+    },
+    {
+      "code": "unauthorized",
+      "from": [
+        "httpapi"
+      ]
+    },
+    {
+      "code": "unsupported_scheme",
+      "field": "source_url",
+      "from": [
+        "channel"
+      ]
+    },
+    {
+      "code": "wrong_mode",
+      "from": [
+        "channel"
+      ]
+    }
+  ],
+  "export_failure_codes": [
+    "channel_stopped",
+    "disk_full",
+    "file_missing",
+    "gateway_restarted",
+    "internal",
+    "io_error",
+    "malformed_media",
+    "timeline_regression"
+  ],
+  "export_reason_codes": [
+    "channel_not_running",
+    "codec_params_differ",
+    "discontinuity_mismatch",
+    "disk_insufficient",
+    "hls_cenc",
+    "holes",
+    "missing_key",
+    "not_vod",
+    "passthrough_encrypted",
+    "rep_ambiguous",
+    "rep_missing_in_period",
+    "rep_unknown",
+    "ts_sample_aes",
+    "unsupported_codec",
+    "unsupported_scheme"
+  ],
+  "export_states": [
+    "canceled",
+    "completed",
+    "failed",
+    "queued",
+    "running"
+  ],
+  "modes": [
+    "live",
+    "static_ingesting",
+    "transitioning",
+    "vod",
+    "vod_failed"
+  ],
+  "types": {
+    "ChannelInfo": {
+      "config": "PublicConfig",
+      "restart_fields": "[]string",
+      "status": "ChannelStatus"
+    },
+    "ChannelStatus": {
+      "actions": "[]string",
+      "decrypt_warnings": "[]Warning",
+      "export": "Job",
+      "id": "string",
+      "mode": "string",
+      "periods": "[]PeriodStats",
+      "progress": "ProgressStats",
+      "running": "bool",
+      "source_status": "SourceStatus",
+      "source_url": "string",
+      "tracks": "[]TrackStats",
+      "vod_warnings": "[]string"
+    },
+    "Config": {
+      "content_keys": "[]string",
+      "enable_playready": "bool",
+      "enable_widevine": "bool",
+      "enabled": "bool",
+      "fetch_headers": "[]Header",
+      "forward_client_ip": "bool",
+      "is_vod": "bool",
+      "keep_all_segments": "bool",
+      "key_mode": "string",
+      "license_headers": "[]Header",
+      "playready_license_url": "string",
+      "source_type": "string",
+      "source_url": "string",
+      "title": "string",
+      "widevine_license_url": "string"
+    },
+    "ErrorRecord": {
+      "at": "string",
+      "message": "string",
+      "rep_id": "string",
+      "seg_no": "number",
+      "stage": "string"
+    },
+    "Failure": {
+      "code": "string",
+      "detail": "string",
+      "reasons": "[]Reason"
+    },
+    "Header": {
+      "name": "string",
+      "value": "string"
+    },
+    "Hole": {
+      "count": "number",
+      "period_id": "string",
+      "ranges": "[]Range",
+      "rep_id": "string"
+    },
+    "IncludedTrack": {
+      "codec": "string",
+      "embedded": "bool",
+      "kind": "string",
+      "language": "string",
+      "rep_id": "string"
+    },
+    "Job": {
+      "channel_id": "string",
+      "created_at": "string",
+      "error": "Failure",
+      "estimated_bytes": "number",
+      "filename": "string",
+      "finished_at": "string",
+      "id": "string",
+      "orphaned": "bool",
+      "progress": "Progress",
+      "selection": "Selection",
+      "size_bytes": "number",
+      "started_at": "string",
+      "state": "string"
+    },
+    "PeriodStats": {
+      "committed": "number",
+      "expired": "number",
+      "period_id": "string",
+      "published": "number"
+    },
+    "Preflight": {
+      "default": "Selection",
+      "eligible": "bool",
+      "estimated_bytes": "number",
+      "free_bytes": "number",
+      "holes": "[]Hole",
+      "included": "[]IncludedTrack",
+      "options": "[]RepOption",
+      "overridable": "bool",
+      "periods": "[]string",
+      "reasons": "[]Reason",
+      "selection": "Selection"
+    },
+    "Progress": {
+      "done_bytes": "number",
+      "total_bytes": "number"
+    },
+    "ProgressStats": {
+      "bytes_per_sec": "number",
+      "bytes_stored": "number",
+      "eta_seconds": "number",
+      "last_segment_at": "string",
+      "last_segment_error": "ErrorRecord",
+      "queue_depth": "number",
+      "segments_dropped": "number",
+      "segments_failed": "number",
+      "segments_per_sec": "number",
+      "segments_stored": "number",
+      "source_error": "ErrorRecord",
+      "started_at": "string",
+      "total_capped": "bool",
+      "total_known": "bool",
+      "total_segments": "number"
+    },
+    "PublicConfig": {
+      "content_key_ids": "[]string",
+      "content_keys": "[]string",
+      "enable_playready": "bool",
+      "enable_widevine": "bool",
+      "enabled": "bool",
+      "fetch_headers": "[]Header",
+      "forward_client_ip": "bool",
+      "is_vod": "bool",
+      "keep_all_segments": "bool",
+      "key_mode": "string",
+      "license_headers": "[]Header",
+      "playready_license_url": "string",
+      "source_type": "string",
+      "source_url": "string",
+      "title": "string",
+      "widevine_license_url": "string"
+    },
+    "Range": {
+      "from": "number",
+      "to": "number"
+    },
+    "Reason": {
+      "code": "string",
+      "detail": "string",
+      "period_id": "string",
+      "rep_id": "string"
+    },
+    "RepOption": {
+      "audio_codec": "string",
+      "bytes": "number",
+      "codec": "string",
+      "encrypted": "bool",
+      "format": "string",
+      "height": "number",
+      "kind": "string",
+      "language": "string",
+      "muxed": "bool",
+      "periods": "[]string",
+      "problem": "Reason",
+      "rep_id": "string",
+      "segments": "number",
+      "selectable": "bool",
+      "width": "number"
+    },
+    "Selection": {
+      "allow_holes": "bool",
+      "audio_reps": "[]string",
+      "period_id": "string",
+      "video_rep": "string"
+    },
+    "SourceStatus": {
+      "ended_targets": "number",
+      "origin_type": "string",
+      "poll_targets": "number"
+    },
+    "TrackStats": {
+      "as_id": "string",
+      "bandwidth": "number",
+      "channels": "string",
+      "codecs": "string",
+      "committed": "number",
+      "default": "bool",
+      "expired": "number",
+      "forced": "bool",
+      "frame_rate": "number",
+      "height": "number",
+      "language": "string",
+      "max_seg_no": "number",
+      "media_type": "string",
+      "name": "string",
+      "period_id": "string",
+      "published": "number",
+      "rep_id": "string",
+      "width": "number"
+    },
+    "Warning": {
+      "adaptation_set": "string",
+      "kids": "[]string",
+      "kind": "string",
+      "message": "string",
+      "period": "string"
+    },
+    "createResponse": {
+      "id": "string",
+      "title": "string"
+    },
+    "errorBody": {
+      "code": "string",
+      "error": "string",
+      "field": "string",
+      "holes": "[]Hole",
+      "item": "number",
+      "reasons": "[]Reason"
+    },
+    "keysAddedResponse": {
+      "added_kids": "[]string"
+    },
+    "modeResponse": {
+      "id": "string",
+      "status": "string"
+    },
+    "updateResponse": {
+      "id": "string",
+      "restart_fields": "[]string",
+      "restarted": "bool"
+    }
+  }
+}
