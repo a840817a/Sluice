@@ -410,7 +410,7 @@ func TestRemoveFilesWarnsOnlyOfRealFailures(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(stuck, "child"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	removeFiles([]string{missing, stuck})
+	removeFiles([]string{missing, stuck}, nil)
 
 	if n := strings.Count(logs.String(), "level=WARN"); n != 1 || !strings.Contains(logs.String(), stuck) {
 		t.Errorf("logged %d warnings, want one naming %s:\n%s", n, stuck, logs.String())

@@ -23,6 +23,15 @@ const keyFetchTimeout = 15 * time.Second
 // enough that the file cannot grow without bound between restarts.
 const sidecarCompactEvery = 2000
 
+// Usage is told how many bytes of media a channel's directory gains and loses.
+// A Processor calls it from its own goroutine.
+type Usage interface {
+	// Gained reports a segment file written, n bytes long.
+	Gained(n int64)
+	// Lost reports a segment file removed, which was n bytes long.
+	Lost(n int64)
+}
+
 // KeyFetcher supplies AES-128 content keys for segments that must be decrypted
 // during ingest. It is nil for channels that never need one.
 type KeyFetcher interface {
@@ -45,6 +54,8 @@ type Processor struct {
 	// prog records ingest progress for the admin UI. Nil is valid and means
 	// "record nothing" — every Counters method tolerates a nil receiver.
 	prog *progress.Counters
+	// usage is told the bytes of each new segment written. Nil is valid.
+	usage Usage
 	// exclusive carries Exclusive's work to Run, and stopped is closed when
 	// Run returns.
 	exclusive chan exclusiveWork
@@ -75,6 +86,13 @@ func (p *Processor) Exclusive(ctx context.Context, fn func() error) error {
 func (p *Processor) SetProgress(c *progress.Counters) {
 	p.prog = c
 	p.inits.prog = c
+}
+
+// SetUsage sets who is told the bytes of the segments the processor writes
+// and expires; without it, no one is. Must be called before Run.
+func (p *Processor) SetUsage(u Usage) {
+	p.usage = u
+	p.intake.usage = u
 }
 
 // NewProcessor creates a Processor.
@@ -183,6 +201,9 @@ func (p *Processor) handle(res fetch.Result) {
 	// download bar cannot climb past its own total.
 	if out.New {
 		p.prog.AddStored(1, uint64(out.Bytes))
+		if p.usage != nil {
+			p.usage.Gained(int64(out.Bytes))
+		}
 	}
 	if out.Published > 0 {
 		metrics.SegmentsPublished.WithLabelValues(p.channelID, task.MediaType).Add(float64(out.Published))
