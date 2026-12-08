@@ -115,6 +115,14 @@ func TestManifestsWithoutAHoleAreUnchanged(t *testing.T) {
 	// v9 is in the index but not in the origin description, and longer than
 	// the rest, so a duration that counts it shows.
 	unnamed := append(goldenTracks("p0", singleSpans), video("p0", "v9", nos(1, 12)))
+	// Timestamps that rewind inside a period (an HLS discontinuity keeps the
+	// period), with every number present.
+	rewound := func(id string) []track {
+		return at(1000,
+			video(id, "v0", []span{{1, 3, 0}, {4, 6, -100 * 90000}}),
+			audio(id, "a0", []span{{1, 3, 0}, {4, 6, -100 * 48000}}),
+			text(id, "t0", []span{{1, 3, 0}, {4, 6, -100 * 1000}}))
+	}
 	videoOnly := func(spans []span) []track { return []track{video("p0", "v0", spans)} }
 
 	cases := []struct {
@@ -130,6 +138,11 @@ func TestManifestsWithoutAHoleAreUnchanged(t *testing.T) {
 		{"live-period-missing-start", multi, ModeLive, missingStart},
 		{"live-unnamed-representation", single, ModeLive, unnamed},
 		{"vod-unnamed-representation", single, ModeVOD, unnamed},
+		{"live-rewind", single, ModeLive, rewound("p0")},
+		{"static-ingesting-rewind", single, ModeStaticIngesting, rewound("p0")},
+		{"static-rewind", single, ModeStatic, rewound("p0")},
+		{"vod-rewind", single, ModeVOD, rewound("p0")},
+		{"vod-rewind-multi-period", multi, ModeVOD, append(rewound("p0"), goldenTracks("p0.r1", nos(1, 4))...)},
 		{"static-ingesting", single, ModeStaticIngesting, goldenTracks("p0", singleSpans)},
 		{"static-ingesting-multi-period", multi, ModeStaticIngesting, multiTracks},
 		{"static", single, ModeStatic, goldenTracks("p0", singleSpans)},

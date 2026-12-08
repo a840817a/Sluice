@@ -23,7 +23,8 @@ type servedRep struct {
 	nos         []uint64 // the numbers a client derives by position
 	startNumber uint64
 	pto         uint64
-	timeline    bool // false: the origin's template, announced before any segment is stored
+	end         int64 // where the last listed segment ends, in ticks
+	timeline    bool  // false: the origin's template, announced before any segment is stored
 }
 
 type servedPeriod struct {
@@ -114,18 +115,19 @@ func serveParsed(t *testing.T, p *imdp.ParsedMPD, snap index.Snapshot, cfg Gener
 					}
 					for i := int64(0); i <= s.R; i++ {
 						sr.nos = append(sr.nos, num)
-						seg, ok := stored[cur]
-						switch {
-						case !ok:
-							t.Errorf("%s: a client derives segment %d at t=%d, but no stored segment starts there:\n%s", key, num, cur, out)
-						case seg.SegNo != num || seg.EndPTS-seg.StartPTS != s.D:
-							t.Errorf("%s: a client derives segment %d (d=%d) at t=%d, but that is stored as segment %d (d=%d):\n%s",
-								key, num, s.D, cur, seg.SegNo, seg.EndPTS-seg.StartPTS, out)
+						// Rewound timestamps can give two segments one start time.
+						ok := slices.ContainsFunc(stored[cur], func(seg index.SegmentState) bool {
+							return seg.SegNo == num && seg.EndPTS-seg.StartPTS == s.D
+						})
+						if !ok {
+							t.Errorf("%s: a client derives segment %d (d=%d) at t=%d, but no stored segment with that number starts there (stored there: %v):\n%s",
+								key, num, s.D, cur, stored[cur], out)
 						}
 						num++
 						cur += s.D
 					}
 				}
+				sr.end = cur
 				got.reps[key] = sr
 			}
 		}
@@ -135,8 +137,8 @@ func serveParsed(t *testing.T, p *imdp.ParsedMPD, snap index.Snapshot, cfg Gener
 
 // storedSegments are the published segments of representation repID of period
 // periodID by the time they start.
-func storedSegments(p *imdp.ParsedMPD, snap index.Snapshot, periodID, repID string) map[int64]index.SegmentState {
-	out := map[int64]index.SegmentState{}
+func storedSegments(p *imdp.ParsedMPD, snap index.Snapshot, periodID, repID string) map[int64][]index.SegmentState {
+	out := map[int64][]index.SegmentState{}
 	for _, pp := range p.Periods {
 		if pp.ID != periodID {
 			continue
@@ -147,7 +149,7 @@ func storedSegments(p *imdp.ParsedMPD, snap index.Snapshot, periodID, repID stri
 					continue
 				}
 				for _, s := range snap.Published(pp.ID, as.ID, rep.ID) {
-					out[s.StartPTS] = s
+					out[s.StartPTS] = append(out[s.StartPTS], s)
 				}
 			}
 		}
@@ -388,8 +390,12 @@ func TestServedTextIsClippedToTheCut(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tracks := at(1000, video("p0", "v0", nos(1, 3, 7, 9)), audio("p0", "a0", nos(1, 3, 7, 9)), text("p0", "t0", tc.text))
 			snap := publish(t, index.PublishAVBarrier, tracks...)
-			serve(t, origin, snap, holeConfig(ModeVOD)).lists(t, "p0/t0", tc.vod...)
-			serve(t, origin, snap, holeConfig(ModeLive)).lists(t, "p0/t0", tc.live...)
+			vod := serve(t, origin, snap, holeConfig(ModeVOD))
+			vod.lists(t, "p0/t0", tc.vod...)
+			vod.lists(t, "p0/v0", 1, 2, 3) // the text does not move the cut
+			live := serve(t, origin, snap, holeConfig(ModeLive))
+			live.lists(t, "p0/t0", tc.live...)
+			live.lists(t, "p0/v0", 7, 8, 9)
 		})
 	}
 }
@@ -516,10 +522,19 @@ func TestServedUntimedHoleDoesNotSetTheCut(t *testing.T) {
 		got.wantPeriods(t, "p0")
 		got.lists(t, "p0/a0", nums(1, 9)...)
 	}
+
+	// Beside timed audio that has a hole, it is cut to its own run and does
+	// not set the cut either.
+	snap = publish(t, index.PublishImmediately, at(1000, untimed, audio("p0", "a0", nos(1, 3, 7, 9)))...)
+	vod := serve(t, origin, snap, holeConfig(ModeVOD))
+	vod.lists(t, "p0/a0", 1, 2, 3)
+	live := serve(t, origin, snap, holeConfig(ModeLive))
+	live.lists(t, "p0/a0", 7, 8, 9)
 }
 
 // Timestamps that rewind inside one period (an HLS discontinuity keeps the
-// period) must not make the cut open a hole in a track that had none: what is
+// period) end a run as a hole does, in the period the presentation is cut in,
+// so that time rises with the number all through what is listed. What is
 // trimmed is the end of the list for the oldest run, the start for the newest.
 func TestServedCutTrimsAListToARun(t *testing.T) {
 	origin := goldenOrigin("dynamic", goldenPeriod("p0", ` start="PT0S"`))
@@ -533,7 +548,7 @@ func TestServedCutTrimsAListToARun(t *testing.T) {
 
 	live := serve(t, origin, snap, holeConfig(ModeLive))
 	live.lists(t, "p0/v0", 4, 5, 6)
-	live.lists(t, "p0/a0", nums(1, 6)...) // numbers run on across the rewind: no hole
+	live.lists(t, "p0/a0", 4, 5, 6) // a rewind ends a run as a hole does
 
 	// An earlier segment may end after the cut and a later one before it:
 	// the newest run keeps only the suffix that all end after.
@@ -665,4 +680,78 @@ func TestServedManifestOfAnHLSSourceListsOneRun(t *testing.T) {
 	p := DescribeHLSTracks(testVariants()[:1], snap, synthOpts())
 	serveParsed(t, p, snap, holeConfig(ModeVOD)).lists(t, "0/v0", 0, 1, 2)
 	serveParsed(t, p, snap, holeConfig(ModeLive)).lists(t, "0/v0", 5, 6, 7)
+}
+
+// A rewind ends the run of a Representation in the period that is cut, so the
+// cut time cannot fall before everything the others list: the Representation
+// that sets it keeps its whole run, and the period is never left empty.
+func TestServedCutWhenTimestampsRewind(t *testing.T) {
+	origin := goldenOrigin("dynamic", goldenPeriod("p0", ` start="PT0S"`))
+	const v90, a48 = 90000, 48000
+	v := video("p0", "v0", []span{{1, 2, 0}, {3, 3, -98 * v90}, {5, 5, -100 * v90}}) // 1000, 1002, 906, -, 908
+	a := audio("p0", "a0", []span{{1, 1, 0}, {3, 3, -98 * a48}})                     // 1000, -, 906
+	snap := publish(t, index.PublishImmediately, at(1000, v, a)...)
+
+	for _, m := range []struct {
+		name string
+		mode Mode
+		v, a []uint64
+	}{
+		{"vod", ModeVOD, []uint64{1}, []uint64{1}},
+		{"static", ModeStatic, []uint64{1}, []uint64{1}},
+		{"static ingesting", ModeStaticIngesting, []uint64{1}, []uint64{1}},
+		{"live", ModeLive, []uint64{5}, nil}, // the audio's newest run ends where the video's starts
+	} {
+		t.Run(m.name, func(t *testing.T) {
+			got := serve(t, origin, snap, holeConfig(m.mode))
+			got.wantPeriods(t, "p0")
+			got.lists(t, "p0/v0", m.v...)
+			got.lists(t, "p0/a0", m.a...)
+		})
+	}
+}
+
+// Audio with no hole of its own is cut where its time stops rising, and the
+// video is cut there too: both end at the same media time.
+func TestServedRewindAloneShortensTheAudio(t *testing.T) {
+	origin := goldenOrigin("dynamic", goldenPeriod("p0", ` start="PT0S"`))
+	v := video("p0", "v0", nos(1, 5, 7, 7))
+	a := audio("p0", "a0", []span{{1, 3, 0}, {4, 6, -100 * 48000}}) // 4 to 6 start at 906
+	snap := publish(t, index.PublishImmediately, at(1000, v, a)...)
+
+	got := serve(t, origin, snap, holeConfig(ModeVOD))
+	got.lists(t, "p0/v0", 1, 2, 3)
+	got.lists(t, "p0/a0", 1, 2, 3)
+	if end := got.reps["p0/v0"].end; end != 1006*90000 {
+		t.Errorf("video ends at %d ticks, want 1006 s", end)
+	}
+	if end := got.reps["p0/a0"].end; end != 1006*48000 {
+		t.Errorf("audio ends at %d ticks, want 1006 s", end)
+	}
+}
+
+// A period the cut does not end in keeps what it lists, rewinds and all: the
+// time cut is made only in the period the presentation is cut in.
+func TestServedRewindOutsideTheCutPeriodIsLeftAlone(t *testing.T) {
+	origin := goldenOrigin("dynamic", goldenPeriod("p0", ` start="PT0S"`), goldenPeriod("p0.r1", ` start="PT8S"`))
+	rewound := func(period string) []track {
+		return []track{
+			video(period, "v0", []span{{1, 2, 0}, {3, 4, -100 * 90000}}),
+			audio(period, "a0", []span{{1, 2, 0}, {3, 4, -100 * 48000}}),
+		}
+	}
+	holed := goldenTracks("p0.r1", nos(1, 2, 4, 4))
+
+	vod := serve(t, origin, publish(t, index.PublishImmediately, at(1000, append(rewound("p0"), holed...)...)...), holeConfig(ModeVOD))
+	vod.wantPeriods(t, "p0", "p0.r1")
+	vod.lists(t, "p0/v0", 1, 2, 3, 4)
+	vod.lists(t, "p0/a0", 1, 2, 3, 4)
+	vod.lists(t, "p0.r1/v0", 1, 2)
+
+	holed = goldenTracks("p0", nos(1, 2, 4, 4))
+	live := serve(t, origin, publish(t, index.PublishImmediately, at(1000, append(holed, rewound("p0.r1")...)...)...), holeConfig(ModeLive))
+	live.wantPeriods(t, "p0", "p0.r1")
+	live.lists(t, "p0/v0", 4)
+	live.lists(t, "p0.r1/v0", 1, 2, 3, 4)
+	live.lists(t, "p0.r1/a0", 1, 2, 3, 4)
 }

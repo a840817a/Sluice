@@ -19,7 +19,14 @@ import (
 //
 // The audio and video of a presentation are one stream, so the run is cut at
 // one media time for all of them (and across periods, for one run in all).
-// Text is cut to its own run and clipped to that time, and never moves it.
+// In the period the presentation is cut in, a Representation's run also ends
+// where its time goes back (risingRun): a cut at one time leaves a run only
+// if time rises with the number. Every timed audio or video Representation
+// there that its own run shortens, by a hole or by a rewind, sets that time;
+// one it does not shorten, and text, never move it. Text is cut to its own
+// run and clipped to that time. Which period is cut in is decided by holes in
+// the numbers alone, so a period without one lists what the index holds, even
+// where its time goes back.
 
 // repKey is one Representation of the index.
 type repKey struct {
@@ -46,8 +53,8 @@ type servedRun struct {
 	// dropped are the periods the run leaves out whole, because it ends before
 	// them (a VOD) or starts after them (live).
 	dropped map[string]bool
-	// cut are the periods the run cuts at a time: audio and video that have a
-	// hole in them. A Representation of such a period that the cut empties is
+	// cut are the periods the run cuts at a time: the one in which audio or
+	// video has a hole in its numbers. A Representation of such a period that the cut empties is
 	// left out, and is not announced from the origin's template either.
 	cut map[string]bool
 }
@@ -87,41 +94,49 @@ func serveRun(orig *imdp.ParsedMPD, snap index.Snapshot, cfg GeneratorConfig) se
 		}
 	}
 
-	// The time each period would be cut at, from the audio and video
-	// Representations that have a hole: where the shortest oldest run ends, or
-	// where the latest newest run starts. A Representation without a hole does
-	// not move it, or one that joined late would.
-	cutAt := make([]float64, len(orig.Periods))
-	holed := -1 // the period the presentation is cut in
+	// The period the presentation is cut in, decided by holes in the numbers
+	// of timed audio and video alone: one run for the whole presentation, so
+	// a VOD ends at its first hole and live starts at its newest.
+	holed := -1
 	for i := range orig.Periods {
-		found := false
 		for _, m := range members[i] {
 			segs := run.lists[m.key].segs
-			if m.text || !hasHole(segs) {
-				continue
-			}
-			r := index.ContiguousRun(segs, fromOldest)
-			edge := r[0]
-			if fromOldest {
-				edge = r[len(r)-1]
-			}
-			// A segment with no timing says nothing of where to cut: that
-			// Representation is cut to its own run alone.
-			if edge.Timescale == 0 || edge.EndPTS == 0 {
-				continue
-			}
-			at := edge.StartSec()
-			if fromOldest {
-				at = edge.EndSec()
-			}
-			if !found || (fromOldest && at < cutAt[i]) || (!fromOldest && at > cutAt[i]) {
-				cutAt[i], found = at, true
+			if !m.text && hasHole(segs) && timed(segs) {
+				if holed < 0 || !fromOldest {
+					holed = i
+				}
+				break
 			}
 		}
-		// One run for the whole presentation: a VOD ends at its first hole,
-		// live starts at its newest.
-		if found && (holed < 0 || !fromOldest) {
-			holed = i
+	}
+
+	// The time that period is cut at, from every timed audio and video
+	// Representation whose list its own run shortens, by a hole or by a
+	// rewind: where the shortest oldest run ends, or where the latest newest
+	// run starts. A Representation that is not shortened does not move it, or
+	// one that joined late would.
+	var cutAt float64
+	runs := make(map[repKey][]index.SegmentState)
+	if holed >= 0 {
+		found := false
+		for _, m := range members[holed] {
+			segs := run.lists[m.key].segs
+			if m.text || len(segs) == 0 || !timed(segs) {
+				continue
+			}
+			whole := index.ContiguousRun(segs, fromOldest)
+			r := risingRun(whole, fromOldest)
+			runs[m.key] = r
+			if len(r) == len(whole) && !hasHole(segs) {
+				continue
+			}
+			at := r[0].StartSec()
+			if fromOldest {
+				at = r[len(r)-1].EndSec()
+			}
+			if !found || (fromOldest && at < cutAt) || (!fromOldest && at > cutAt) {
+				cutAt, found = at, true
+			}
 		}
 	}
 
@@ -134,18 +149,52 @@ func serveRun(orig *imdp.ParsedMPD, snap index.Snapshot, cfg GeneratorConfig) se
 			list := run.lists[m.key]
 			// A Representation with a hole keeps its own run, and the periods
 			// that the run does not cut have no hole in audio or video.
-			if hasHole(list.segs) {
+			if r, ok := runs[m.key]; i == holed && ok {
+				list.segs = r
+			} else if hasHole(list.segs) {
 				list.segs = index.ContiguousRun(list.segs, fromOldest)
 			}
 			if i == holed {
-				at := cutAt[i]
-				list.segs = clipToCut(list.segs, at, fromOldest)
+				list.segs = clipToCut(list.segs, cutAt, fromOldest)
 				run.cut[period.ID] = true
 			}
 			run.lists[m.key] = list
 		}
 	}
 	return run
+}
+
+// timed reports whether every segment of segs says where it lies in time:
+// one with no timescale or no end says nothing of where to cut.
+func timed(segs []index.SegmentState) bool {
+	for _, s := range segs {
+		if s.Timescale == 0 || s.EndPTS == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// risingRun shortens segs, a run of consecutive numbers, to the part in
+// which time does not go back: the longest prefix whose start times do not
+// fall for the oldest run, the longest such suffix for the newest. A source
+// whose timestamps rewind inside one period (an HLS discontinuity keeps the
+// period) gives a rewind that ends a run as a hole does, so that, in the
+// period a cut is made in, time rises with the number all through what is
+// listed and a cut at one time leaves each Representation a run.
+func risingRun(segs []index.SegmentState, fromOldest bool) []index.SegmentState {
+	if fromOldest {
+		n := 1
+		for n < len(segs) && segs[n].StartPTS >= segs[n-1].StartPTS {
+			n++
+		}
+		return segs[:n]
+	}
+	n := len(segs) - 1
+	for n > 0 && segs[n].StartPTS >= segs[n-1].StartPTS {
+		n--
+	}
+	return segs[n:]
 }
 
 // clipToCut trims segs, a run of consecutive numbers, at time at: the
