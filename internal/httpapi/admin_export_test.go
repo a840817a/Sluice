@@ -155,6 +155,51 @@ func TestExportEndToEnd(t *testing.T) {
 	}
 }
 
+// completedExport queues the default Export of channel c and waits for it.
+func completedExport(t *testing.T, f *fixture) export.Job {
+	t.Helper()
+	w := f.admin(http.MethodPost, "/admin/api/channels/c/exports", fullSelection)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("create = %d %s", w.Code, w.Body.String())
+	}
+	done := f.waitExport(decode[export.Job](t, w).ID)
+	if done.State != export.StateCompleted {
+		t.Fatalf("job = %+v %+v", done, done.Error)
+	}
+	return done
+}
+
+// A completed Export whose file was removed behind the gateway's back. The
+// download that finds out is a 404, and from then on the Export is a failed
+// one that says its file is missing, as it would be after a restart.
+func TestDownloadOfAnExportWhoseFileIsGoneMakesItFailed(t *testing.T) {
+	f := newExportFixture(t)
+	job := completedExport(t, f)
+	if err := os.Remove(filepath.Join(f.DataDir, "c", "exports", job.ID+".mp4")); err != nil {
+		t.Fatal(err)
+	}
+
+	w := f.admin(http.MethodGet, "/admin/api/exports/"+job.ID+"/file", nil)
+	if body := decode[errorBody](t, w); w.Code != http.StatusNotFound || body.Code != "export_file_missing" || body.Error != "export file not found" {
+		t.Fatalf("download = %d %s", w.Code, w.Body.String())
+	}
+	got := decode[export.Job](t, f.admin(http.MethodGet, "/admin/api/exports/"+job.ID, nil))
+	if got.State != export.StateFailed || got.Error == nil || got.Error.Code != export.CodeFileMissing || got.FinishedAt == nil {
+		t.Fatalf("the export after the download = %+v %+v", got, got.Error)
+	}
+	if st := f.status("c"); st.Export == nil || st.Export.State != export.StateFailed {
+		t.Fatalf("status.export = %+v", st.Export)
+	}
+	// It has no file now, like any failed Export, and can be deleted.
+	w = f.admin(http.MethodGet, "/admin/api/exports/"+job.ID+"/file", nil)
+	if body := decode[errorBody](t, w); w.Code != http.StatusConflict || body.Code != "export_no_file" {
+		t.Fatalf("second download = %d %s", w.Code, w.Body.String())
+	}
+	if w = f.admin(http.MethodDelete, "/admin/api/exports/"+job.ID, nil); w.Code != http.StatusNoContent {
+		t.Fatalf("delete = %d %s", w.Code, w.Body.String())
+	}
+}
+
 func TestExportRequestsAreValidated(t *testing.T) {
 	f := newExportFixture(t)
 	if w := f.admin(http.MethodPost, "/admin/api/channels/c/exports", map[string]any{"audio_reps": []string{"a"}}); w.Code != http.StatusBadRequest {

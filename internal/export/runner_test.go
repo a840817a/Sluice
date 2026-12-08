@@ -389,6 +389,58 @@ func TestRecoverSweepsWhatACrashLeft(t *testing.T) {
 	}
 }
 
+// File finds a completed Export's file gone: the Export is stored as failed
+// with file_missing, which is also what the next boot reads.
+func TestFileStoresAnExportWhoseFileIsGoneAsFailed(t *testing.T) {
+	dir, view := bigChannel(t, 3)
+	r := directRunner(t, dir, view)
+	job, err := r.enqueue("c", sel("v", "a"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := waitDone(t, r, job.ID)
+	path, _, err := r.File(job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j, _ := r.Get(job.ID); j.State != StateCompleted {
+		t.Fatalf("a download with the file there changed the job: %+v", j)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
+	if p, j, err := r.File(job.ID); err != ErrFileMissing || p != "" || j.State != "" {
+		t.Fatalf("File = %q, %+v, %v; want ErrFileMissing and no job", p, j, err)
+	}
+	// It ended when its file was found gone, not when it was written.
+	gone := func(j Job) bool {
+		return j.State == StateFailed && j.Error != nil && j.Error.Code == CodeFileMissing &&
+			j.FinishedAt != nil && j.FinishedAt.After(*done.FinishedAt)
+	}
+	if j, _ := r.Get(job.ID); !gone(j) {
+		t.Fatalf("job = %+v %+v", j, j.Error)
+	}
+	if _, j, err := r.File(job.ID); err != ErrNoFile || !gone(j) {
+		t.Fatalf("second File = %+v, %v; want ErrNoFile with the failed job", j, err)
+	}
+	var onDisk Job
+	raw, _ := os.ReadFile(filepath.Join(exportsDir(dir), job.ID+".json"))
+	if err := json.Unmarshal(raw, &onDisk); err != nil || !gone(onDisk) {
+		t.Fatalf("metadata on disk = %s (%v)", raw, err)
+	}
+	live, _ := r.Get(job.ID)
+	if !onDisk.FinishedAt.Equal(*live.FinishedAt) {
+		t.Fatalf("finished_at on disk %v, in memory %v", onDisk.FinishedAt, live.FinishedAt)
+	}
+	if err := r.Delete(job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if names := listDir(t, exportsDir(dir)); len(names) != 0 {
+		t.Fatalf("exports/ after delete = %v", names)
+	}
+}
+
 func TestLatestIsStickyAndDeleteRefusesActive(t *testing.T) {
 	dir, view := bigChannel(t, 20)
 	r := directRunner(t, dir, view)
