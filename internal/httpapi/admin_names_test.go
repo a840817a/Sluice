@@ -78,22 +78,18 @@ type endpointName struct {
 // makes, written by hand: the type of the request body and of the answer, as
 // the handler decodes and encodes them. Not listed: calls the UI does not
 // make (GET .../status, GET /admin/api/exports/{exportID}).
-//
-// Two request bodies are local types of their handlers and so are not named
-// here: the create request (a Config and "id") and the add-keys request
-// ("content_keys").
 var adminCalls = []struct {
 	method, path string
 	req, resp    reflect.Type
 }{
 	{http.MethodGet, "/admin/api/channels", nil, reflect.TypeOf(map[string]ch.ChannelInfo{})},
-	{http.MethodPost, "/admin/api/channels", reflect.TypeOf(ch.Config{}), reflect.TypeOf(createResponse{})},
+	{http.MethodPost, "/admin/api/channels", reflect.TypeOf(createRequest{}), reflect.TypeOf(createResponse{})},
 	{http.MethodPut, "/admin/api/channels/{channelID}", reflect.TypeOf(ch.Config{}), reflect.TypeOf(updateResponse{})},
 	{http.MethodDelete, "/admin/api/channels/{channelID}", nil, nil},
 	{http.MethodPost, "/admin/api/channels/{channelID}/restart", nil, reflect.TypeOf(updateResponse{})},
 	{http.MethodPost, "/admin/api/channels/{channelID}/transition-to-vod", nil, reflect.TypeOf(modeResponse{})},
 	{http.MethodPost, "/admin/api/channels/{channelID}/restore-to-live", nil, reflect.TypeOf(modeResponse{})},
-	{http.MethodPost, "/admin/api/channels/{channelID}/keys", nil, reflect.TypeOf(keysAddedResponse{})},
+	{http.MethodPost, "/admin/api/channels/{channelID}/keys", reflect.TypeOf(addKeysRequest{}), reflect.TypeOf(keysAddedResponse{})},
 	{http.MethodPost, "/admin/api/channels/{channelID}/exports/preflight", reflect.TypeOf(export.Selection{}), reflect.TypeOf(export.Preflight{})},
 	{http.MethodPost, "/admin/api/channels/{channelID}/exports", reflect.TypeOf(export.Selection{}), reflect.TypeOf(export.Job{})},
 	{http.MethodGet, "/admin/api/exports", nil, reflect.TypeOf([]export.Job{})},

@@ -30,15 +30,24 @@ func (a *AdminServer) handleListChannels(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, a.manager.Channels())
 }
 
+// createRequest is the body of POST /admin/api/channels: a Channel's Config,
+// and the id it is to have (empty: the gateway picks one).
+type createRequest struct {
+	ID string `json:"id"`
+	ch.Config
+}
+
+// addKeysRequest is the body of POST /admin/api/channels/{channelID}/keys:
+// the content keys to add, as the channel's key syntax spells them.
+type addKeysRequest struct {
+	ContentKeys []string `json:"content_keys"`
+}
+
 // handleCreateChannel creates and starts a new channel.
 //
 // POST /admin/api/channels
 func (a *AdminServer) handleCreateChannel(w http.ResponseWriter, r *http.Request) {
-	type request struct {
-		ID string `json:"id"`
-		ch.Config
-	}
-	var req request
+	var req createRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, errkind.New(errkind.Invalid, "invalid_request", "invalid JSON: "+err.Error()))
 		return
@@ -125,9 +134,7 @@ func (a *AdminServer) handleUpdateChannel(w http.ResponseWriter, r *http.Request
 // POST /admin/api/channels/{channelID}/keys
 func (a *AdminServer) handleAddKeys(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "channelID")
-	var req struct {
-		ContentKeys []string `json:"content_keys"`
-	}
+	var req addKeysRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, errkind.New(errkind.Invalid, "invalid_request", "invalid JSON: "+err.Error()))
 		return
