@@ -87,6 +87,11 @@ export function addKeys(id, keys) {
   return request(`${BASE}/${encodeURIComponent(id)}/keys`, { method: 'POST', body: { content_keys: keys } });
 }
 
+/** The disk's free space, what the gateway's directories hold, and the directories no channel owns. */
+export function getDisk(signal) {
+  return request('/admin/api/disk', { signal });
+}
+
 // ── Exports ─────────────────────────────────────────────────────────────────
 
 const EXPORTS = '/admin/api/exports';

@@ -378,6 +378,11 @@ request). `used_bytes` adds up every walked directory. `leftovers` lists the
 directories under `data_dir` that are not the directory of a configured channel, such
 as the Exports a deleted channel left behind, sorted by name.
 
+The admin page shows both: each card has a 「磁碟用量」 line with 「頻道資料」 and 「Export」
+(「計算中」 until the first walk ends), the page head shows 「磁碟已用」 and 「磁碟剩餘」
+(「未知」 when the call fails or the host cannot say), and 「已刪除頻道留下的資料」 lists the
+leftovers. It offers no way to delete them.
+
 #### Create Channel
 
 ```bash

@@ -82,7 +82,7 @@ export function fillError(el, text, detail = '') {
 }
 
 /** Collects every [data-f] descendant into a lookup, done once per cloned node. */
-function collectRefs(root) {
+export function collectRefs(root) {
   const refs = {};
   root.querySelectorAll('[data-f]').forEach(el => {
     refs[el.dataset.f] = el;
