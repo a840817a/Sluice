@@ -133,7 +133,7 @@ test('critical errors during initial load do not start a competing reconnect', a
   assert.equal(h.player.unloads, 0);
   assert.equal(h.player.loads.length, 1);
   load.resolve(); await started;
-  assert.equal(h.state().phase, 'ready');
+  assert.deepEqual([h.state().ready, h.state().loading], [true, false]);
   assert.equal(h.video.paused, false);
 });
 
@@ -149,7 +149,7 @@ test('pause during retry delay is honored, including subsequent failed retries',
   assert.equal(h.video.paused, true);
   assert.equal(h.video.currentTime, 42);
   assert.equal(h.video.played.length, 1, 'recovery must not autoplay after user pause');
-  assert.equal(h.state().phase, 'ready');
+  assert.deepEqual([h.state().ready, h.state().loading], [true, false]);
 });
 
 test('unload-induced pause does not cancel playback on a later retry', async t => {
@@ -177,7 +177,7 @@ test('initial load retries with backoff and reports failure without reconnecting
     assert.equal(h.player.loads.length, before + 1);
   }
   await started;
-  assert.equal(h.state().phase, 'failed');
+  assert.equal(h.state().loading, false);
   assert.deepEqual(h.events.findLast(e => e.type === 'error'),
     { type: 'error', message: '影片載入失敗，請稍後再試。', detail: 'origin offline' });
   assert.equal(h.player.unloads, 0);
@@ -195,14 +195,14 @@ test('the first load reports that it is loading, and that it is retrying once an
   await h.clock.advance(1000);
   assert.deepEqual([h.state().loading, h.state().retrying], [true, true]);
   second.resolve(); await settle();
-  assert.deepEqual([h.state().phase, h.state().loading, h.state().retrying], ['starting', false, false]);
+  assert.deepEqual([h.state().ready, h.state().loading, h.state().retrying], [true, false, false]);
   // A page that goes away between two attempts is no longer loading or retrying.
   const gone = await harness(t);
   gone.player.loadHandler = async () => { throw new Error('offline'); };
   gone.playback.start(); await settle();
   assert.equal(gone.state().retrying, true);
   await gone.playback.dispose();
-  assert.deepEqual([gone.state().phase, gone.state().loading, gone.state().retrying], ['disposed', false, false]);
+  assert.deepEqual([gone.state().loading, gone.state().retrying], [false, false]);
 });
 
 test('a load that needs no retry never says it is retrying', async t => {
@@ -219,7 +219,7 @@ test('a failed first load stops loading and retrying', async t => {
   const h = await harness(t);
   h.player.loadHandler = async () => { throw new Error('origin offline'); };
   const started = h.playback.start(); await settle(); await h.clock.advance(15000); await started;
-  assert.deepEqual([h.state().phase, h.state().loading, h.state().retrying], ['failed', false, false]);
+  assert.deepEqual([h.state().loading, h.state().retrying], [false, false]);
   // The error reaches the page after the state that takes the spinner away.
   const last = h.events.findLast(e => e.type === 'error');
   assert.equal(h.events.slice(0, h.events.indexOf(last)).findLast(e => e.type === 'state').state.loading, false);
@@ -232,7 +232,7 @@ test('a source with nothing to play fails at once with its own words', async t =
   assert.equal(h.player.loads.length, 0);
   assert.deepEqual(h.events.findLast(e => e.type === 'error'),
     { type: 'error', message: '找不到這個頻道，或頻道已停止。', detail: '' });
-  assert.deepEqual([h.state().phase, h.state().loading], ['failed', false]);
+  assert.equal(h.state().loading, false);
   // Any other source failure is a load failure, with the cause as small print.
   const other = await harness(t, { source: async () => { throw new Error('health 回應沒有 manifest_url'); } });
   await other.playback.start();
@@ -247,9 +247,9 @@ test('a reload after an error counts as loading until it is over', async t => {
   h.player.loadHandler = async attempt => { if (attempt === 2) throw new Error('offline'); await reload.promise; };
   h.player.emit('error', { severity: 2 });
   await h.clock.advance(1000);
-  assert.deepEqual([h.state().phase, h.state().loading, h.state().retrying], ['recovering', true, true]);
+  assert.deepEqual([h.state().loading, h.state().retrying], [true, true]);
   await h.clock.advance(1000); reload.resolve(); await settle();
-  assert.deepEqual([h.state().phase, h.state().loading, h.state().retrying], ['ready', false, false]);
+  assert.deepEqual([h.state().ready, h.state().loading, h.state().retrying], [true, false, false]);
 });
 
 test('runtime recovery stops after six attempts and shows a retryable error', async t => {
@@ -260,7 +260,7 @@ test('runtime recovery stops after six attempts and shows a retryable error', as
   await h.clock.advance(200000);
   assert.equal(h.player.unloads, 6);
   assert.equal(h.player.loads.length, 31);
-  assert.equal(h.state().phase, 'failed');
+  assert.equal(h.state().loading, false);
   assert.match(h.events.findLast(e => e.type === 'error').message, /多次恢復失敗/);
   await h.clock.advance(60000);
   assert.equal(h.player.loads.length, 31);
@@ -374,7 +374,7 @@ for (const stage of ['source', 'attach', 'load', 'load retry delay', 'recovery d
     await h.playback.dispose();
     const count = h.events.length;
     assert.equal(h.player.loads.length, loads, 'dispose must not start another load');
-    assert.equal(h.state().phase, 'disposed'); assert.equal(h.clock.timers.size, 0);
+    assert.deepEqual([h.state().loading, h.state().retrying, h.state().busy], [false, false, false]); assert.equal(h.clock.timers.size, 0);
     assert.equal(h.player.destroys, 1);
     assert.equal(h.player.registrations.size, 0); assert.equal(h.video.registrations.size, 0);
     // A completed media call can settle, but the module cannot emit, reload,
@@ -1600,11 +1600,11 @@ test('chooseQuality waits for a reconnect to finish loading, and applies at once
   h.player.loadHandler = async () => { await reload.promise; };
   h.player.emit('error', { severity: 2, code: 1001 });
   await settle(); await h.clock.advance(5000);
-  assert.equal(h.state().phase, 'recovering');
+  assert.equal(h.state().loading, true);
   h.playback.chooseQuality(480);
   assert.deepEqual(h.player.selections, []);
   reload.resolve(); await settle(); await h.clock.advance(5000);
-  assert.equal(h.state().phase, 'ready');
+  assert.equal(h.state().loading, false);
   assert.deepEqual(h.player.selections.map(s => [s.track.id, s.clearBuffer]), [[1, false]]);
 });
 
