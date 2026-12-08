@@ -1,14 +1,16 @@
 Shaka Player vendored asset
 
 File:
-- shaka-player.5.3.6.compiled.js
-  sha256 9e8560c7265b520ab9d08e6bc2f946f7c22bebc3c6b77ec860541c670093cc0b
+- shaka-player.5.3.7.compiled.js
+  sha256 c32ed678dafc01e7b548951d6477a999c6ca6399c2dc547aeafe8b5336b6b7c0
 
 Source:
-- https://cdn.jsdelivr.net/npm/shaka-player@5.3.6/dist/shaka-player.compiled.js
-  (the npm package's build). For 5.3.6,
-  https://ajax.googleapis.com/ajax/libs/shaka-player/5.3.6/shaka-player.compiled.js
-  served a byte-identical file (893,713 bytes).
+- https://cdn.jsdelivr.net/npm/shaka-player@5.3.7/dist/shaka-player.compiled.js
+  (the npm package's build, 893,986 bytes). It is byte-identical to
+  dist/shaka-player.compiled.js in the npm tarball shaka-player-5.3.7.tgz
+  (registry shasum 8d258721757b3b05aedc931f9a1411825acc5b10). On 2026-12-08
+  https://ajax.googleapis.com/ajax/libs/shaka-player/5.3.7/ answered 404, so
+  that copy was not compared.
 
 Project:
 - https://github.com/shaka-project/shaka-player
@@ -23,6 +25,10 @@ Notes:
   the same CDN path if a rollback is ever needed.
 - 5.2.12 was replaced by 5.3.6 on 2026-12-03 and removed at once. Its sha256
   was b22dfdba631104c48a654cb623b08b0f79e2d52c83c0e9b4b7cff54730b55894;
+  re-download it from the same jsDelivr path to roll back.
+- 5.3.6 was replaced by 5.3.7 (bug fixes only) on 2026-12-08 and removed at
+  once. Its sha256 was
+  9e8560c7265b520ab9d08e6bc2f946f7c22bebc3c6b77ec860541c670093cc0b;
   re-download it from the same jsDelivr path to roll back.
 - Do not go back to 5.0.12 for HLS sources. Its TS transmuxer
   (H264.getVideoSamples) reads slice_type one byte too late, so a non-IDR
