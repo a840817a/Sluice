@@ -23,7 +23,9 @@ import (
 // stayed after an earlier run kept everything. A ring that is not full, and
 // a representation the rebuild could not read, collect nothing beyond what
 // the ring evicts: a file it could not place is not shown to be surplus.
-// Every other index collects nothing.
+// Every other index collects nothing. An index that Trims also sets each
+// representation's letGo to one below its lowest segment held, so that a
+// DASH watcher does not fetch back what an earlier run trimmed.
 //
 // It also removes the .tmp- files a killed write left in the
 // representation directories it reads. That is safe only while no writer is
@@ -71,6 +73,15 @@ func RebuildFromDisk(ci *ChannelIndex, dataDir, channelID string) error {
 				for _, s := range segs {
 					if _, evicted := rep.commit(stateOf(s)); evicted != nil && collect && evicted.Path != "" {
 						leftGo = append(leftGo, evicted.Path)
+					}
+				}
+				if ci.retention.Trims {
+					// What a trim removed before this restart is not held, and
+					// must not look like a gap to a DASH watcher, which would
+					// fetch it again: let go everything below the lowest
+					// segment held.
+					if low := lowestSegNo(segs); low > 0 {
+						rep.letGoThrough(low - 1)
 					}
 				}
 				if collect {
@@ -123,4 +134,13 @@ func belowRing(rep *RepresentationState, loc store.RepLocation, segs []store.Sto
 	}
 	slices.Sort(paths)
 	return paths
+}
+
+// lowestSegNo returns the lowest segment number in segs, which is not empty.
+func lowestSegNo(segs []store.StoredSegment) uint64 {
+	low := segs[0].SegNo
+	for _, s := range segs {
+		low = min(low, s.SegNo)
+	}
+	return low
 }

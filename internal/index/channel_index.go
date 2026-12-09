@@ -352,6 +352,11 @@ type PeriodState struct {
 	// guards all three.
 	edgeSec, markSec float64
 	drained          bool
+	// trimSec is where the period's retained history starts, in seconds, once
+	// trimmed says that TrimRep removed something from it; +Inf once none of
+	// its representations holds a segment. ChannelIndex.retainMu guards both.
+	trimSec float64
+	trimmed bool
 }
 
 func newPeriodState(id string, ringCap int) *PeriodState {

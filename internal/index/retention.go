@@ -76,6 +76,11 @@ type Retention struct {
 	// DeleteExpired reports the files of segments that leave the index, so
 	// the caller can delete them.
 	DeleteExpired bool
+	// Trims marks an unbounded index that something outside cuts, one
+	// representation at a time (TrimRep). Until then it behaves exactly as
+	// the zero value does: nothing evicts, nothing expires, and a rebuild
+	// collects nothing. It excludes Bounded.
+	Trims bool
 }
 
 // retain applies the index's retention after a commit to ps has been
@@ -154,10 +159,17 @@ func (ci *ChannelIndex) takeSurplus() []string {
 // of its window at the latest live edge it reached, 0 with no window, or
 // +Inf once it let the whole period go. It reports false for an unbounded
 // index, a period it does not know, and one with no live edge yet.
+//
+// For an index that Trims it is where TrimRep left the period's history,
+// as trimmedSince says: 0 for a period nothing was trimmed from, so a
+// caller dropping what lies before it drops nothing.
 func (ci *ChannelIndex) RetainedSince(id string) (float64, bool) {
 	r := ci.retention
-	if !r.Bounded {
+	if !r.Bounded && !r.Trims {
 		return 0, false
+	}
+	if r.Trims {
+		return ci.trimmedSince(id)
 	}
 	ci.mu.RLock()
 	ps, ok := ci.periods[id]

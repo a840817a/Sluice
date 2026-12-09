@@ -113,3 +113,34 @@ func (r *RingBuffer) Full() bool { return r.cap > 0 && r.size == r.cap }
 
 // Len returns the number of valid entries.
 func (r *RingBuffer) Len() int { return r.size }
+
+// Remove drops every entry numbered at or below throughSegNo from an
+// unbounded buffer, and returns them in the order they were held. The rest
+// keep their order, and the position index is rebuilt for their new slots.
+// It is how a representation's oldest segments are cut from outside: marking
+// them expired instead would keep them in memory for as long as the buffer
+// lives. It panics on a bounded buffer, whose slots are the ring's.
+func (r *RingBuffer) Remove(throughSegNo uint64) []SegmentState {
+	if r.cap != 0 {
+		panic("index: RingBuffer.Remove on a bounded buffer")
+	}
+	var removed []SegmentState
+	kept := make([]SegmentState, 0, len(r.buf))
+	for _, s := range r.buf {
+		if s.SegNo <= throughSegNo {
+			removed = append(removed, s)
+		} else {
+			kept = append(kept, s)
+		}
+	}
+	if len(removed) == 0 {
+		return nil
+	}
+	r.buf = kept
+	r.size = len(kept)
+	r.pos = make(map[uint64]int, len(kept))
+	for i, s := range kept {
+		r.pos[s.SegNo] = i
+	}
+	return removed
+}
