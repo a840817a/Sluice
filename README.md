@@ -63,6 +63,8 @@ Output follows the source, except that fMP4 can be served as either protocol:
 
 A channel's `health` endpoint advertises both its primary and, where available, its alternate manifest URL.
 
+Its `drm` field (`playready`, `widevine`) names the DRM systems the channel's served manifests signal right now: a system is `true` when its switch is on and a served period carries its ContentProtection or the common `mp4protection` one. A clear source, a decrypt-mode channel's decrypted content, an HLS source and a channel that serves nothing yet report neither, whatever the switches say; the switches themselves are `enable_playready` and `enable_widevine` in the channel config. The player page configures a license server only for the systems reported, so a clear live channel plays in a browser without that DRM system, and reads `health` again before each recovery reload, which picks up a live channel that has become protected.
+
 ## Getting Started
 
 ### Run the published image
