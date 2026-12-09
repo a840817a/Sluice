@@ -306,9 +306,9 @@ transition; nothing outside Representation directories is swept.
 **Upgrade notes.**
 
 - A `channels.json` that still has `keep_all_segments: false` for a channel no longer
-  gets the sliding window: the key is ignored, with one warning per channel when the gateway
-  starts, and the channel keeps everything until it is edited to `history: window` (or the
-  gateway's `store.history` is set to `window`). A `true` needs no change.
+  gets the sliding window: the key is ignored, without a warning, and the channel keeps
+  everything until it is edited to `history: window` (or the gateway's `store.history` is
+  set to `window`). A `true` needs no change.
 - The first restart of a `window` channel under `store.cleanup: on_expire` deletes the
   segment files it finds beyond the newest 120 per Representation, such as those an earlier
   run under `all` left, when the channel stores its next segment. A Representation the
