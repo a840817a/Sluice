@@ -246,14 +246,20 @@ func TestChannelInfoFillsInDefaults(t *testing.T) {
 		if got.SourceType != SourceDASH || got.KeyMode != KeyModePassthrough {
 			t.Errorf("%s: source_type %q, key_mode %q; want dash, passthrough", name, got.SourceType, got.KeyMode)
 		}
+		// The store names the default, off, for a switch a write leaves out.
 		for field, v := range map[string]*bool{"enable_playready": got.EnablePlayReady, "enable_widevine": got.EnableWidevine} {
-			if v == nil || !*v {
-				t.Errorf("%s: %s = %v, want true", name, field, v)
+			if v == nil || *v {
+				t.Errorf("%s: %s = %v, want false", name, field, v)
 			}
 		}
 	}
 	stored, _ := m.store.Get("old")
-	if stored.SourceType != "" || stored.KeyMode != "" || stored.EnablePlayReady != nil || stored.EnableWidevine != nil || stored.History != "" {
+	if stored.SourceType != "" || stored.KeyMode != "" || stored.History != "" {
 		t.Errorf("store = %+v, want the defaults left out", stored)
+	}
+	// Except the DRM switches, which every write names: a missing one on disk
+	// is read as a channel stored before they existed (Store.load).
+	if stored.EnablePlayReady == nil || *stored.EnablePlayReady || stored.EnableWidevine == nil || *stored.EnableWidevine {
+		t.Errorf("store = %+v, want both DRM switches named off", stored)
 	}
 }

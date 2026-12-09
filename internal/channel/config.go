@@ -52,8 +52,8 @@ type Config struct {
 	WidevineLicenseURL  string `json:"widevine_license_url"`
 	// EnablePlayReady and EnableWidevine are pointers so that a create or edit
 	// request can leave them out and get the default, both DRM systems
-	// enabled: intake fills a missing one in (withDefaults), so a config the
-	// store holds names both.
+	// disabled (defaultDRMSwitch): intake fills a missing one in
+	// (withDefaults), so a config the store holds names both.
 	EnablePlayReady *bool    `json:"enable_playready,omitempty"`
 	EnableWidevine  *bool    `json:"enable_widevine,omitempty"`
 	FetchHeaders    []Header `json:"fetch_headers,omitempty"`   // injected into origin MPD/segment requests
@@ -137,15 +137,37 @@ func (c Config) Public() PublicConfig {
 	return PublicConfig{Config: c, ContentKeyIDs: ids}
 }
 
-// PlayReadyEnabled returns true unless the channel explicitly disables
-// PlayReady; a config that leaves the flag out enables it.
-func (c Config) PlayReadyEnabled() bool {
-	return c.EnablePlayReady == nil || *c.EnablePlayReady
+// defaultDRMSwitch is what a DRM switch left out means: off. A request gets
+// it (withDefaults), every store write names it (Store.Put, Store.Update),
+// and so do the accessors below. Only Store.load reads a missing switch as
+// on, the meaning it had for a channel stored before the switches existed:
+// no write leaves one out any more, so a missing one on disk is that old.
+const defaultDRMSwitch = false
+
+// fillDRMSwitches names v for each DRM switch c leaves out.
+func (c *Config) fillDRMSwitches(v bool) {
+	if c.EnablePlayReady == nil {
+		c.EnablePlayReady = BoolPtr(v)
+	}
+	if c.EnableWidevine == nil {
+		c.EnableWidevine = BoolPtr(v)
+	}
 }
 
-// WidevineEnabled returns true unless the channel explicitly disables Widevine.
+// PlayReadyEnabled reports whether the channel enables PlayReady.
+func (c Config) PlayReadyEnabled() bool {
+	if c.EnablePlayReady == nil {
+		return defaultDRMSwitch
+	}
+	return *c.EnablePlayReady
+}
+
+// WidevineEnabled reports whether the channel enables Widevine.
 func (c Config) WidevineEnabled() bool {
-	return c.EnableWidevine == nil || *c.EnableWidevine
+	if c.EnableWidevine == nil {
+		return defaultDRMSwitch
+	}
+	return *c.EnableWidevine
 }
 
 // historyConfig is the channel's own three history values, unparsed.

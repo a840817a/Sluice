@@ -15,10 +15,10 @@ import (
 // compared after Store.Update's merge, because that is what gets stored.
 func TestIntake(t *testing.T) {
 	const url = "http://example.com/live.mpd"
-	on := BoolPtr(true)
+	off := BoolPtr(false)
 	defaults := func(c Config) Config {
 		c.SourceType, c.KeyMode = SourceDASH, KeyModePassthrough
-		c.EnablePlayReady, c.EnableWidevine = on, on
+		c.EnablePlayReady, c.EnableWidevine = off, off
 		c.Enabled = true
 		return c
 	}
@@ -56,10 +56,10 @@ func TestIntake(t *testing.T) {
 			want: defaults(Config{SourceURL: url, Title: "t"})},
 		{name: "create keeps explicit choices",
 			run: create(Config{SourceURL: url, SourceType: SourceHLS, History: "window",
-				EnableWidevine: BoolPtr(false)}),
+				EnableWidevine: BoolPtr(true)}),
 			want: func() Config {
 				c := defaults(Config{SourceURL: url})
-				c.SourceType, c.History, c.EnableWidevine = SourceHLS, "window", BoolPtr(false)
+				c.SourceType, c.History, c.EnableWidevine = SourceHLS, "window", BoolPtr(true)
 				return c
 			}()},
 		{name: "create keeps a decrypt channel's keys",
