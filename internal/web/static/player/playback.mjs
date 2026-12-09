@@ -341,6 +341,11 @@ export function createPlayback({ player, video, source, onEvent,
     try {
       try { await player.unload(); } catch (_) {}
       checkAlive();
+      // The source is read again: a live channel that became protected
+      // reports its DRM systems only from then on.
+      sourceInfo = await source();
+      checkAlive();
+      player.configure({ drm: { servers: sourceInfo.drmServers } });
       await loadWithRetry(preserveTime);
       checkAlive();
       live = playerIsLive();

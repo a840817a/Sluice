@@ -63,10 +63,11 @@ let pipReady = false;           // true once a manifest has loaded
 
 // ── Channel info ──────────────────────────────────────────────────────────
 let channelInfo = {};
-const channelInfoPromise = fetch(`/v1/channels/${channelID}/health`)
+const fetchHealth = () => fetch(`/v1/channels/${channelID}/health`)
   .then(r => r.json())
+  .then(d => { channelInfo = d; return d; });
+const channelInfoPromise = fetchHealth()
   .then(d => {
-    channelInfo = d;
     const t = d.title || channelID;
     chanTitle.textContent = t;
     document.title = `${t} — Sluice`;
@@ -79,8 +80,13 @@ const channelInfoPromise = fetch(`/v1/channels/${channelID}/health`)
   });
 
 // The health response selects the Source's output protocol and DRM endpoints.
+// The first load reads the response the page fetched for its title; a reload
+// asks again, since the DRM systems a live channel serves can change, and
+// keeps the last answer if asking fails.
+let healthRead = false;
 async function playbackSource() {
-  const info = await channelInfoPromise;
+  const info = healthRead ? await fetchHealth().catch(() => channelInfo) : await channelInfoPromise;
+  healthRead = true;
   // The gateway answers for any id, and says where it would play: one it is
   // not running has no manifest behind that URL.
   if (info.running === false) throw new SourceUnavailable('找不到這個頻道，或頻道已停止。');

@@ -570,6 +570,9 @@ async function pageHarness(t, {
   };
 
   const health$ = deferred(), fetched = [];
+  // A later health request gets what answerHealth last set: null fails it.
+  let laterHealth;
+  const answerHealth = h => { laterHealth = h; };
   const shaka = { polyfill: { installAll() {} },
     Player: class extends Player { static isBrowserSupported() { return supported; } constructor() { super(); players.push(this); } } };
   const navigator = { mediaSession: { handlers: {}, setActionHandler(action, fn) { this.handlers[action] = fn; } } };
@@ -577,7 +580,11 @@ async function pageHarness(t, {
   domHarness('player/page.js', {
     document, window, location, navigator, shaka,
     imports: { './playback.mjs': real ? await playbackModule : playbackFake, './taps.mjs': { createSurfaceTaps }, './keys.mjs': { createShortcuts }, './timeline.mjs': timeline },
-    fetch: url => { fetched.push(url); return health$.promise; },
+    fetch: url => {
+      fetched.push(url);
+      if (fetched.length === 1 || laterHealth === undefined) return health$.promise;
+      return laterHealth === null ? Promise.reject(new Error('offline')) : Promise.resolve({ json: async () => laterHealth });
+    },
     localStorage: storage, performance: { now: () => clock.now() },
     setTimeout: (fn, delay) => clock.setTimeout(fn, delay), clearTimeout: id => clock.clearTimeout(id),
     requestAnimationFrame: fn => frames.push(fn),
@@ -585,7 +592,7 @@ async function pageHarness(t, {
     HTMLElement: { [Symbol.hasInstance]: x => !!x?.isFakeEl }, Element: { [Symbol.hasInstance]: x => !!x?.isFakeEl },
   });
   const pg = {
-    el, fire, clock, document, window, location, navigator, video, storage, playback, fetched, warnings,
+    el, fire, clock, document, window, location, navigator, video, storage, playback, fetched, warnings, answerHealth,
     get shakaPlayer() { return players[0]; },
     runFrames() { frames.splice(0).forEach(fn => fn(clock.now())); },
     async settle() { await settle(); if (real) for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r)); await settle(); },
@@ -2101,6 +2108,38 @@ test("the source's DRM servers reach the player's configuration before it loads"
   await h.playback.start();
   assert.equal(h.player.loads.length, 1);
   assert.deepEqual(configuredAtLoad?.drm.servers, drmServers);
+});
+
+// A live channel can start clear and become protected: health then reports
+// the system it serves, and a recovery reload must configure its server.
+test('a recovery reload reads the source again and configures its DRM servers before loading', async t => {
+  const answers = [
+    { manifestURL: '/channel/manifest.mpd', drmServers: {} },
+    { manifestURL: '/channel/manifest.mpd', drmServers: { 'com.widevine.alpha': '/lic/widevine' } },
+  ];
+  let reads = 0;
+  const h = await harness(t, { live: true, source: async () => answers[Math.min(reads++, answers.length - 1)] });
+  const atLoad = [];
+  h.player.loadHandler = async () => { atLoad.push(h.player.configs.findLast(c => c.drm)?.drm.servers); };
+  await h.playback.start();
+  h.player.emit('error', { severity: 2 });
+  await h.clock.advance(1000);
+  assert.equal(reads, 2);
+  assert.equal(h.player.loads.length, 2);
+  assert.deepEqual(atLoad, [{}, { 'com.widevine.alpha': '/lic/widevine' }]);
+});
+
+test('the page asks for health again for each source it hands playback, and keeps the last answer if that fails', async t => {
+  const pg = await pageHarness(t, { health: { running: true, manifest_url: '/m.mpd', drm: { playready: false, widevine: false } } });
+  const first = await pg.playback.options.source();
+  assert.equal(JSON.stringify(first.drmServers), '{}');
+  pg.answerHealth({ running: true, manifest_url: '/m.mpd', drm: { playready: true, widevine: false } });
+  const second = await pg.playback.options.source();
+  assert.equal(JSON.stringify(second.drmServers), JSON.stringify({ 'com.microsoft.playready': '/v1/channels/c1/license/playready' }));
+  pg.answerHealth(null);
+  const third = await pg.playback.options.source();
+  assert.equal(JSON.stringify(third.drmServers), JSON.stringify(second.drmServers));
+  assert.deepEqual(pg.fetched, ['/v1/channels/c1/health', '/v1/channels/c1/health', '/v1/channels/c1/health']);
 });
 
 test('the fullscreen button leaves picture-in-picture and asks for fullscreen in one click; in fullscreen it leaves', async t => {
