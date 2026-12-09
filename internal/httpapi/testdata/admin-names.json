@@ -634,6 +634,7 @@
       "name": "string"
     },
     "diskResponse": {
+      "cleanup": "string",
       "free_bytes": "number",
       "history_default": "historyDefault",
       "leftovers": "[]diskLeftover",

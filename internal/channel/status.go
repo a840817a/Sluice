@@ -85,6 +85,16 @@ func (m *Manager) HistoryDefault() gocfg.HistoryConfig {
 	return resolveHistory(m.gwCfg, Config{})
 }
 
+// Cleanup is the gateway's store.cleanup: whether segments that fall out of the
+// live window are deleted (on_expire) or kept. An unset value reads as
+// disabled, as a loaded config does.
+func (m *Manager) Cleanup() gocfg.CleanupMode {
+	if m.gwCfg.Store.Cleanup == "" {
+		return gocfg.CleanupDisabled
+	}
+	return m.gwCfg.Store.Cleanup
+}
+
 // DiskUsage reports what the data dir's directories hold and how much room the
 // filesystem under it has left.
 func (m *Manager) DiskUsage() diskusage.Report { return m.usage.Report() }
