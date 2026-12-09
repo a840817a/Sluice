@@ -322,51 +322,55 @@ func TestStatusHistoryShapes(t *testing.T) {
 	}
 }
 
-// A stored keep_all_segments is ignored, and the load says so once for each
-// channel that still has it; a clean file says nothing.
-func TestStoreLoadWarnsOfRetiredKey(t *testing.T) {
-	load := func(t *testing.T, body string) (string, *Store) {
-		t.Helper()
-		var logs bytes.Buffer
-		prev := slog.Default()
-		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-		defer slog.SetDefault(prev)
-		path := filepath.Join(t.TempDir(), "channels.json")
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		s, err := NewStore(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return logs.String(), s
+// A stored keep_all_segments is read as if it were not there: the file loads,
+// nothing is logged, and the channel resolves to the gateway's default history.
+func TestStoreIgnoresRetiredKeepAllSegments(t *testing.T) {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(prev)
+	path := filepath.Join(t.TempDir(), "channels.json")
+	body := `{
+		"off":{"source_url":"http://o/a.mpd","keep_all_segments":false},
+		"on":{"source_url":"http://o/b.mpd","keep_all_segments":true}}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	t.Run("clean", func(t *testing.T) {
-		logs, _ := load(t, `{"a":{"source_url":"http://o/a.mpd","history":"window"}}`)
-		if strings.Contains(logs, "keep_all_segments") {
-			t.Errorf("clean file warned: %s", logs)
-		}
-	})
-	t.Run("two stale channels, one warning each", func(t *testing.T) {
-		logs, s := load(t, `{
-			"a":{"source_url":"http://o/a.mpd","keep_all_segments":false},
-			"b":{"source_url":"http://o/b.mpd","keep_all_segments":true,"history":"window"},
-			"c":{"source_url":"http://o/c.mpd"}}`)
-		if n := strings.Count(logs, "keep_all_segments"); n != 2 {
-			t.Errorf("%d warnings, want 2:\n%s", n, logs)
-		}
-		for _, id := range []string{"channel=a", "channel=b"} {
-			if !strings.Contains(logs, id) {
-				t.Errorf("no warning for %s:\n%s", id, logs)
+	s, err := NewStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(logs.String(), "keep_all_segments") {
+		t.Errorf("the load logged the retired key:\n%s", logs.String())
+	}
+	limited, err := gocfg.ParseHistory("store.", gocfg.HistoryConfig{History: gocfg.HistoryLimited, MaxAge: "2h"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		def  gocfg.HistoryConfig
+		want gocfg.HistoryConfig
+	}{
+		{"all", gocfg.HistoryConfig{History: gocfg.HistoryAll}, gocfg.HistoryConfig{History: gocfg.HistoryAll}},
+		{"limited", limited, limited},
+		{"window", gocfg.HistoryConfig{History: gocfg.HistoryWindow}, gocfg.HistoryConfig{History: gocfg.HistoryWindow}},
+	} {
+		gw := configForTest(t)
+		gw.Store.HistoryConfig = tc.def
+		for _, id := range []string{"off", "on"} {
+			cfg, ok := s.Get(id)
+			if !ok {
+				t.Fatalf("%s not loaded", id)
+			}
+			if cfg.History != "" {
+				t.Errorf("%s: the retired key leaked into history: %+v", id, cfg)
+			}
+			if got := resolveHistory(gw, cfg); got != tc.want {
+				t.Errorf("default %s, channel %s: history %+v, want %+v", tc.name, id, got, tc.want)
 			}
 		}
-		if strings.Contains(logs, "channel=c") || !strings.Contains(logs, "history replaces it") {
-			t.Errorf("warning text:\n%s", logs)
-		}
-		if a, _ := s.Get("a"); a.History != "" {
-			t.Errorf("the retired key leaked into history: %+v", a)
-		}
-	})
+	}
 }
 
 // Moving a running channel from inherit to an explicit history equal to the
