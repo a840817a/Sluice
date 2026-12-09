@@ -287,7 +287,11 @@ const withheldSafetyCap = 10 * index.LiveRingCapacity
 // withheldBound is the bound a channel under ret opens its decrypt registry
 // with (dashdecrypt.Open): withheldSafetyCap for one whose index deletes
 // what it ages out, which never holds those segments in its VOD, so its
-// withheld record need not outlive them; 0, unbounded, otherwise.
+// withheld record need not outlive them; 0, unbounded, otherwise. Limited
+// history is 0 too: its VOD holds every segment its trims have not removed,
+// so a withheld block that does not adjoin the VOD's start is still wanted.
+// Its registry trims by retention instead (TrimByRetainedSince), which
+// drops nothing until the index has trimmed something.
 func withheldBound(ret index.Retention) int {
 	if ret.Bounded && ret.DeleteExpired {
 		return withheldSafetyCap
@@ -306,8 +310,12 @@ func openDecryptRegistry(gwCfg gocfg.Config, id string, cfg Config) (*dashdecryp
 		slog.Error("stored content keys unusable; decrypting nothing", "channel", id, "err", err)
 		keys = cenc.KeySet{}
 	}
-	return dashdecrypt.Open(gwCfg.Store.DataDir, id, keys,
-		withheldBound(pipeline.Retention(channelGatewayConfig(gwCfg, cfg))))
+	ret := pipeline.Retention(channelGatewayConfig(gwCfg, cfg))
+	var opts []dashdecrypt.OpenOption
+	if ret.Trims {
+		opts = append(opts, dashdecrypt.TrimByRetainedSince())
+	}
+	return dashdecrypt.Open(gwCfg.Store.DataDir, id, keys, withheldBound(ret), opts...)
 }
 
 // ingestControl is the VOD transition's seam onto a channel's ingest: the three

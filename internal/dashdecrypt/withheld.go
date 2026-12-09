@@ -370,14 +370,14 @@ func (r *Registry) withhold(task *queue.SegmentTask, data []byte, kids []cenc.KI
 }
 
 // SegmentStored reports that a live ingest stored task's segment. A
-// withheld record of it ends: it is stored after all. Under a bound (Open),
-// the records of task's period and of every other period with records are
-// also trimmed by retainedSince, which says, for a period, the media time
-// in seconds before which the index has let its segments go, +Inf once it
-// has let the whole period go, and false when it cannot tell. It is not
-// called unless there are records to trim. A VOD's refetch does not call
-// SegmentStored: its segments leave the record only once republished
-// (refetched).
+// withheld record of it ends: it is stored after all. Under a bound (Open)
+// or TrimByRetainedSince, the records of task's period and of every other
+// period with records are also trimmed by retainedSince, which says, for a
+// period, the media time in seconds before which the index has let its
+// segments go, +Inf once it has let the whole period go, and false when it
+// cannot tell. It is not called unless there are records to trim. A VOD's
+// refetch does not call SegmentStored: its segments leave the record only
+// once republished (refetched).
 func (r *Registry) SegmentStored(task *queue.SegmentTask, retainedSince func(periodID string) (float64, bool)) {
 	as := asKeyOf(task)
 	r.mu.RLock()
@@ -389,22 +389,10 @@ func (r *Registry) SegmentStored(task *queue.SegmentTask, retainedSince func(per
 	if rec := r.recordOf(as, task.RepID, false); rec != nil {
 		_, stored = rec.at[task.SegNo]
 	}
-	var periods []string
-	if r.bound > 0 {
-		for a := range r.records {
-			if !slices.Contains(periods, a.PeriodID) {
-				periods = append(periods, a.PeriodID)
-			}
-		}
-	}
+	periods := r.periodsToTrimLocked()
 	r.mu.RUnlock()
 
-	cutoffs := make(map[string]float64, len(periods))
-	for _, p := range periods {
-		if sec, ok := retainedSince(p); ok {
-			cutoffs[p] = sec
-		}
-	}
+	cutoffs := cutoffsOf(periods, retainedSince)
 	if !stored && len(cutoffs) == 0 {
 		return
 	}
@@ -417,6 +405,57 @@ func (r *Registry) SegmentStored(task *queue.SegmentTask, retainedSince func(per
 			r.forget(as, task.RepID)
 		}
 	}
+	r.trimToLocked(cutoffs)
+}
+
+// Trimmed reports that history was just trimmed: the withheld records of
+// every period that play before what retainedSince says the index now keeps
+// end now, rather than at the next segment stored. It does nothing unless
+// the registry trims by retention (Open, TrimByRetainedSince), and, as
+// SegmentStored does, asks retainedSince only when there are records.
+func (r *Registry) Trimmed(retainedSince func(periodID string) (float64, bool)) {
+	r.mu.RLock()
+	periods := r.periodsToTrimLocked()
+	r.mu.RUnlock()
+	cutoffs := cutoffsOf(periods, retainedSince)
+	if len(cutoffs) == 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.trimToLocked(cutoffs)
+}
+
+// periodsToTrimLocked lists the periods with records, when the registry
+// trims them by retention at all. Caller holds r.mu.
+func (r *Registry) periodsToTrimLocked() []string {
+	if r.bound == 0 && !r.trims {
+		return nil
+	}
+	var periods []string
+	for a := range r.records {
+		if !slices.Contains(periods, a.PeriodID) {
+			periods = append(periods, a.PeriodID)
+		}
+	}
+	return periods
+}
+
+// cutoffsOf asks retainedSince for the cutoff of each period it can tell.
+func cutoffsOf(periods []string, retainedSince func(periodID string) (float64, bool)) map[string]float64 {
+	cutoffs := make(map[string]float64, len(periods))
+	for _, p := range periods {
+		if sec, ok := retainedSince(p); ok {
+			cutoffs[p] = sec
+		}
+	}
+	return cutoffs
+}
+
+// trimToLocked trims each period's records to its cutoff, once per cutoff.
+// A period the index trimmed nothing from has cutoff 0, and no record plays
+// before that. Caller holds r.mu for writing.
+func (r *Registry) trimToLocked(cutoffs map[string]float64) {
 	for p, cutoff := range cutoffs {
 		if last, ok := r.trimmedAt[p]; ok && last == cutoff {
 			continue
