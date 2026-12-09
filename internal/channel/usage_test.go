@@ -251,13 +251,14 @@ func TestDeleteRemovesTheChannelsDiskSeries(t *testing.T) {
 }
 
 // Boot starts the tracker's goroutine and StopAll ends it, whatever context
-// Boot was given.
+// Boot was given. Boot only creates the goroutines; until the scheduler runs
+// them their stacks name sync.WaitGroup.Go, not the tracker, so the test
+// waits for them rather than reading the stacks once. StopAll waits for them
+// to return, so the check after it needs no wait.
 func TestStopAllEndsTheTracker(t *testing.T) {
 	m := newTestManager(t, gocfgFor(t.TempDir()))
 	m.Boot(context.Background())
-	if !trackerRuns() {
-		t.Fatal("Boot did not start the tracker")
-	}
+	eventuallyUsage(t, "Boot to start the tracker", trackerRuns)
 	m.StopAll()
 	if trackerRuns() {
 		t.Error("the tracker's goroutine still runs after StopAll")
