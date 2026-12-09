@@ -2443,6 +2443,161 @@ test('the tracks menu has a 字幕 section with 關閉 first and the current tra
   assert.deepEqual(menuModel({ text: [textTrack(1, 'ja'), textTrack(2, 'ja')] }).sections[0].items.map(i => i.label), ['關閉', '日文 1', '日文 2']);
 });
 
+// ── Audio: names, the audio half of the preference, the menu's second section ──
+// An audio track as Shaka lists it: no id, and what the gateway serves may lack
+// the label, the channels and the codec.
+const audioTrack = (language, more = {}) => ({
+  language, label: null, roles: [], channelsCount: null, codecs: 'mp4a.40.2', mimeType: 'audio/mp4',
+  audioSamplingRate: null, active: false, primary: false, ...more,
+});
+const audioNamesOf = async (...tracks) => (await tracksModule).audioNames(tracks);
+const audioNameOf = async track => (await audioNamesOf(track))[0];
+
+test('an audio track is named by its language, with what the origin adds in full-width parentheses', async () => {
+  // Main, alternate and no role add nothing.
+  assert.equal(await audioNameOf(audioTrack('en', { roles: ['main'] })), '英文');
+  assert.equal(await audioNameOf(audioTrack('ja', { roles: ['alternate'] })), '日文');
+  assert.equal(await audioNameOf(audioTrack('ja', { roles: [] })), '日文');
+  assert.equal(await audioNameOf(audioTrack('ja', { roles: undefined })), '日文');
+  assert.equal(await audioNameOf(audioTrack('en-US')), '英文（美國）');
+  // Roles in the viewer's words; one the table lacks is shown as it came.
+  for (const [role, said] of [['commentary', '解說'], ['description', '口述影像'], ['dub', '配音'], ['karaoke', 'karaoke'], ['Commentary', '解說']]) {
+    assert.equal(await audioNameOf(audioTrack('en', { roles: [role] })), `英文（${said}）`, role);
+  }
+  assert.equal(await audioNameOf(audioTrack('en', { roles: ['main', 'commentary'] })), '英文（解說）');
+  // Odd casing is the playlist's, not the viewer's; no language is unknown.
+  for (const code of ['zh-HANT', 'zh-hant', 'zh-Hant']) assert.equal(await audioNameOf(audioTrack(code)), '繁體中文', code);
+  for (const language of [undefined, null, '', 'und']) assert.equal(await audioNameOf(audioTrack(language)), '未知語言', String(language));
+  assert.equal(await audioNameOf(audioTrack(null, { roles: ['dub'] })), '未知語言（配音）');
+  // A label that only restates the language adds nothing; one that says more is shown, before the roles.
+  for (const [language, label] of [['en', 'English'], ['ja', 'Japanese'], ['ja', '日本語'], ['en', 'EN'], ['en', ' english ']]) {
+    assert.equal(await audioNameOf(audioTrack(language, { label })), await audioNameOf(audioTrack(language)), `${language} / ${label}`);
+  }
+  assert.equal(await audioNameOf(audioTrack('en', { label: 'Director' })), '英文（Director）');
+  assert.equal(await audioNameOf(audioTrack('en', { label: 'Director', roles: ['commentary'] })), '英文（Director、解說）');
+  // The channel layout and the codec say nothing while the names differ already.
+  assert.deepEqual(await audioNamesOf(audioTrack('en', { channelsCount: 6 }), audioTrack('ja', { channelsCount: 2, codecs: 'ac-3' })), ['英文', '日文']);
+  assert.deepEqual(await audioNamesOf(), []);
+});
+
+test('audio tracks with the same name get the channel layout, else the codec family, and are numbered only when nothing tells them apart', async () => {
+  const en = more => audioTrack('en', more);
+  // The channel layout first.
+  assert.deepEqual(await audioNamesOf(en({ channelsCount: 2 }), en({ channelsCount: 6 })), ['英文（立體聲）', '英文（5.1 聲道）']);
+  assert.deepEqual(await audioNamesOf(en({ channelsCount: 1 }), en({ channelsCount: 8 }), en({ channelsCount: 4 })),
+    ['英文（單聲道）', '英文（7.1 聲道）', '英文（4 聲道）']);
+  // Even when the codecs differ as well.
+  assert.deepEqual(await audioNamesOf(en({ channelsCount: 2, codecs: 'mp4a.40.2' }), en({ channelsCount: 6, codecs: 'ec-3' })), ['英文（立體聲）', '英文（5.1 聲道）']);
+  // Else the codec family.
+  assert.deepEqual(await audioNamesOf(en({ codecs: 'mp4a.40.2' }), en({ codecs: 'ac-3' }), en({ codecs: 'ec-3' }), en({ codecs: 'opus' })),
+    ['英文（AAC）', '英文（Dolby Digital）', '英文（Dolby Digital Plus）', '英文（Opus）']);
+  assert.deepEqual(await audioNamesOf(en({ codecs: 'xyz.1.2' }), en({ codecs: 'mp4a.40.5' })), ['英文（xyz）', '英文（AAC）']);
+  // It goes inside the parentheses the name already has.
+  assert.deepEqual(await audioNamesOf(en({ roles: ['commentary'], channelsCount: 2 }), en({ roles: ['commentary'], channelsCount: 6 })),
+    ['英文（解說、立體聲）', '英文（解說、5.1 聲道）']);
+  // A track that does not say gets nothing, and still differs from one that does.
+  assert.deepEqual(await audioNamesOf(en({ channelsCount: 2 }), en({ channelsCount: null })), ['英文（立體聲）', '英文']);
+  // Only the tracks that tie get a detail.
+  assert.deepEqual(await audioNamesOf(en({ channelsCount: 2 }), audioTrack('ja', { channelsCount: 2 }), en({ channelsCount: 6 })),
+    ['英文（立體聲）', '日文', '英文（5.1 聲道）']);
+  // What the channels leave tied, the codec separates.
+  assert.deepEqual(await audioNamesOf(en({ channelsCount: 2, codecs: 'mp4a.40.2' }), en({ channelsCount: 2, codecs: 'ac-3' }), en({ channelsCount: 6, codecs: 'ac-3' })),
+    ['英文（立體聲、AAC）', '英文（立體聲、Dolby Digital）', '英文（5.1 聲道）']);
+  // Nothing tells them apart: numbered in order, the same family does not count as a difference.
+  assert.deepEqual(await audioNamesOf(audioTrack('ja'), en(), audioTrack('ja')), ['日文 1', '英文', '日文 2']);
+  assert.deepEqual(await audioNamesOf(en({ codecs: 'mp4a.40.2' }), en({ codecs: 'mp4a.40.5' })), ['英文 1', '英文 2']);
+  assert.deepEqual(await audioNamesOf(en({ channelsCount: 2 }), en({ channelsCount: 2 }), en({ channelsCount: 6 })),
+    ['英文（立體聲） 1', '英文（立體聲） 2', '英文（5.1 聲道）']);
+  assert.deepEqual(await audioNamesOf(en({ codecs: null }), en({ codecs: null })), ['英文 1', '英文 2']);
+});
+
+test('an audio track has a row key that holds across a new list of the same tracks and tells identical tracks apart by position', async () => {
+  const { audioKeys } = await tracksModule;
+  const list = () => [audioTrack('en', { roles: ['main'], active: true }), audioTrack('ja', { roles: ['alternate'] }), audioTrack('en', { roles: ['commentary'] })];
+  const keys = audioKeys(list());
+  assert.equal(new Set(keys).size, 3);
+  assert.deepEqual(audioKeys(list().map(t => ({ ...t, active: !t.active }))), keys, 'which one plays is not part of it');
+  assert.deepEqual(audioKeys(list().reverse()), [...keys].reverse(), 'it follows the track, not the place');
+  assert.deepEqual(audioKeys([audioTrack('zh-HANT'), audioTrack('zh-hant')]).length, 2);
+  assert.equal(new Set(audioKeys([audioTrack('ja'), audioTrack('ja'), audioTrack('ja')])).size, 3, 'identical tracks get one key each');
+  assert.deepEqual(audioKeys([audioTrack('ja'), audioTrack('ja')]), audioKeys([audioTrack('ja'), audioTrack('ja')]));
+  assert.notDeepEqual(audioKeys([audioTrack('en', { channelsCount: 2 })]), audioKeys([audioTrack('en', { channelsCount: 6 })]));
+});
+
+test('the audio half of the Track preference is the track language and role, and unknown keys are dropped', async () => {
+  const { parsePreference, serialisePreference, wantOf } = await tracksModule;
+  assert.deepEqual(wantOf(audioTrack('en', { roles: ['main'] })), { language: 'en', role: 'main' });
+  assert.deepEqual(wantOf(audioTrack('ja', { roles: ['alternate'] })), { language: 'ja', role: 'alternate' });
+  assert.deepEqual(wantOf(audioTrack('en', { roles: ['Commentary'] })), { language: 'en', role: 'commentary' });
+  assert.deepEqual(wantOf(audioTrack('en', { roles: [] })), { language: 'en', role: '' });
+  assert.deepEqual(wantOf(audioTrack('zh-HANT')), { language: 'zh-HANT', role: '' });
+  assert.deepEqual(wantOf(audioTrack(null)), { language: 'und', role: '' });
+  assert.deepEqual(parsePreference('{"audio":{"language":"ja","role":"alternate","label":"x","other":1},"extra":2}'), { audio: { language: 'ja', role: 'alternate' } });
+  assert.deepEqual(parsePreference('{"audio":{"language":"ja"}}'), { audio: { language: 'ja', role: '' } });
+  const text = { language: 'en', role: 'subtitle' }, audio = { language: 'ja', role: 'alternate' };
+  assert.equal(serialisePreference({ text, textOn: text, audio }), '{"text":{"language":"en","role":"subtitle"},"textOn":{"language":"en","role":"subtitle"},"audio":{"language":"ja","role":"alternate"}}');
+  assert.equal(serialisePreference({ audio }), '{"audio":{"language":"ja","role":"alternate"}}');
+  assert.deepEqual(parsePreference(serialisePreference({ audio })), { audio });
+});
+
+test('a remembered audio choice means the track with its language and role, else its language, else its base language, in any case', async () => {
+  const { matchAudio } = await tracksModule;
+  const find = (tracks, language, role = '') => { const m = matchAudio(tracks, { language, role }); return m ? tracks.indexOf(m) : null; };
+  const enMain = audioTrack('en', { roles: ['main'] }), ja = audioTrack('ja', { roles: ['alternate'] }), enCom = audioTrack('en', { roles: ['commentary'] });
+  const tracks = [enMain, ja, enCom];
+  // The role tells the two English tracks apart, whatever the order.
+  assert.equal(find(tracks, 'en', 'commentary'), 2);
+  assert.equal(find(tracks, 'en', 'main'), 0);
+  assert.equal(find([enCom, enMain], 'en', 'main'), 1);
+  assert.equal(find(tracks, 'ja', 'alternate'), 1);
+  // The language alone when the role is not there: the first of the language.
+  assert.equal(find(tracks, 'ja', 'main'), 1);
+  assert.equal(find(tracks, 'en', 'dub'), 0);
+  assert.equal(find(tracks, 'en', ''), 0);
+  // An HLS channel has no roles: a role remembered from DASH still finds its language.
+  const hls = [audioTrack('en'), audioTrack('ja')];
+  assert.equal(find(hls, 'ja', 'alternate'), 1);
+  assert.equal(find(hls, 'en', 'commentary'), 0);
+  // Case, and the script's spelling; an exact language beats a base one; a base one is used when that is all there is.
+  assert.equal(find([audioTrack('zh-Hans'), audioTrack('zh-HANT')], 'zh-hant'), 1);
+  assert.equal(find([audioTrack('en-GB'), audioTrack('en-US')], 'EN-us'), 1);
+  assert.equal(find([audioTrack('en-US'), audioTrack('en')], 'en'), 1);
+  assert.equal(find([ja, audioTrack('en-US')], 'en'), 1);
+  assert.equal(find([ja, audioTrack('en')], 'en-GB'), 1);
+  // No such language: nothing, so the stream's own default plays.
+  assert.equal(find(tracks, 'fr'), null);
+  assert.equal(find([], 'en'), null);
+});
+
+test('the tracks menu has a 音軌 section below 字幕, only when the stream has more than one audio track', async () => {
+  const { menuModel, audioKeys } = await tracksModule;
+  const audio = [audioTrack('en', { roles: ['main'], active: true }), audioTrack('ja', { roles: ['alternate'] }), audioTrack('en', { roles: ['commentary'] })];
+  const keys = audioKeys(audio);
+  const section = { key: 'audio', title: '音軌', items: [
+    { label: '英文', id: keys[0], checked: true }, { label: '日文', id: keys[1], checked: false }, { label: '英文（解說）', id: keys[2], checked: false }] };
+  // Only audio.
+  assert.deepEqual(menuModel({ audio }), { sections: [section] });
+  assert.deepEqual(menuModel({ text: [], audio }), { sections: [section] });
+  // Both, text first.
+  const text = [textTrack(10, 'en')];
+  assert.deepEqual(menuModel({ text, audio }).sections.map(s => s.key), ['text', 'audio']);
+  assert.deepEqual(menuModel({ text, audio }).sections[1], section);
+  // Only text, and nothing at all: one audio track or none is no choice.
+  for (const few of [[], [audioTrack('en', { active: true })]]) {
+    assert.deepEqual(menuModel({ text, audio: few }).sections.map(s => s.key), ['text']);
+    assert.deepEqual(menuModel({ audio: few }), { sections: [] });
+    assert.deepEqual(menuModel({ text: [], audio: few }), { sections: [] });
+  }
+  // Which one is checked follows the active track, and the list under another Period keeps its keys.
+  const second = audio.map((t, i) => ({ ...t, active: i === 2 }));
+  assert.deepEqual(menuModel({ audio: second }).sections[0].items.map(i => i.checked), [false, false, true]);
+  assert.deepEqual(menuModel({ audio: second.map(t => ({ ...t })) }).sections[0].items.map(i => i.id), keys);
+  assert.deepEqual(menuModel({ audio: audio.map(t => ({ ...t, active: false })) }).sections[0].items.map(i => i.checked), [false, false, false]);
+  // Names are the audio names: the channels tell two English tracks apart.
+  const two = [audioTrack('en', { channelsCount: 2, active: true }), audioTrack('en', { channelsCount: 6 })];
+  assert.deepEqual(menuModel({ audio: two }).sections[0].items.map(i => i.label), ['英文（立體聲）', '英文（5.1 聲道）']);
+});
+
 // Through createPlayback on the fake Shaka: the choice is Playback's, kept
 // across reloads and Period changes, and the page gets a view of the menu.
 const TKEY = 'sluice.player.tracks';

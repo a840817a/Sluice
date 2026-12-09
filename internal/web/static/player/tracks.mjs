@@ -1,19 +1,21 @@
-// The Track preference and the tracks menu: how a subtitle track is named for
-// the viewer, which track a remembered choice means on a channel, and what the
-// menu offers. Pure rules: tracks in (as Shaka describes them), names, a
+// The Track preference and the tracks menu: how a subtitle or an audio track
+// is named for the viewer, which track a remembered choice means on a channel,
+// and what the menu offers. Pure rules: tracks in (as Shaka describes them), names, a
 // preference and a menu model out, with no DOM and no player.
 //
 // The preference is one value for every channel in one browser:
 //   { text: 'off' | { language, role }, textOn?: { language, role }, audio?: { language, role } }
 // text is what the viewer last chose, and textOn the last track they had on,
-// which the C key turns back on after an off. audio is the later audio-track
-// choice; it is read and written back untouched here.
+// which the C key turns back on after an off. audio is the last audio track
+// the viewer chose.
 
-const SECTION_TITLES = { text: '字幕' };
+const SECTION_TITLES = { text: '字幕', audio: '音軌' };
 const UNKNOWN_LANGUAGE = '未知語言';
 const ROLE_WORDS = { caption: '隱藏式字幕', captions: '隱藏式字幕', commentary: '解說', description: '口述影像', dub: '配音' };
-const PLAIN_ROLES = new Set(['', 'subtitle', 'subtitles', 'main']);
 const FORCED_ROLES = new Set(['forced', 'forced-subtitle', 'forced_subtitle']);
+// Roles that add nothing to a track's name. Forced is said by its own word.
+const TEXT_QUIET_ROLES = new Set(['', 'subtitle', 'subtitles', 'main', ...FORCED_ROLES]);
+const AUDIO_QUIET_ROLES = new Set(['', 'main', 'alternate']);
 
 // A language tag as BCP 47 writes it: HLS playlists come back as zh-HANT.
 function canonical(language) {
@@ -70,14 +72,14 @@ function restatements(language) {
   return out;
 }
 
-function wordsOf(track) {
+function wordsOf(track, quiet) {
   const words = [];
   const values = [...(Array.isArray(track.roles) ? track.roles : []), track.kind];
   for (const raw of values) {
     if (typeof raw !== 'string') continue;
     const value = raw.trim();
     const key = value.toLowerCase();
-    if (PLAIN_ROLES.has(key) || FORCED_ROLES.has(key)) continue;
+    if (quiet.has(key)) continue;
     const word = ROLE_WORDS[key] || value;
     if (!words.includes(word)) words.push(word);
   }
@@ -89,19 +91,18 @@ function isForced(track) {
   return values.some(v => typeof v === 'string' && FORCED_ROLES.has(v.trim().toLowerCase()));
 }
 
-function nameOfTrack(track) {
+// What a track's name says: its language and what the origin adds to it.
+function describe(track, quiet) {
   const additions = [];
   const label = typeof track.label === 'string' ? track.label.trim() : '';
   if (label && !(!unusable(track.language) && restatements(track.language).has(label.toLowerCase()))) additions.push(label);
-  for (const word of wordsOf(track)) if (!additions.includes(word)) additions.push(word);
-  if (isForced(track)) additions.push('強制');
-  const name = languageName(track.language);
-  return additions.length ? `${name}（${additions.join('、')}）` : name;
+  for (const word of wordsOf(track, quiet)) if (!additions.includes(word)) additions.push(word);
+  return { language: languageName(track.language), additions };
 }
+const written = ({ language, additions }) => additions.length ? `${language}（${additions.join('、')}）` : language;
 
-// One name per track, in order. Names that come out the same are numbered.
-export function trackNames(tracks) {
-  const names = tracks.map(nameOfTrack);
+// Names that come out the same are numbered, in order.
+function numbered(names) {
   const total = new Map();
   for (const name of names) total.set(name, (total.get(name) || 0) + 1);
   const seen = new Map();
@@ -109,6 +110,63 @@ export function trackNames(tracks) {
     if (total.get(name) === 1) return name;
     seen.set(name, (seen.get(name) || 0) + 1);
     return `${name} ${seen.get(name)}`;
+  });
+}
+
+// One name per subtitle track, in order.
+export function trackNames(tracks) {
+  return numbered(tracks.map(track => {
+    const parts = describe(track, TEXT_QUIET_ROLES);
+    if (isForced(track)) parts.additions.push('強制');
+    return written(parts);
+  }));
+}
+
+const CHANNEL_NAMES = { 1: '單聲道', 2: '立體聲', 6: '5.1 聲道', 8: '7.1 聲道' };
+function channelDetail(track) {
+  const n = track.channelsCount;
+  return Number.isInteger(n) && n > 0 ? CHANNEL_NAMES[n] || `${n} 聲道` : '';
+}
+const CODEC_FAMILIES = [[/^mp4a\.40\./, 'AAC'], [/^mp4a\.(69|6b)$/, 'MP3'], [/^ac-3$/, 'Dolby Digital'],
+  [/^ec-3$/, 'Dolby Digital Plus'], [/^ac-4(\.|$)/, 'Dolby AC-4'], [/^opus$/, 'Opus'], [/^flac$/, 'FLAC'], [/^vorbis$/, 'Vorbis']];
+function codecDetail(track) {
+  const codec = typeof track.codecs === 'string' ? track.codecs.split(',')[0].trim().toLowerCase() : '';
+  if (!codec) return '';
+  const family = CODEC_FAMILIES.find(([pattern]) => pattern.test(codec));
+  return family ? family[1] : codec.split('.')[0];
+}
+
+// One name per audio track, in order. Names that come out the same get what
+// tells the tracks apart, if Shaka reports it: the channel layout, then the
+// codec family. Only what is still the same is numbered.
+export function audioNames(tracks) {
+  const parts = tracks.map(track => describe(track, AUDIO_QUIET_ROLES));
+  for (const detail of [channelDetail, codecDetail]) {
+    const groups = new Map();
+    parts.forEach((part, i) => {
+      const name = written(part);
+      groups.set(name, [...(groups.get(name) || []), i]);
+    });
+    for (const group of groups.values()) {
+      const details = group.map(i => detail(tracks[i]));
+      if (group.length < 2 || new Set(details).size < 2) continue;
+      group.forEach((i, k) => { if (details[k]) parts[i].additions.push(details[k]); });
+    }
+  }
+  return numbered(parts.map(written));
+}
+
+// A row key for each audio track, in order. Shaka gives an audio track no id,
+// so the key is what the track says about itself, and a count among tracks
+// that say the same: it survives a new list of the same tracks, and which one
+// plays is not part of it.
+export function audioKeys(tracks) {
+  const seen = new Map();
+  return tracks.map(track => {
+    const roles = Array.isArray(track.roles) ? track.roles.map(String).sort().join(',') : '';
+    const key = [canonical(languageOf(track)), track.label || '', roles, track.channelsCount || '', track.codecs || ''].join('|');
+    seen.set(key, (seen.get(key) || 0) + 1);
+    return `${key}#${seen.get(key)}`;
   });
 }
 
@@ -154,11 +212,10 @@ export function serialisePreference(pref) {
   return JSON.stringify(out);
 }
 
-// matchText is the track a remembered choice means among tracks: the same
-// language and role, else the same language, else the same base language with
-// the role and then without. Among several of the same language a plain
-// track goes before a forced one, then the first.
-export function matchText(tracks, want) {
+// matchTier is the tracks a remembered choice means among tracks: the best
+// tier of these that has any. The same language and role, else the same
+// language, else the same base language with the role and then without.
+export function matchTier(tracks, want) {
   const wanted = { language: canonical(want.language), role: want.role || '' };
   const sameLanguage = (t, exact) => {
     const language = canonical(languageOf(t));
@@ -167,20 +224,26 @@ export function matchText(tracks, want) {
   for (const exact of [true, false]) {
     const same = tracks.filter(t => sameLanguage(t, exact));
     const inRole = same.filter(t => wantOf(t).role === wanted.role);
-    for (const candidates of [inRole, same]) {
-      const best = candidates.find(t => !isForced(t)) || candidates[0];
-      if (best) return best;
-    }
+    for (const candidates of [inRole, same]) if (candidates.length) return candidates;
   }
-  return null;
+  return [];
 }
+
+// matchText is the one track of that tier a viewer gets. Among several a plain
+// track goes before a forced one, then the first. Audio tracks are chosen by
+// the same rules.
+export function matchText(tracks, want) {
+  const candidates = matchTier(tracks, want);
+  return candidates.find(t => !isForced(t)) || candidates[0] || null;
+}
+export const matchAudio = matchText;
 
 // ── The menu ────────────────────────────────────────────────────────────────
 
 // menuModel lists the sections the viewer has something to choose in. A
-// section with nothing to choose is left out, and a menu with no section has
-// no button.
-export function menuModel({ text = [] } = {}) {
+// section with nothing to choose is left out (one audio track is no choice),
+// and a menu with no section has no button.
+export function menuModel({ text = [], audio = [] } = {}) {
   const sections = [];
   if (text.length) {
     const names = trackNames(text);
@@ -189,6 +252,13 @@ export function menuModel({ text = [] } = {}) {
       key: 'text', title: SECTION_TITLES.text,
       items: [{ label: '關閉', id: null, checked: !current },
         ...text.map((t, i) => ({ label: names[i], id: t.id, checked: t === current }))],
+    });
+  }
+  if (audio.length > 1) {
+    const names = audioNames(audio), keys = audioKeys(audio);
+    sections.push({
+      key: 'audio', title: SECTION_TITLES.audio,
+      items: audio.map((t, i) => ({ label: names[i], id: keys[i], checked: t.active === true })),
     });
   }
   return { sections };
