@@ -87,6 +87,17 @@ class Player extends Events {
   selections = [];
   tracksError = null;
   getVariantTracks() { if (this.tracksError) throw this.tracksError; return this.tracks; }
+  // Text tracks as Shaka lists them. Selecting one (or null) fires what Shaka
+  // fires, and a load or an unload leaves the text off, as Shaka does.
+  textTracks = [];
+  textSelections = [];
+  textError = null;
+  getTextTracks() { if (this.textError) throw this.textError; return this.textTracks; }
+  selectTextTrack(track) {
+    this.textSelections.push(track ? track.id : null);
+    for (const t of this.textTracks) t.active = !!track && t.id === track.id;
+    this.emit('textchanged'); this.emit('trackschanged');
+  }
   selectVariantTrack(track, clearBuffer, safeMargin) {
     this.selections.push({ track, clearBuffer, safeMargin });
   }
@@ -95,13 +106,14 @@ class Player extends Events {
   async load(url, start) {
     this.loads.push({ url, start });
     this.emit('manifestparsed');
+    for (const t of this.textTracks) t.active = false;
     await this.loadHandler(this.loads.length);
     this.video.currentTime = start ?? 0;
   }
-  async unload() { this.unloads++; this.video.pause(); }
+  async unload() { this.unloads++; this.video.pause(); for (const t of this.textTracks) t.active = false; }
   async destroy() { this.destroys++; }
 }
-async function harness(t, { live = false, source, onEvent } = {}) {
+async function harness(t, { live = false, source, onEvent, tracks } = {}) {
   const { createPlayback } = await playbackModule;
   t.mock.method(console, 'warn', () => {});
   t.mock.method(console, 'error', () => {});
@@ -110,7 +122,7 @@ async function harness(t, { live = false, source, onEvent } = {}) {
     dragging() { return this.isDragging; }, hidden() { return this.isHidden; } };
   player.live = live;
   const playback = createPlayback({
-    player, video, clock, context,
+    player, video, clock, context, ...(tracks && { tracks }),
     source: source || (async () => ({ manifestURL: '/channel/master.m3u8', drmServers: {} })),
     onEvent: event => { events.push(event); if (onEvent) onEvent(event); },
   });
@@ -450,7 +462,7 @@ function eventTarget() {
 async function pageHarness(t, {
   health = { title: 'Channel One', running: true, manifest_url: '/v1/channels/c1/manifest.m3u8', drm: { playready: false, widevine: false } },
   healthFails = false, supported = true, pip = false, real = false, deferStart = false, refusePlay = false,
-  storage = mapStorage(),
+  storage = mapStorage(), textTracks = () => [],
 } = {}) {
   const { SourceUnavailable } = await playbackModule, timeline = await timelineModule;
   const { createSurfaceTaps } = await tapsModule, { createShortcuts } = await keysModule;
@@ -556,6 +568,8 @@ async function pageHarness(t, {
         async play(hint) { calls.push(['play', hint]); if (!refusePlay) video.paused = false; return { ok: !refusePlay }; },
         seek(to) { calls.push(['seek', to]); video.currentTime = to; },
         chooseQuality(height) { calls.push(['chooseQuality', height]); },
+        chooseText(id) { calls.push(['chooseText', id]); },
+        toggleText() { calls.push(['toggleText']); },
         visibilityChanged() { calls.push(['visibilityChanged']); },
         dispose() { calls.push(['dispose']); return Promise.resolve(); },
       };
@@ -574,7 +588,7 @@ async function pageHarness(t, {
   let laterHealth;
   const answerHealth = h => { laterHealth = h; };
   const shaka = { polyfill: { installAll() {} },
-    Player: class extends Player { static isBrowserSupported() { return supported; } constructor() { super(); players.push(this); } } };
+    Player: class extends Player { static isBrowserSupported() { return supported; } constructor() { super(); players.push(this); this.textTracks = textTracks(); } } };
   const navigator = { mediaSession: { handlers: {}, setActionHandler(action, fn) { this.handlers[action] = fn; } } };
   const location = { pathname: '/player/c1', reloads: 0, reload() { this.reloads++; } };
   domHarness('player/page.js', {
@@ -938,7 +952,7 @@ test('a held key: seeks pace themselves, the volume keeps stepping, the rest act
   }
   // Separate presses are never dropped, however fast.
   assert.equal(runs('ArrowRight', false), true); assert.equal(runs('ArrowRight', false), true);
-  for (const key of [' ', 'k', 'm', 'f', 'i', 'Escape', '5']) {
+  for (const key of [' ', 'k', 'm', 'f', 'i', 'c', 'Escape', '5']) {
     assert.equal(runs(key, false), true, key); assert.equal(runs(key, true), false, key);
   }
   for (const key of ['ArrowUp', 'ArrowDown']) assert.equal(runs(key, true), true, key);
@@ -948,7 +962,7 @@ test('the shortcuts name their action, and leave keys with Ctrl, Meta or Alt to 
   const { createShortcuts } = await keysModule;
   const shortcuts = createShortcuts({ now: () => 0 });
   const names = { ' ': 'toggle', k: 'toggle', K: 'toggle', ArrowLeft: 'back', J: 'back', ArrowRight: 'forward', l: 'forward',
-    ArrowUp: 'louder', ArrowDown: 'quieter', M: 'mute', f: 'fullscreen', i: 'pip', Escape: 'closeMenu' };
+    ArrowUp: 'louder', ArrowDown: 'quieter', M: 'mute', f: 'fullscreen', i: 'pip', C: 'subtitles', Escape: 'closeMenu' };
   for (const [key, action] of Object.entries(names)) {
     assert.equal(shortcuts.read(keydown(key), noFocus).action, action, key);
     for (const mod of ['ctrlKey', 'metaKey', 'altKey']) {
@@ -1170,7 +1184,7 @@ test('each control is named for what it does now, with its shortcut in the toolt
 test('the markup names every control before any script runs, and marks what is announced', async t => {
   const html = PLAYER_HTML;
   const buttons = [...html.matchAll(/<button class="ibtn" id="([\w-]+)"([^>]*)>/g)];
-  assert.deepEqual(buttons.map(b => b[1]), ['btn-play', 'btn-back', 'btn-fwd', 'btn-live', 'btn-mute', 'qual-btn', 'btn-pip', 'btn-fs']);
+  assert.deepEqual(buttons.map(b => b[1]), ['btn-play', 'btn-back', 'btn-fwd', 'btn-live', 'btn-mute', 'trk-btn', 'qual-btn', 'btn-pip', 'btn-fs']);
   const names = {};
   for (const [, id, attrs] of buttons) {
     const label = attrs.match(/aria-label="([^"]+)"/), title = attrs.match(/title="([^"]+)"/);
@@ -1180,7 +1194,7 @@ test('the markup names every control before any script runs, and marks what is a
   assert.deepEqual(names, {
     'btn-play': ['播放', '播放 (Space / K)'], 'btn-back': ['倒退 10 秒', '倒退 10 秒 (← / J)'],
     'btn-fwd': ['快轉 10 秒', '快轉 10 秒 (→ / L)'], 'btn-live': ['直播中', '直播中'],
-    'btn-mute': ['靜音', '靜音 (M)'], 'qual-btn': ['畫質選單', '畫質'],
+    'btn-mute': ['靜音', '靜音 (M)'], 'trk-btn': ['字幕與音軌', '字幕與音軌'], 'qual-btn': ['畫質選單', '畫質'],
     'btn-pip': ['子母畫面', '子母畫面 (I)'], 'btn-fs': ['全螢幕', '全螢幕 (F)'],
   });
   // The seek buttons say what the seek toast says.
@@ -2247,4 +2261,614 @@ test('the quality menu moves its focus with the arrow keys and wraps, and Escape
   assert.equal(at(), 1);
   const tab = key('Tab');
   assert.deepEqual([menu.classList.contains('open'), tab.defaultPrevented, pg.document.activeElement], [false, false, item]);
+});
+
+// ── Subtitles: the Track preference and the tracks menu ─────────────────────
+// tracks.mjs is pure: tracks in, names, preference and menu out.
+const tracksModule = import('./static/player/tracks.mjs');
+const textTrack = (id, language, more = {}) => ({
+  id, language, label: null, kind: 'subtitle', roles: ['subtitle'], forced: false, active: false,
+  primary: false, mimeType: 'text/vtt', codecs: null, ...more,
+});
+const namesOf = async (...tracks) => (await tracksModule).trackNames(tracks);
+const nameOf = async track => (await namesOf(track))[0];
+
+test('a track is named by its language in Traditional Chinese, with what the origin adds in full-width parentheses', async () => {
+  // The language alone: a plain subtitle or main role, and an empty label, add nothing.
+  assert.equal(await nameOf(textTrack(1, 'en')), '英文');
+  assert.equal(await nameOf(textTrack(1, 'ja', { roles: ['main'], kind: '' })), '日文');
+  assert.equal(await nameOf(textTrack(1, 'ja', { roles: [], kind: null, label: '' })), '日文');
+  assert.equal(await nameOf(textTrack(1, 'en-US')), '英文（美國）');
+  // Odd casing is the playlist's, not the viewer's.
+  for (const code of ['zh-HANT', 'zh-hant', 'zh-Hant']) assert.equal(await nameOf(textTrack(1, code)), '繁體中文', code);
+  // A label that only restates the language adds nothing: its English name, its
+  // Traditional Chinese name, its own name, or the code, in any case.
+  for (const [language, label] of [['en', 'English'], ['en', ' english '], ['en', '英文'], ['ja', 'Japanese'], ['ja', '日本語'],
+    ['zh-HANT', 'Traditional Chinese'], ['zh-HANT', '繁體中文'], ['en', 'EN'], ['en-US', 'en-us'], ['en-US', 'English'], ['ja', 'ja']]) {
+    assert.equal(await nameOf(textTrack(1, language, { label })), (await nameOf(textTrack(1, language))), `${language} / ${label}`);
+  }
+  // One that says more is shown.
+  assert.equal(await nameOf(textTrack(1, 'en', { label: 'English (Commentary)' })), '英文（English (Commentary)）');
+  assert.equal(await nameOf(textTrack(1, 'en', { label: 'Director\'s cut' })), '英文（Director\'s cut）');
+  // Roles and kinds, in the viewer's words; a role the table lacks is shown as it came.
+  for (const [role, said] of [['caption', '隱藏式字幕'], ['commentary', '解說'], ['description', '口述影像'], ['dub', '配音'], ['alternate', 'alternate']]) {
+    assert.equal(await nameOf(textTrack(1, 'en', { roles: [role] })), `英文（${said}）`, role);
+  }
+  assert.equal(await nameOf(textTrack(1, 'en', { roles: [], kind: 'caption' })), '英文（隱藏式字幕）', 'the kind says it when no role does');
+  assert.equal(await nameOf(textTrack(1, 'en', { roles: ['subtitle', 'caption'], kind: 'caption' })), '英文（隱藏式字幕）', 'said once');
+  // Several additions share one pair of parentheses; the label comes first.
+  assert.equal(await nameOf(textTrack(1, 'en', { label: 'Kids', roles: ['subtitle', 'caption', 'commentary'] })), '英文（Kids、隱藏式字幕、解說）');
+  // Forced comes last, from the flag or from the role or kind.
+  assert.equal(await nameOf(textTrack(1, 'en', { forced: true })), '英文（強制）');
+  assert.equal(await nameOf(textTrack(1, 'en', { roles: ['forced-subtitle'] })), '英文（強制）');
+  assert.equal(await nameOf(textTrack(1, 'en', { roles: [], kind: 'forced' })), '英文（強制）');
+  assert.equal(await nameOf(textTrack(1, 'en', { forced: true, label: 'Kids', roles: ['caption', 'forced-subtitle'] })), '英文（Kids、隱藏式字幕、強制）');
+  // No usable language.
+  for (const language of [undefined, null, '', 'und', 'UND']) {
+    assert.equal(await nameOf(textTrack(1, language)), '未知語言', String(language));
+  }
+  assert.equal(await nameOf(textTrack(1, 'und', { roles: ['commentary'] })), '未知語言（解說）');
+  // Without a name for the code, the code itself.
+  assert.equal(await nameOf(textTrack(1, 'xx')), 'xx');
+});
+
+test('tracks whose names come out the same are numbered in order, and the others are not', async () => {
+  assert.deepEqual(await namesOf(textTrack(1, 'ja'), textTrack(2, 'en'), textTrack(3, 'ja')), ['日文 1', '英文', '日文 2']);
+  assert.deepEqual(await namesOf(textTrack(1, 'ja'), textTrack(2, 'ja', { roles: ['commentary'] })), ['日文', '日文（解說）']);
+  assert.deepEqual(await namesOf(textTrack(1, 'ja', { roles: ['commentary'] }), textTrack(2, 'ja', { roles: ['commentary'] }), textTrack(3, 'ja', { roles: ['commentary'] })),
+    ['日文（解說） 1', '日文（解說） 2', '日文（解說） 3']);
+  assert.deepEqual(await namesOf(textTrack(1, null), textTrack(2, 'und')), ['未知語言 1', '未知語言 2']);
+  assert.deepEqual(await namesOf(), []);
+});
+
+test('without Intl.DisplayNames, or when it only hands the code back, the code is shown', async t => {
+  const real = Intl.DisplayNames;
+  t.after(() => { Intl.DisplayNames = real; });
+  Intl.DisplayNames = undefined;
+  assert.equal(await nameOf(textTrack(1, 'en')), 'en');
+  assert.equal(await nameOf(textTrack(1, 'zh-HANT', { label: 'Traditional Chinese' })), 'zh-HANT（Traditional Chinese）');
+  Intl.DisplayNames = class { of(code) { return code; } };
+  assert.equal(await nameOf(textTrack(1, 'ja')), 'ja');
+  Intl.DisplayNames = class { of() { throw new RangeError('invalid_argument'); } };
+  assert.equal(await nameOf(textTrack(1, 'ja')), 'ja');
+});
+
+test('the Track preference reads and writes one JSON value, and anything it cannot read is no preference', async () => {
+  const { parsePreference, serialisePreference } = await tracksModule;
+  const en = { language: 'en', role: 'subtitle' };
+  assert.deepEqual(parsePreference('{"text":{"language":"en","role":"subtitle"}}'), { text: en });
+  assert.deepEqual(parsePreference('{"text":"off","textOn":{"language":"ja","role":"subtitle"}}'),
+    { text: 'off', textOn: { language: 'ja', role: 'subtitle' } });
+  // The audio half belongs to a later piece; it is read and handed back untouched.
+  assert.deepEqual(parsePreference('{"text":"off","audio":{"language":"ja","role":"alternate"}}'),
+    { text: 'off', audio: { language: 'ja', role: 'alternate' } });
+  assert.deepEqual(parsePreference('{"audio":{"language":"ja","role":""}}'), { audio: { language: 'ja', role: '' } });
+  // A missing role is an empty one; unknown keys are ignored.
+  assert.deepEqual(parsePreference('{"text":{"language":"en"},"other":1}'), { text: { language: 'en', role: '' } });
+  // No preference, or one that cannot be read: nothing, and never an exception.
+  for (const raw of [null, undefined, '', 'not json', '{', 'null', '[]', '"off"', '7', 'true', '{}',
+    '{"text":7}', '{"text":"on"}', '{"text":null}', '{"text":[]}', '{"text":{}}', '{"text":{"language":""}}',
+    '{"text":{"language":7,"role":"x"}}', '{"text":{"language":"en","role":7}}', '{"audio":"off"}', '{"audio":{"language":""}}']) {
+    assert.deepEqual(parsePreference(raw), {}, String(raw));
+  }
+  // A bad half does not spoil the good one.
+  assert.deepEqual(parsePreference('{"text":7,"audio":{"language":"ja","role":"alternate"}}'), { audio: { language: 'ja', role: 'alternate' } });
+  // Writing gives back what reading takes, and leaves out what is not set.
+  for (const pref of [{ text: en }, { text: 'off' }, { text: 'off', textOn: en }, { text: en, textOn: en, audio: { language: 'ja', role: '' } }, {}]) {
+    assert.deepEqual(parsePreference(serialisePreference(pref)), pref);
+  }
+  assert.equal(serialisePreference({ text: 'off' }), '{"text":"off"}');
+  assert.equal(serialisePreference({ text: undefined, textOn: en }), '{"textOn":{"language":"en","role":"subtitle"}}');
+});
+
+test('a Track preference means the track with its language and role, else its language, else its base language', async () => {
+  const { matchText, wantOf } = await tracksModule;
+  const find = (tracks, want) => matchText(tracks, want)?.id ?? null;
+  const want = (language, role = 'subtitle') => ({ language, role });
+  const en = textTrack(1, 'en'), ja = textTrack(2, 'ja'), enCommentary = textTrack(3, 'en', { roles: ['commentary'] });
+  // Language and role come first, whatever the order.
+  assert.equal(find([en, enCommentary], want('en', 'commentary')), 3);
+  assert.equal(find([enCommentary, en], want('en', 'subtitle')), 1);
+  // Else the language alone: the first, and a plain one before a forced one.
+  assert.equal(find([ja, en, enCommentary], want('en', 'caption')), 1);
+  const forced = textTrack(4, 'en', { forced: true });
+  assert.equal(find([forced, enCommentary], want('en', 'caption')), 3, 'not the forced one while another will do');
+  assert.equal(find([forced], want('en', 'caption')), 4, 'the forced one when it is all there is');
+  assert.equal(find([forced, en], want('en', 'forced')), 4);
+  // Case does not matter, and neither does how the playlist wrote the script.
+  assert.equal(find([textTrack(5, 'zh-HANT')], want('zh-Hant')), 5);
+  assert.equal(find([textTrack(5, 'zh-Hant')], want('ZH-hant')), 5);
+  // An exact language beats a base one, in either direction.
+  const enUS = textTrack(6, 'en-US');
+  assert.equal(find([enUS, en], want('en')), 1);
+  assert.equal(find([en, enUS], want('en-US')), 6);
+  // A base language is used when there is no exact one: en-US finds a stored en and the reverse.
+  assert.equal(find([ja, enUS], want('en')), 6);
+  assert.equal(find([ja, en], want('en-GB')), 1);
+  assert.equal(find([textTrack(7, 'en-GB'), textTrack(8, 'en-US', { roles: ['commentary'] })], want('en-AU', 'commentary')), 8, 'role still counts among the base matches');
+  // Another language, or none: nothing.
+  assert.equal(find([ja, en], want('fr')), null);
+  assert.equal(find([ja, en], want('zh-Hant')), null);
+  assert.equal(find([], want('en')), null);
+  assert.equal(find([textTrack(9, null)], want('en')), null);
+  assert.equal(find([textTrack(9, null)], want('und')), 9, 'a track with no language is und');
+  // What a track is remembered as.
+  assert.deepEqual(wantOf(textTrack(1, 'zh-HANT')), { language: 'zh-HANT', role: 'subtitle' });
+  assert.deepEqual(wantOf(textTrack(1, 'en', { roles: ['commentary', 'subtitle'] })), { language: 'en', role: 'commentary' });
+  assert.deepEqual(wantOf(textTrack(1, 'en', { roles: [], kind: 'caption' })), { language: 'en', role: 'caption' });
+  assert.deepEqual(wantOf(textTrack(1, 'en', { roles: [], kind: null })), { language: 'en', role: '' });
+  assert.deepEqual(wantOf(textTrack(1, 'en', { forced: true })), { language: 'en', role: 'forced' });
+  assert.deepEqual(wantOf(textTrack(1, null)), { language: 'und', role: 'subtitle' });
+});
+
+test('the tracks menu has a 字幕 section with 關閉 first and the current track checked, and no section with nothing to choose', async () => {
+  const { menuModel } = await tracksModule;
+  assert.deepEqual(menuModel({ text: [] }), { sections: [] });
+  assert.deepEqual(menuModel({}), { sections: [] });
+  const tracks = [textTrack(10, 'en'), textTrack(12, 'ja', { roles: ['commentary'] }), textTrack(14, 'zh-HANT', { forced: true })];
+  assert.deepEqual(menuModel({ text: tracks }), { sections: [{ key: 'text', title: '字幕', items: [
+    { label: '關閉', id: null, checked: true },
+    { label: '英文', id: 10, checked: false },
+    { label: '日文（解說）', id: 12, checked: false },
+    { label: '繁體中文（強制）', id: 14, checked: false },
+  ] }] });
+  const second = tracks.map(t => ({ ...t, active: t.id === 12 }));
+  assert.deepEqual(menuModel({ text: second }).sections[0].items.map(i => i.checked), [false, false, true, false]);
+  // One track is still a choice: it or off.
+  assert.equal(menuModel({ text: [textTrack(1, 'en')] }).sections[0].items.length, 2);
+  // Names are numbered across the section.
+  assert.deepEqual(menuModel({ text: [textTrack(1, 'ja'), textTrack(2, 'ja')] }).sections[0].items.map(i => i.label), ['關閉', '日文 1', '日文 2']);
+});
+
+// Through createPlayback on the fake Shaka: the choice is Playback's, kept
+// across reloads and Period changes, and the page gets a view of the menu.
+const TKEY = 'sluice.player.tracks';
+const EN = { language: 'en', role: 'subtitle' }, JA = { language: 'ja', role: 'subtitle' };
+const subtitleTracks = () => [textTrack(10, 'en', { primary: true }), textTrack(12, 'ja'), textTrack(14, 'zh-HANT', { forced: true })];
+// Shaka 5.3.7 streams HLS text only if a track was on when the load began: one
+// chosen later gets no cues. A load that ends with the text off therefore turns the
+// first track on and off again in the same tick.
+const PRIMED = [10, null];
+const trackEvents = h => h.events.filter(e => e.type === 'tracks');
+const activeText = h => h.player.textTracks.find(t => t.active)?.id ?? null;
+const storedTracks = storage => JSON.parse(storage.getItem(TKEY));
+async function textHarness(t, { tracks = subtitleTracks(), stored, storage = mapStorage(stored === undefined ? {} : { [TKEY]: stored }) } = {}) {
+  const h = await harness(t, { tracks: { storage, key: TKEY } });
+  h.player.textTracks = tracks;
+  h.storage = storage;
+  return h;
+}
+
+test('subtitles are off by default, also when the origin marks a track as the default or forced one', async t => {
+  const h = await textHarness(t);
+  await h.playback.start();
+  assert.equal(activeText(h), null);
+  assert.deepEqual(h.player.textSelections, PRIMED);
+  const view = trackEvents(h).at(-1).view;
+  assert.deepEqual(view.sections[0].items.map(i => [i.label, i.checked]), [['關閉', true], ['英文', false], ['日文', false], ['繁體中文（強制）', false]]);
+  // The view reaches the page before loaded does.
+  const types = h.events.map(e => e.type);
+  assert.ok(types.indexOf('tracks') >= 0 && types.indexOf('tracks') < types.indexOf('loaded'));
+  assert.equal(h.storage.map.size, 0, 'nothing is saved before the viewer chooses');
+});
+
+test('a channel without subtitles gives an empty view and nothing else', async t => {
+  const h = await textHarness(t, { tracks: [] });
+  await h.playback.start();
+  assert.deepEqual(trackEvents(h).at(-1).view, { sections: [] });
+  assert.deepEqual(h.player.textSelections, []);
+});
+
+test('choosing a track or off selects it and remembers the language, the role, and the last track on', async t => {
+  const h = await textHarness(t);
+  await h.playback.start();
+  h.playback.chooseText(12);
+  assert.deepEqual([activeText(h), h.player.textSelections], [12, [...PRIMED, 12]]);
+  assert.deepEqual(storedTracks(h.storage), { text: JA, textOn: JA });
+  assert.deepEqual(trackEvents(h).at(-1).view.sections[0].items.map(i => i.checked), [false, false, true, false]);
+  h.playback.chooseText(null);
+  assert.deepEqual([activeText(h), h.player.textSelections], [null, [...PRIMED, 12, null]]);
+  assert.deepEqual(storedTracks(h.storage), { text: 'off', textOn: JA }, 'off is remembered, and so is what was on');
+  assert.deepEqual(trackEvents(h).at(-1).view.sections[0].items.map(i => i.checked), [true, false, false, false]);
+  // A track that is gone is not chosen.
+  h.playback.chooseText(99);
+  assert.deepEqual(h.player.textSelections, [...PRIMED, 12, null]);
+  assert.deepEqual(storedTracks(h.storage), { text: 'off', textOn: JA });
+});
+
+test('a remembered choice is applied when the first load is over, and a remembered off keeps everything off', async t => {
+  const h = await textHarness(t, { stored: JSON.stringify({ text: EN }) });
+  await h.playback.start();
+  assert.equal(activeText(h), 10);
+  assert.equal(trackEvents(h).at(-1).view.sections[0].items[1].checked, true);
+  const types = h.events.map(e => e.type);
+  assert.ok(types.indexOf('tracks') < types.indexOf('loaded'));
+  const off = await textHarness(t, { stored: JSON.stringify({ text: 'off', textOn: EN }) });
+  await off.playback.start();
+  assert.deepEqual([activeText(off), off.player.textSelections], [null, PRIMED]);
+  // zh-Hant is what the viewer chose elsewhere; this channel calls it zh-HANT.
+  const casing = await textHarness(t, { stored: JSON.stringify({ text: { language: 'zh-Hant', role: 'subtitle' } }) });
+  await casing.playback.start();
+  assert.equal(activeText(casing), 14);
+});
+
+test('a remembered language this channel lacks leaves subtitles off and the stored choice as it was', async t => {
+  const stored = JSON.stringify({ text: { language: 'fr', role: 'subtitle' }, textOn: { language: 'fr', role: 'subtitle' } });
+  const h = await textHarness(t, { stored });
+  const writes = [];
+  const setItem = h.storage.setItem;
+  h.storage.setItem = (k, v) => { writes.push(k); setItem(k, v); };
+  await h.playback.start();
+  h.player.emit('trackschanged');
+  assert.deepEqual([activeText(h), h.player.textSelections, writes, h.storage.getItem(TKEY)], [null, PRIMED, [], stored]);
+});
+
+test('the choice survives a recovery reload, and the reload does not select anything before it is loaded', async t => {
+  const h = await textHarness(t);
+  await h.playback.start();
+  h.playback.chooseText(12);
+  const during = [];
+  // Shaka announces the tracks while the load is still under way.
+  h.player.loadHandler = async () => { h.player.emit('trackschanged'); during.push([activeText(h), h.player.textSelections.length]); };
+  h.player.emit('error', { severity: 2 });
+  await h.clock.advance(1000);
+  assert.equal(h.player.loads.length, 2);
+  assert.deepEqual(during, [[null, 3]]);
+  assert.deepEqual([activeText(h), h.player.textSelections], [12, [...PRIMED, 12, 12]]);
+  assert.equal(trackEvents(h).at(-1).view.sections[0].items[2].checked, true);
+  // Off survives it too, even though Shaka's own state after a load is off.
+  h.playback.chooseText(null);
+  h.player.emit('error', { severity: 2 });
+  await h.clock.advance(1000);
+  assert.deepEqual([h.player.loads.length, activeText(h)], [3, null]);
+  assert.deepEqual(h.player.textSelections.slice(-2), PRIMED, 'the new load is primed again');
+});
+
+test('the choice follows a Period change to tracks with other ids, and returns when the language does', async t => {
+  const h = await textHarness(t);
+  await h.playback.start();
+  h.playback.chooseText(12);
+  // The new Period: the same languages, new ids, and the text is off again.
+  h.player.textTracks = [textTrack(20, 'en'), textTrack(22, 'ja'), textTrack(24, 'zh-HANT')];
+  h.player.emit('trackschanged');
+  assert.equal(activeText(h), 22);
+  assert.equal(trackEvents(h).at(-1).view.sections[0].items[2].checked, true);
+  // A Period without subtitles: no section, nothing selected, the choice kept.
+  h.player.textTracks = [];
+  h.player.emit('trackschanged');
+  assert.deepEqual(trackEvents(h).at(-1).view, { sections: [] });
+  assert.deepEqual(storedTracks(h.storage), { text: JA, textOn: JA });
+  h.player.textTracks = [textTrack(30, 'ja')];
+  h.player.emit('trackschanged');
+  assert.equal(activeText(h), 30);
+  // Shaka turning something on by itself is undone: off is the default and the choice.
+  const off = await textHarness(t);
+  await off.playback.start();
+  off.player.textTracks = [textTrack(40, 'en', { active: true })];
+  off.player.emit('trackschanged');
+  assert.deepEqual([activeText(off), off.player.textSelections], [null, [...PRIMED, null]]);
+});
+
+test('a quality change leaves the subtitles alone', async t => {
+  const h = await textHarness(t);
+  h.player.tracks = ladder();
+  await h.playback.start();
+  h.playback.chooseText(10);
+  h.playback.chooseQuality(1080);
+  h.player.emit('variantchanged'); h.player.emit('adaptation');
+  assert.deepEqual([activeText(h), h.player.textSelections], [10, [...PRIMED, 10]]);
+});
+
+test('C turns subtitles on with the remembered language, else the first track, and off again; it says what it did', async t => {
+  const toasts = h => h.events.filter(e => e.type === 'toast').map(e => e.message);
+  const h = await textHarness(t, { stored: JSON.stringify({ text: 'off', textOn: JA }) });
+  await h.playback.start();
+  h.playback.toggleText();
+  assert.equal(activeText(h), 12, 'the language that was last on');
+  h.playback.toggleText();
+  assert.equal(activeText(h), null);
+  assert.deepEqual(storedTracks(h.storage), { text: 'off', textOn: JA });
+  h.playback.toggleText();
+  assert.equal(activeText(h), 12);
+  assert.deepEqual(toasts(h), ['字幕：日文', '字幕：關閉', '字幕：日文']);
+  // No remembered language, or one the channel lacks: the first track, which is then the choice.
+  for (const stored of [undefined, JSON.stringify({ text: 'off', textOn: { language: 'fr', role: '' } }), 'not json']) {
+    const g = await textHarness(t, { stored });
+    await g.playback.start();
+    g.playback.toggleText();
+    assert.equal(activeText(g), 10, String(stored));
+    assert.deepEqual(storedTracks(g.storage), { text: EN, textOn: EN });
+  }
+  // Pressing C while a track is on turns it off, whichever track it is.
+  const on = await textHarness(t, { stored: JSON.stringify({ text: EN }) });
+  await on.playback.start();
+  on.playback.toggleText();
+  assert.equal(activeText(on), null);
+});
+
+test('C on a channel without subtitles says so, and does nothing before the channel has loaded or after the page is gone', async t => {
+  const h = await textHarness(t, { tracks: [] });
+  const started = h.playback.start();
+  h.playback.toggleText();
+  await started;
+  assert.deepEqual(h.events.filter(e => e.type === 'toast'), [], 'not loaded yet: nothing to say');
+  h.playback.toggleText();
+  assert.equal(h.events.findLast(e => e.type === 'toast').message, '此頻道沒有字幕');
+  assert.deepEqual(h.player.textSelections, []);
+  await h.playback.dispose();
+  const count = h.events.length;
+  h.playback.toggleText(); h.playback.chooseText(null);
+  assert.equal(h.events.length, count);
+});
+
+test('a storage that throws, or none, still lets the choice live through a reload', async t => {
+  const broken = { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('full'); }, removeItem() { throw new Error('blocked'); } };
+  for (const storage of [broken, null]) {
+    const h = await textHarness(t, { storage });
+    await h.playback.start();
+    h.playback.chooseText(12);
+    h.player.emit('error', { severity: 2 });
+    await h.clock.advance(1000);
+    assert.equal(activeText(h), 12);
+  }
+  // No tracks option at all: the choice still works.
+  const bare = await harness(t);
+  bare.player.textTracks = subtitleTracks();
+  await bare.playback.start();
+  bare.playback.chooseText(10);
+  assert.equal(activeText(bare), 10);
+});
+
+test('the audio half of the Track preference is kept when the text choice is saved', async t => {
+  const audio = { language: 'ja', role: 'alternate' };
+  const h = await textHarness(t, { stored: JSON.stringify({ text: EN, audio }) });
+  await h.playback.start();
+  h.playback.chooseText(12);
+  assert.deepEqual(storedTracks(h.storage), { text: JA, textOn: JA, audio });
+});
+
+test('text tracks that cannot be read give no view and no exception, and the player events that change the view produce one, until dispose', async t => {
+  const h = await textHarness(t);
+  await h.playback.start();
+  for (const type of ['trackschanged', 'textchanged']) {
+    const before = trackEvents(h).length;
+    h.player.emit(type);
+    assert.equal(trackEvents(h).length, before + 1, type);
+  }
+  h.player.textError = new Error('no manifest');
+  const before = h.events.length;
+  h.player.emit('trackschanged'); h.playback.toggleText(); h.playback.chooseText(10);
+  assert.equal(h.events.filter(e => e.type === 'tracks').length, trackEvents(h).length);
+  assert.deepEqual(h.events.slice(before).filter(e => e.type === 'tracks'), []);
+  h.player.textError = null;
+  await h.playback.dispose();
+  const after = trackEvents(h).length;
+  h.player.emit('trackschanged'); h.player.emit('textchanged');
+  assert.equal(trackEvents(h).length, after);
+});
+
+// ── The page: the tracks button and menu, and the C key ─────────────────────
+const tracksView = items => ({ sections: [{ key: 'text', title: '字幕', items }] });
+const SUBS = [{ label: '關閉', id: null, checked: true }, { label: '英文', id: 10, checked: false }, { label: '日文', id: 12, checked: false }];
+const rowsOf = pg => pg.el('trk-menu').querySelectorAll('.qi');
+const trackPage = async (t, more) => {
+  const pg = await pageHarness(t, more);
+  pg.playback.emit({ type: 'tracks', view: tracksView(SUBS) });
+  return pg;
+};
+const isOpen = (pg, id) => pg.el(id).classList.contains('open');
+
+test('the tracks button is there only while the stream has a track to choose, and the menu lists 關閉 and the tracks with the current one checked', async t => {
+  const pg = await pageHarness(t);
+  const wrap = pg.el('trk-wrap'), button = pg.el('trk-btn');
+  assert.equal(wrap.style.display, 'none', 'hidden before any track is known');
+  pg.playback.emit({ type: 'tracks', view: { sections: [] } });
+  assert.equal(wrap.style.display, 'none');
+  pg.playback.emit({ type: 'tracks', view: tracksView(SUBS) });
+  assert.equal(wrap.style.display, '');
+  assert.deepEqual([button.getAttribute('aria-haspopup'), button.getAttribute('aria-expanded')], ['menu', 'false']);
+  assert.equal(pg.el('trk-menu').getAttribute('role'), 'menu');
+  const rows = rowsOf(pg);
+  assert.deepEqual(rows.map(r => r.firstElementChild.textContent), ['關閉', '英文', '日文']);
+  assert.deepEqual(rows.map(r => r.getAttribute('role')), Array(3).fill('menuitemradio'));
+  assert.deepEqual(rows.map(r => r.getAttribute('aria-checked')), ['true', 'false', 'false']);
+  assert.deepEqual(rows.map(r => r.classList.contains('active')), [true, false, false]);
+  assert.deepEqual(rows.map(r => r.tabIndex), [0, -1, -1]);
+  // The section has its title, and its rows are in a group of that name.
+  const group = pg.el('trk-menu').children[0];
+  assert.deepEqual([group.getAttribute('role'), group.getAttribute('aria-label')], ['group', '字幕']);
+  // Choosing another track checks it.
+  pg.playback.emit({ type: 'tracks', view: tracksView(SUBS.map(i => ({ ...i, checked: i.id === 12 }))) });
+  assert.deepEqual(rowsOf(pg).map(r => r.getAttribute('aria-checked')), ['false', 'false', 'true']);
+  assert.equal(rowsOf(pg)[2], rows[2], 'the same buttons, so the focus is not lost');
+  // The names are the origin's words: shown as text, never as markup.
+  pg.playback.emit({ type: 'tracks', view: tracksView([SUBS[0], { label: '<img src=x onerror=alert(1)>', id: 3, checked: false }]) });
+  assert.equal(rowsOf(pg)[1].firstElementChild.textContent, '<img src=x onerror=alert(1)>');
+  assert.equal(rowsOf(pg)[1].children.length, 2);
+  assert.equal(rowsOf(pg)[1].firstElementChild.children.length, 0, 'no element came out of the name');
+  // Gone again: the button goes, and with a channel that has none nothing was ever there.
+  pg.playback.emit({ type: 'tracks', view: { sections: [] } });
+  assert.equal(wrap.style.display, 'none');
+});
+
+test('choosing a row asks playback for that track or for off, closes the menu, and puts the focus back on the button', async t => {
+  const pg = await trackPage(t), button = pg.el('trk-btn');
+  for (const [index, id] of [[1, 10], [0, null], [2, 12]]) {
+    pg.fire(button, 'click');
+    assert.equal(isOpen(pg, 'trk-menu'), true);
+    assert.equal(button.getAttribute('aria-expanded'), 'true');
+    assert.equal(pg.el('trk-menu').getAttribute('aria-hidden'), 'false');
+    pg.fire(rowsOf(pg)[index], 'click');
+    assert.deepEqual(pg.playback.calls.filter(c => c[0] === 'chooseText').at(-1), ['chooseText', id]);
+    assert.deepEqual([isOpen(pg, 'trk-menu'), button.getAttribute('aria-expanded'), pg.el('trk-menu').getAttribute('aria-hidden'), pg.document.activeElement], [false, 'false', 'true', button]);
+  }
+  assert.equal(pg.playback.calls.filter(c => c[0] === 'chooseText').length, 3);
+});
+
+test('the tracks menu moves its focus with the arrow keys and wraps, and Escape and Tab close it', async t => {
+  const pg = await trackPage(t), menu = pg.el('trk-menu'), button = pg.el('trk-btn');
+  pg.playback.emit({ type: 'tracks', view: tracksView(SUBS.map(i => ({ ...i, checked: i.id === 10 }))) });
+  const at = () => rowsOf(pg).indexOf(pg.document.activeElement);
+  const key = (name, target = pg.document.activeElement) => pg.fire(target, 'keydown', keydown(name));
+  assert.equal(pg.fire(button, 'keydown', keydown('ArrowDown')).defaultPrevented, true);
+  assert.equal(isOpen(pg, 'trk-menu'), true);
+  pg.runFrames();
+  assert.equal(at(), 1, 'the checked row');
+  key('ArrowDown'); assert.equal(at(), 2);
+  key('ArrowDown'); assert.equal(at(), 0);
+  key('ArrowUp'); assert.equal(at(), 2);
+  key('Home'); assert.equal(at(), 0);
+  key('End'); assert.equal(at(), 2);
+  key('Escape');
+  assert.deepEqual([isOpen(pg, 'trk-menu'), pg.document.activeElement], [false, button]);
+  for (const open of ['Enter', 'ArrowUp']) {
+    pg.fire(button, 'keydown', keydown(open));
+    assert.equal(isOpen(pg, 'trk-menu'), true, open);
+    pg.fire(button, 'keydown', keydown('Escape'));
+    assert.equal(isOpen(pg, 'trk-menu'), false, open);
+  }
+  pg.fire(button, 'keydown', keydown('Enter')); pg.runFrames();
+  const row = pg.document.activeElement;
+  const tab = key('Tab');
+  assert.deepEqual([isOpen(pg, 'trk-menu'), tab.defaultPrevented, pg.document.activeElement], [false, false, row]);
+  // Space opens it for a viewer who walked to the button with Tab, and not after a mouse click.
+  for (const tabbed of [false, true]) {
+    const p = await trackPage(t);
+    if (tabbed) p.fire(p.el('wrap'), 'keydown', keydown('Tab'));
+    p.fire('trk-btn', 'keydown', keydown(' '));
+    assert.equal(isOpen(p, 'trk-menu'), tabbed);
+  }
+  // A row is chosen with Space however the menu was opened.
+  const p = await trackPage(t);
+  p.fire('trk-btn', 'click');
+  const space = p.fire(rowsOf(p)[1], 'keydown', keydown(' '));
+  assert.equal(space.defaultPrevented, false);
+  assert.deepEqual(p.playback.calls.filter(c => c[0] === 'play' || c[0] === 'toggleText'), []);
+});
+
+test('the quality menu and the tracks menu are never open together, and a click anywhere else closes either', async t => {
+  const pg = await trackPage(t);
+  pg.fire('qual-btn', 'click');
+  assert.deepEqual([isOpen(pg, 'qual-menu'), isOpen(pg, 'trk-menu')], [true, false]);
+  pg.fire('trk-btn', 'click');
+  assert.deepEqual([isOpen(pg, 'qual-menu'), isOpen(pg, 'trk-menu')], [false, true]);
+  assert.equal(pg.el('qual-btn').getAttribute('aria-expanded'), 'false');
+  pg.fire('qual-btn', 'keydown', keydown('Enter'));
+  assert.deepEqual([isOpen(pg, 'qual-menu'), isOpen(pg, 'trk-menu')], [true, false]);
+  assert.equal(pg.el('trk-btn').getAttribute('aria-expanded'), 'false');
+  pg.fire('trk-btn', 'keydown', keydown('ArrowDown'));
+  assert.deepEqual([isOpen(pg, 'qual-menu'), isOpen(pg, 'trk-menu')], [false, true]);
+  // A click inside the menu is not a click outside it.
+  pg.fire(pg.el('trk-menu'), 'click');
+  assert.equal(isOpen(pg, 'trk-menu'), true);
+  pg.fire(pg.document, 'click');
+  assert.equal(isOpen(pg, 'trk-menu'), false);
+  // Escape from anywhere closes whichever is open.
+  pg.fire('trk-btn', 'click');
+  pg.fire(pg.el('wrap'), 'keydown', keydown('Escape'));
+  assert.equal(isOpen(pg, 'trk-menu'), false);
+  // A recovery closes it too.
+  pg.fire('trk-btn', 'click');
+  pg.playback.emit({ type: 'recovering' });
+  assert.equal(isOpen(pg, 'trk-menu'), false);
+});
+
+test('an open tracks menu keeps the controls, closing it starts the 3 seconds again, and a click on the video only closes it', async t => {
+  const pg = await playingPage(t);
+  pg.playback.emit({ type: 'tracks', view: tracksView(SUBS) });
+  pg.el('wrap').clientWidth = 1000;
+  pg.fire('trk-btn', 'click');
+  pg.mouseMove();
+  await pg.clock.advance(10000);
+  assert.deepEqual(pg.look(), SHOWN);
+  pg.fire(pg.document, 'click');
+  await pg.clock.advance(2999);
+  assert.deepEqual(pg.look(), SHOWN);
+  await pg.clock.advance(1);
+  assert.deepEqual(pg.look(), HIDDEN);
+  pg.mouseMove();
+  pg.fire('trk-btn', 'click');
+  pg.fire(pg.video, 'click', { clientX: 900 });
+  await pg.clock.advance(5000);
+  assert.equal(isOpen(pg, 'trk-menu'), false);
+  assert.deepEqual([pg.playback.plays().length + pg.video.pauses, pg.playback.seeks()], [0, []]);
+});
+
+test('tracks that go away close an open menu and take the button with them; the same ones coming back keep the focus in the menu', async t => {
+  const pg = await trackPage(t), button = pg.el('trk-btn');
+  pg.fire(button, 'click');
+  pg.fire(button, 'keydown', keydown('ArrowDown')); pg.runFrames();
+  assert.ok(rowsOf(pg).includes(pg.document.activeElement));
+  // Another list in the open menu: rows rebuilt, the focus goes back inside it.
+  pg.playback.emit({ type: 'tracks', view: tracksView([SUBS[0], { label: '法文', id: 20, checked: false }]) });
+  assert.equal(isOpen(pg, 'trk-menu'), true);
+  assert.ok(rowsOf(pg).includes(pg.document.activeElement), 'the focus is on a row of the new list');
+  // The Period has no subtitles: the menu closes, the button goes, and the focus is not left on it.
+  pg.playback.emit({ type: 'tracks', view: { sections: [] } });
+  assert.deepEqual([isOpen(pg, 'trk-menu'), pg.el('trk-wrap').style.display, button.getAttribute('aria-expanded')], [false, 'none', 'false']);
+  assert.equal(pg.document.activeElement, pg.el('qual-btn'));
+  // Without the focus in the menu, the focus is not touched.
+  pg.playback.emit({ type: 'tracks', view: tracksView(SUBS) });
+  pg.el('btn-fs').focus();
+  pg.playback.emit({ type: 'tracks', view: { sections: [] } });
+  assert.equal(pg.document.activeElement, pg.el('btn-fs'));
+});
+
+test('C asks playback to toggle the subtitles and shows the controls, and leaves the key alone with a modifier, in a text field, or held down', async t => {
+  const pg = await keyboardPage(t);
+  const toggles = () => pg.playback.calls.filter(c => c[0] === 'toggleText').length;
+  const first = pg.press('c');
+  assert.deepEqual([first.did, first.prevented, toggles()], [['controls shown'], true, 1]);
+  pg.press('C'); assert.equal(toggles(), 2);
+  for (const mods of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+    assert.deepEqual(pg.press('c', mods), { did: [], prevented: false });
+  }
+  assert.deepEqual(pg.press('c', { repeat: true }), { did: [], prevented: true });
+  const field = pg.document.createElement('input');
+  field.type = 'text';
+  assert.deepEqual(pg.press('c', { target: field }), { did: [], prevented: false });
+  assert.equal(toggles(), 2);
+  // A key the open menu's own handler took is not the player's.
+  assert.deepEqual(pg.press('c', { prevented: true }), { did: [], prevented: false });
+  // Clicked on a button with the mouse, the key still reaches the player.
+  pg.press('c', { target: pg.el('btn-mute') }); assert.equal(toggles(), 3);
+});
+
+test('on the real playback, C says so on a channel without subtitles and toggles one with, through the page', async t => {
+  const none = await pageHarness(t, { real: true });
+  none.fire(none.el('wrap'), 'keydown', keydown('c'));
+  assert.equal(none.el('seek-toast').textContent, '此頻道沒有字幕');
+  assert.equal(none.el('seek-toast').classList.contains('show'), true);
+  assert.equal(none.el('trk-wrap').style.display, 'none', 'nothing of the new control on that channel');
+  const some = await pageHarness(t, { real: true, textTracks: subtitleTracks });
+  assert.equal(some.el('trk-wrap').style.display, '');
+  some.fire(some.el('wrap'), 'keydown', keydown('c'));
+  assert.equal(some.shakaPlayer.textTracks.find(t => t.active)?.id, 10);
+  assert.equal(some.el('seek-toast').textContent, '字幕：英文');
+  assert.deepEqual(rowsOf(some).map(r => r.getAttribute('aria-checked')), ['false', 'true', 'false', 'false']);
+  // Through the menu, on a storage that throws: playback still works.
+  const broken = { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('full'); }, removeItem() {} };
+  const pg = await pageHarness(t, { real: true, storage: broken, textTracks: subtitleTracks });
+  pg.fire('trk-btn', 'click');
+  pg.fire(rowsOf(pg)[2], 'click');
+  assert.equal(pg.shakaPlayer.textTracks.find(t => t.active)?.id, 12);
+});
+
+test('the cues are lifted above the control bar while it shows, and come down when it hides', async t => {
+  const pg = await playingPage(t), wrap = pg.el('wrap');
+  const lifted = () => wrap.classList.contains('cues-up');
+  assert.equal(lifted(), true, 'the bar shows when the page opens');
+  pg.mouseMove();
+  await pg.clock.advance(3000);
+  assert.deepEqual([pg.look(), lifted()], [HIDDEN, false]);
+  pg.mouseMove();
+  assert.deepEqual([pg.look(), lifted()], [SHOWN, true]);
+  await pg.clock.advance(3000);
+  assert.equal(lifted(), false);
+  pg.playback.emit({ type: 'pause' });
+  assert.equal(lifted(), true);
+  // The rule that moves them is Chrome's, on the text track container of the video.
+  const css = PLAYER_HTML.match(/<style>([\s\S]*?)<\/style>/)[1];
+  assert.match(css, /#video::-webkit-media-text-track-container \{[^}]*transform: translateY\(calc\(-1 \* var\(--cue-lift\)\)\);/);
+  assert.match(css, /#wrap\.cues-up \{ --cue-lift: \d+px; \}/);
 });

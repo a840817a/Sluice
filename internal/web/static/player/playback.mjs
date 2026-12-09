@@ -2,6 +2,7 @@
 // media adapter; tests supply the same operations with controlled completions.
 // The page receives events, not recovery flags, and never schedules media work.
 import { createQuality } from './quality.mjs';
+import { menuModel, trackNames, matchText, wantOf, parsePreference, serialisePreference } from './tracks.mjs';
 import { atLiveEdge } from './timeline.mjs';
 
 const LIVE_STREAMING_CFG = {
@@ -30,8 +31,11 @@ export class SourceUnavailable extends Error {}
 // internal seam for tests; its defaults are the browser clock. quality says
 // where the Quality preference is saved ({ storage, key }, see quality.mjs); it
 // reaches the page as 'quality' events carrying a finished view of the menu.
+// tracks says where the Track preference is saved, the same way; the tracks
+// menu reaches the page as 'tracks' events (see tracks.mjs).
 export function createPlayback({ player, video, source, onEvent,
   quality: qualityOptions = { storage: null, key: '' },
+  tracks: tracksOptions = { storage: null, key: '' },
   context = { dragging: () => false, hidden: () => false },
   clock = {
     now: () => Date.now(),
@@ -67,6 +71,13 @@ export function createPlayback({ player, video, source, onEvent,
   const sleeps = new Map();
   const listeners = new Set();
   const quality = createQuality({ player, ...qualityOptions });
+  // The viewer's subtitle choice. It is kept here as well as in storage, so a
+  // storage that fails still lets it live through a recovery. textReady is
+  // true from the end of a load to the start of the next unload: Shaka starts
+  // every load with the text off, so the choice is applied once, after it.
+  let textPref = readStoredPreference();
+  let textReady = false;
+  let priming = false;
 
   function emit(type, detail = {}) {
     if (!disposed) onEvent({ type, ...detail });
@@ -83,6 +94,72 @@ export function createPlayback({ player, video, source, onEvent,
     };
   }
   function publishState() { emit('state', { state: state() }); }
+  function readStoredPreference() {
+    try { return parsePreference(tracksOptions.storage.getItem(tracksOptions.key)); } catch (_) { return {}; }
+  }
+  function saveTextPreference() {
+    if (!tracksOptions.storage) return;
+    try {
+      // What another tab or a later piece saved besides the text stays.
+      const saved = readStoredPreference();
+      const next = { ...saved, text: textPref.text, textOn: textPref.textOn };
+      tracksOptions.storage.setItem(tracksOptions.key, serialisePreference(next));
+    } catch (_) {}
+  }
+  function readTextTracks() {
+    try {
+      return player.getTextTracks();
+    } catch (err) {
+      console.warn('[text tracks failed]', err);
+      return null;
+    }
+  }
+  function publishTracks() {
+    const text = readTextTracks();
+    if (text) emit('tracks', { view: menuModel({ text }) });
+  }
+  // Brings Shaka's selection to what the viewer chose: the track their choice
+  // means on these tracks, or off when it means none (also for no choice at
+  // all). It selects only when the two differ.
+  function wantedText(text) {
+    const want = textPref.text;
+    return want && want !== 'off' ? matchText(text, want) : null;
+  }
+  function applyText() {
+    if (!textReady || disposed || priming) return;
+    const text = readTextTracks();
+    if (!text) return;
+    const wanted = wantedText(text);
+    const current = text.find(t => t.active) || null;
+    if ((wanted?.id ?? null) === (current?.id ?? null)) return;
+    try {
+      player.selectTextTrack(wanted);
+    } catch (err) {
+      console.warn('[text select failed]', err);
+    }
+  }
+  // Shaka 5.3.7 streams HLS text only if a text track was on when the load
+  // began; one chosen later gets no cues at all. So a load that ends with the
+  // text off turns the first track on and off again in the same tick, which
+  // draws nothing and lets any track be chosen later.
+  function primeText(text) {
+    priming = true;
+    try {
+      player.selectTextTrack(text[0]);
+      player.selectTextTrack(null);
+    } catch (err) {
+      console.warn('[text prime failed]', err);
+    } finally {
+      priming = false;
+    }
+  }
+  function textLoaded() {
+    textReady = true;
+    const text = readTextTracks();
+    if (text && text.length && !wantedText(text) && !text.some(t => t.active)) primeText(text);
+    applyText();
+    publishTracks();
+  }
   function publishQuality() {
     const view = quality.view();
     if (view) emit('quality', { view });
@@ -334,6 +411,7 @@ export function createPlayback({ player, video, source, onEvent,
     if (reconnecting || disposed) return false;
     const { preserveTime = null, seekToLiveEdge = false, showAutoplayHint = false, resumePlayback = true } = opts;
     reconnecting = true;
+    textReady = false;
     quality.unloaded();
     failed = false;
     publishState();
@@ -352,6 +430,7 @@ export function createPlayback({ player, video, source, onEvent,
       applyMode();
       quality.loaded(false);
       publishQuality();
+      textLoaded();
       emit('loaded', { initial: false });
       if (live && seekToLiveEdge) {
         if (typeof player.goToLive === 'function') player.goToLive();
@@ -438,7 +517,8 @@ export function createPlayback({ player, video, source, onEvent,
       if (buffering) markWaiting();
       else { if (!mediaWaiting) waitingSince = null; publishState(); }
     });
-    listen(player, 'trackschanged', () => { quality.tracksChanged(); publishQuality(); });
+    listen(player, 'trackschanged', () => { quality.tracksChanged(); publishQuality(); applyText(); publishTracks(); });
+    listen(player, 'textchanged', publishTracks);
     for (const type of ['adaptation', 'variantchanged']) listen(player, type, publishQuality);
     listen(video, 'waiting', () => { mediaWaiting = true; markWaiting(); });
     listen(video, 'stalled', () => { mediaWaiting = true; markWaiting(); });
@@ -469,6 +549,7 @@ export function createPlayback({ player, video, source, onEvent,
       applyMode();
       quality.loaded(true);
       publishQuality();
+      textLoaded();
       emit('loaded', { initial: true });
       if (live) scheduleInitialResync();
       every(() => {
@@ -521,5 +602,33 @@ export function createPlayback({ player, video, source, onEvent,
     quality.choose(height);
     publishQuality();
   }
-  return { start, play, seek, timeline, chooseQuality, visibilityChanged, dispose };
+  // id is a text track's id, or null for off.
+  function chooseText(id) {
+    if (disposed || !textReady) return;
+    const text = readTextTracks();
+    const track = id === null || !text ? null : text.find(t => t.id === id);
+    if (id !== null && !track) return;
+    textPref = track ? { text: wantOf(track), textOn: wantOf(track) } : { text: 'off', textOn: textPref.textOn };
+    saveTextPreference();
+    applyText();
+    publishTracks();
+  }
+  // The C key: off when a track is on; else the remembered language when the
+  // channel has it, else the first track.
+  function toggleText() {
+    if (disposed || !textReady) return;
+    const text = readTextTracks();
+    if (!text) return;
+    if (!text.length) {
+      emit('toast', { message: '此頻道沒有字幕', duration: 1200 });
+      return;
+    }
+    const on = text.find(t => t.active);
+    const remembered = textPref.text && textPref.text !== 'off' ? textPref.text : textPref.textOn;
+    const track = on ? null : (remembered && matchText(text, remembered)) || text[0];
+    chooseText(track ? track.id : null);
+    const name = track ? trackNames(text)[text.indexOf(track)] : '關閉';
+    emit('toast', { message: `字幕：${name}`, duration: 1200 });
+  }
+  return { start, play, seek, timeline, chooseQuality, chooseText, toggleText, visibilityChanged, dispose };
 }
