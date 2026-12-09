@@ -311,6 +311,12 @@ transition; nothing outside Representation directories is swept.
   gets the sliding window: the key is ignored, without a warning, and the channel keeps
   everything until it is edited to `history: window` (or the gateway's `store.history` is
   set to `window`). A `true` needs no change.
+- New channels signal no DRM system unless asked for: a create request that leaves
+  out `enable_playready` / `enable_widevine` now gets them off (it got them on), and the
+  admin form's boxes start unticked. So does an edit that leaves them out, which turned
+  them on before. Existing channels are unchanged: one stored with the switches on keeps
+  them, and a `channels.json` entry written before the switches existed, which names
+  neither, keeps both on.
 - The first restart of a `window` channel under `store.cleanup: on_expire` deletes the
   segment files it finds beyond the newest 120 per Representation, such as those an earlier
   run under `all` left, when the channel stores its next segment. A Representation the
@@ -612,7 +618,7 @@ Optional fields:
 | `key_mode` | `passthrough` (default) or `decrypt`. Set at creation only; an edit that names a different mode is rejected with 400. For DASH, see [DASH decrypt mode](#dash-decrypt-mode) |
 | `content_keys` | `["<32 hex KID>:<32 hex key>", …]`; DASH with `key_mode` `decrypt` only, at least one, one per KID. Admin responses show `content_key_ids` instead of the keys. An edit never changes them; add more with `POST /admin/api/channels/{id}/keys` and `{"content_keys":[…]}` (409 if a KID is already stored, nothing is added) |
 | `playready_license_url`, `widevine_license_url` | License servers |
-| `enable_playready`, `enable_widevine` | Both default to true |
+| `enable_playready`, `enable_widevine` | Whether the served manifest keeps that system's ContentProtection and the gateway proxies its licence requests. Both default to false, in a create and in an edit that leaves them out; the admin form's boxes start unticked |
 | `fetch_headers` | `[{"name":…,"value":…}]` injected into every video request: manifest, playlist, segment, init and AES key |
 | `license_headers` | Same shape, injected into DRM license proxy requests |
 | `forward_client_ip` | Pass `X-Forwarded-For` to the license server |
