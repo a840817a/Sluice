@@ -53,7 +53,7 @@ A segment's position within its representation, taken from the HLS media sequenc
 _Avoid_: Sequence, index
 
 **Timeline**:
-One representation's periods in time order, each with the lowest and highest segment numbers it has ever published there and the origin discontinuities among them, kept after those segments leave the live window.
+One representation's periods in time order, each with the lowest and highest segment numbers it has ever published there and the origin discontinuities among them, kept after those segments leave the live window or are trimmed.
 
 **Live index**:
 The segment index a channel serves from while it is ingesting.
@@ -76,12 +76,22 @@ Where a channel is in its lifecycle: Live (ingesting a live source), Static inge
 _Avoid_: State, status
 
 **Ingest hold**:
-A gateway-wide stop to fetching and writing segments while the data directory's filesystem is below the stop threshold, ended when free space is back to twice that threshold. It is not a channel mode: a held channel is still Live or Static ingesting, its stored content plays, and nothing is deleted. The VOD transition, a decrypt conversion and Export are not held.
+A gateway-wide stop to fetching and writing segments while the data directory's filesystem is below the stop threshold, ended when free space is back to twice that threshold. It is not a channel mode: a held channel is still Live or Static ingesting, its stored content plays, and the hold itself deletes nothing. The VOD transition, a decrypt conversion and Export are not held.
 _Avoid_: Pause (a playback session pauses), stopped channel, low-space mode
 
 **Export**:
 A single video file packaged from a VOD channel's chosen Representations, without re-encoding.
 _Avoid_: Output, download (for the file or the act of packaging it)
+
+## History
+
+**History**:
+How much of a channel's past stays stored: `all`, `limited` (what lies within an age and/or a size limit) or `window` (only the live window). A channel sets it, or inherits the gateway's `store` block whole (ADR-0017). It is not the Channel mode, and it says nothing of whether the channel becomes VOD.
+_Avoid_: Retention (outside code), keep-all setting, DVR depth
+
+**Trim**:
+Deleting the oldest stored segments of a Live channel whose History is limited: a prefix by segment number of each Representation, never inside the live window. A Static ingesting channel and a VOD are never trimmed.
+_Avoid_: Cleanup (`store.cleanup` deletes what leaves a window channel's live window), expire
 
 ## Encryption
 

@@ -28,7 +28,7 @@ covers. The repository directory is still named `mpd` (the project's old name);
   attribute: the first one is `"0"` in an index fixture, whatever the XML says.
 - Under the default config the live index and the VOD index hold the same
   segments, so a bug that reads the wrong one cannot fail an end-to-end test
-  unless it disables `keep_all_segments` and ingests more than 120 segments per
+  unless it sets `history: window` and ingests more than 120 segments per
   representation. Prefer a table test inside package `channel`.
 - CENC fixtures in `testdata/cenc` come from Bento4 (its README has the
   commands). Decrypt tests must compare against the `clear/` variant, because
