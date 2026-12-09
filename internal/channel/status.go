@@ -209,7 +209,11 @@ func (s *HistoryStatus) addCounters(c historyCounters) {
 func historyStatus(h gocfg.HistoryConfig) *HistoryStatus {
 	out := &HistoryStatus{Mode: string(h.History)}
 	if h.MaxAgeDuration > 0 {
+		// Whole seconds, rounded up: a limit under a second is still a limit.
 		sec := int64(h.MaxAgeDuration / time.Second)
+		if h.MaxAgeDuration%time.Second != 0 {
+			sec++
+		}
 		out.MaxAgeSeconds = &sec
 	}
 	if h.MaxBytesValue > 0 {
