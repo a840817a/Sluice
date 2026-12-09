@@ -83,15 +83,26 @@ type Addressing struct {
 // Addressing returns how rep, of AdaptationSet as in period, is addressed
 // by an MPD fetched from mpdURL. The scheme is the effective SegmentTemplate
 // if there is one, else the SegmentList, else the SegmentBase.
+//
+// A @timescale that no level declares is 1 (ISO/IEC 23009-1,
+// SegmentBase@timescale). The parser keeps it 0, which is how a
+// Representation's template knows to inherit its AdaptationSet's, so the
+// default is applied here, on a copy, after that inheritance.
 func (p *ParsedMPD) Addressing(mpdURL string, period *ParsedPeriod, as *ParsedAdaptationSet, rep *ParsedRepresentation) *Addressing {
 	a := &Addressing{p: p, period: period, rep: rep}
 	switch {
 	case rep.effectiveTemplate(as) != nil:
-		a.scheme, a.tmpl = SchemeTemplate, rep.effectiveTemplate(as)
+		t := *rep.effectiveTemplate(as)
+		t.Timescale = max(t.Timescale, 1)
+		a.scheme, a.tmpl = SchemeTemplate, &t
 	case rep.effectiveSegmentList(as) != nil:
-		a.scheme, a.list = SchemeList, rep.effectiveSegmentList(as)
+		l := *rep.effectiveSegmentList(as)
+		l.Timescale = max(l.Timescale, 1)
+		a.scheme, a.list = SchemeList, &l
 	case rep.effectiveSegmentBase(as) != nil:
-		a.scheme, a.base = SchemeBase, rep.effectiveSegmentBase(as)
+		b := *rep.effectiveSegmentBase(as)
+		b.Timescale = max(b.Timescale, 1)
+		a.scheme, a.base = SchemeBase, &b
 	}
 
 	start, err := url.Parse(mpdURL)
@@ -388,9 +399,7 @@ func segmentNumbersFromDuration(p *ParsedMPD, period *ParsedPeriod, tmpl *Parsed
 		end = last
 	} else {
 		// Dynamic: compute live window from wall clock.
-		// Do NOT guard on Duration/Timescale here: Timescale is 0 when the MPD
-		// omits it (default 1), and such a guard would wrongly skip all tasks.
-		// liveWindow handles both d==0 and timescale==0 internally.
+		// Do NOT guard on Duration here: liveWindow handles d==0 itself.
 		left, count := liveWindow(p, period, tmpl.Duration, tmpl.Timescale, now)
 		if count == 0 {
 			return nil, false
