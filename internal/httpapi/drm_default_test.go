@@ -159,3 +159,26 @@ func TestEditWithoutDRMSwitchesTurnsThemOff(t *testing.T) {
 		t.Errorf("after an edit without the switches: %s, want %s", got, want)
 	}
 }
+
+// The admin UI's edit of an HLS channel, whose form has no DRM section,
+// sends the switches as the channel has them, and the edit keeps them.
+func TestAdminUIEditOfAnHLSChannelKeepsItsDRMSwitches(t *testing.T) {
+	f := newFixture(t)
+	const src = "http://127.0.0.1:1/master.m3u8"
+	for _, on := range []bool{true, false} {
+		id := map[bool]string{true: "on", false: "off"}[on]
+		f.createChannel(id, ch.Config{SourceType: ch.SourceHLS, SourceURL: src, Enabled: true,
+			EnablePlayReady: ch.BoolPtr(on), EnableWidevine: ch.BoolPtr(on)})
+		// What channelBody sends for it (admin_test.cjs pins that side).
+		body := map[string]any{"title": "renamed", "source_type": "hls", "key_mode": "passthrough", "source_url": src,
+			"history": "", "enabled": true, "fetch_headers": []any{}, "enable_playready": on, "enable_widevine": on}
+		if w := f.admin(http.MethodPut, "/admin/api/channels/"+id, body); w.Code != http.StatusOK {
+			t.Fatalf("PUT %s: %d %s", id, w.Code, w.Body)
+		}
+		stored, _ := f.store.Get(id)
+		want := map[bool]string{true: "playready on, widevine on", false: "playready off, widevine off"}[on]
+		if got := drmSwitches(stored); got != want || stored.Title != "renamed" {
+			t.Errorf("%s after the edit: %s, title %q; want %s, renamed", id, got, stored.Title, want)
+		}
+	}
+}

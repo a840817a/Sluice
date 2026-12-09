@@ -23,6 +23,9 @@ const DRM_FIELDS = [
   'forward_client_ip',
 ];
 
+// The DRM switches. An edit keeps them where the DRM section does not apply.
+const DRM_SWITCHES = ['enable_playready', 'enable_widevine'];
+
 // The values channelBody takes as lists rather than as form fields.
 const LISTS = ['content_keys', 'fetch_headers', 'license_headers'];
 
@@ -107,9 +110,12 @@ const HISTORY_LIMITS = ['history_max_age', 'history_max_bytes'];
  * content_keys as the textarea's text, and fetch_headers and license_headers
  * as [{name, value}]. keepEmptyHeaders keeps empty fields and lists, as an edit
  * must: an omitted list would leave the old headers in place, making it
- * impossible to remove the last one.
+ * impossible to remove the last one. stored is the channel an edit is for, as
+ * loaded: where the DRM section does not apply, an edit sends its DRM
+ * switches as stored, since the request replaces the config and a switch left
+ * out would take the default.
  */
-export function channelBody(values, { keepEmptyHeaders }) {
+export function channelBody(values, { keepEmptyHeaders, stored = null }) {
   const show = fieldVisibility(values);
   const applies = name => (show['drm-section'] || !DRM_FIELDS.includes(name))
     && (show['history-limits'] || !HISTORY_LIMITS.includes(name));
@@ -128,6 +134,9 @@ export function channelBody(values, { keepEmptyHeaders }) {
   CHECKBOXES.forEach(name => {
     if (typeof values[name] === 'boolean' && applies(name)) body[name] = values[name];
   });
+  if (stored && !show['drm-section']) {
+    for (const name of DRM_SWITCHES) if (typeof stored[name] === 'boolean') body[name] = stored[name];
+  }
   // A source without licence servers sends no licence headers.
   [['fetch_headers', true], ['license_headers', show['drm-section']]].forEach(([name, send]) => {
     const list = values[name];

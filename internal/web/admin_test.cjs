@@ -849,6 +849,36 @@ test('the DRM boxes start unticked, and an unticked box is sent as false', () =>
   }
 });
 
+// An edit replaces the channel's config. Where the DRM section does not apply
+// (an HLS source) the form has no say in the switches, so an edit sends them
+// as the channel has them: a save never changes them unless the operator did.
+test('an edit of an HLS channel sends its stored DRM switches; a DASH edit sends the boxes', () => {
+  const values = type => ({ source_type: type, source_url: 'https://origin.example/x', enable_playready: false,
+    enable_widevine: true, fetch_headers: [], license_headers: [] });
+  const switches = b => [b.enable_playready, b.enable_widevine];
+  for (const stored of [{ enable_playready: true, enable_widevine: true }, { enable_playready: false, enable_widevine: false }]) {
+    const hls = channelForm.channelBody(values('hls'), { keepEmptyHeaders: true, stored });
+    assert.deepEqual(switches(hls), [stored.enable_playready, stored.enable_widevine]);
+    const dash = channelForm.channelBody(values('dash'), { keepEmptyHeaders: true, stored });
+    assert.deepEqual(switches(dash), [false, true], 'a DASH edit sends what the boxes say');
+  }
+  // A create has no stored channel: an HLS source sends neither (the default, off).
+  const create = channelForm.channelBody(values('hls'), { keepEmptyHeaders: false });
+  assert.equal('enable_playready' in create || 'enable_widevine' in create, false);
+});
+
+test('saving the edit form of an HLS channel sends the switches it was loaded with', async () => {
+  const FormData = class { constructor(f) { this.f = f; } entries() { return Object.entries(this.f.elements).filter(([, e]) => !e.disabled && typeof e.value === 'string').map(([k, e]) => [k, e.value]); } };
+  for (const on of [true, false]) {
+    const h = formsDom({ FormData, config: { source_type: 'hls', key_mode: 'passthrough', source_url: 'https://origin.example/x.m3u8', enable_playready: on, enable_widevine: on } });
+    h.ctx.openEdit('a');
+    const saved = h.submit('editForm');
+    const body = h.calls[0].args[1];
+    assert.deepEqual([body.enable_playready, body.enable_widevine], [on, on]);
+    h.calls[0].resolve({}); await saved;
+  }
+});
+
 test('create form sends content keys as a list, only for dash decrypt', () => {
   const submit = (type, mode, text) => channelForm.channelBody(
     { source_type: type, key_mode: mode, content_keys: text, fetch_headers: [], license_headers: [] },
