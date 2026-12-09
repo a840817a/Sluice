@@ -2401,6 +2401,15 @@ test('a Track preference means the track with its language and role, else its la
   assert.deepEqual(wantOf(textTrack(1, null)), { language: 'und', role: 'subtitle' });
 });
 
+test('the exact-language step of a Track preference ignores case, so the exact track beats a base-language one', async () => {
+  const { matchText } = await tracksModule;
+  const find = (tracks, language) => matchText(tracks, { language, role: 'subtitle' })?.id ?? null;
+  // zh-Hans comes first: only an exact match that ignores case reaches zh-HANT.
+  assert.equal(find([textTrack(1, 'zh-Hans'), textTrack(2, 'zh-HANT')], 'zh-Hant'), 2);
+  assert.equal(find([textTrack(1, 'en-GB'), textTrack(2, 'en-US')], 'en-us'), 2);
+  assert.equal(find([textTrack(1, 'en-GB'), textTrack(2, 'en-US')], 'EN-gb'), 1);
+});
+
 test('the tracks menu has a 字幕 section with 關閉 first and the current track checked, and no section with nothing to choose', async () => {
   const { menuModel } = await tracksModule;
   assert.deepEqual(menuModel({ text: [] }), { sections: [] });
