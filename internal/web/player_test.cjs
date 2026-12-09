@@ -2899,6 +2899,24 @@ test('the audio half of the Track preference is kept when the text choice is sav
   assert.deepEqual(storedTracks(h.storage), { text: JA, textOn: JA, audio });
 });
 
+test('a subtitle save keeps a canonical audio half byte for byte and drops one that is malformed or carries other keys', async t => {
+  const canonical = '{"text":{"language":"en","role":"subtitle"},"textOn":{"language":"en","role":"subtitle"},"audio":{"language":"ja","role":"alternate"}}';
+  const h = await textHarness(t, { stored: canonical });
+  await h.playback.start();
+  h.playback.chooseText(10);
+  assert.equal(h.storage.getItem(TKEY), canonical);
+  for (const audio of ['"ja"', '{"language":7,"role":"x"}', '{"language":""}', 'null']) {
+    const g = await textHarness(t, { stored: `{"text":"off","audio":${audio}}` });
+    await g.playback.start();
+    g.playback.chooseText(10);
+    assert.equal(g.storage.getItem(TKEY), '{"text":{"language":"en","role":"subtitle"},"textOn":{"language":"en","role":"subtitle"}}', audio);
+  }
+  const extra = await textHarness(t, { stored: '{"text":"off","audio":{"language":"ja","role":"alternate","label":"x"}}' });
+  await extra.playback.start();
+  extra.playback.chooseText(10);
+  assert.deepEqual(storedTracks(extra.storage).audio, { language: 'ja', role: 'alternate' });
+});
+
 test('text tracks that cannot be read give no view and no exception, and the player events that change the view produce one, until dispose', async t => {
   const h = await textHarness(t);
   await h.playback.start();
