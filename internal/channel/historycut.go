@@ -1,0 +1,426 @@
+package channel
+
+import (
+	"math"
+	"sort"
+	"time"
+)
+
+// cutKind is what a Representation carries, as far as the cut rule cares:
+// only video and audio can be a period's reference.
+type cutKind int
+
+const (
+	cutOther cutKind = iota
+	cutVideo
+	cutAudio
+	cutText
+)
+
+// cutSeg is one stored segment of a Representation.
+type cutSeg struct {
+	SegNo uint64
+	// Timed is whether Start and End are known (the index has a Timescale).
+	// An untimed segment is a file the index lacks.
+	Timed      bool
+	Start, End float64 // seconds, on the Representation's own clock
+	InIndex    bool
+	Size       int64
+	ModTime    time.Time
+	// Gone is whether the file is already missing: it frees nothing and no
+	// mtime guards it.
+	Gone bool
+}
+
+// cutRep is one Representation's segments, oldest number first.
+type cutRep struct {
+	Kind cutKind
+	Segs []cutSeg
+}
+
+// cutPeriod is one period. Listed is whether the origin (or a variant)
+// still lists it; unlisted periods precede every listed one.
+type cutPeriod struct {
+	Listed bool
+	Reps   []cutRep
+}
+
+// cutInput is everything planCut reads. Periods are oldest first.
+type cutInput struct {
+	Periods []cutPeriod
+	// MaxAge is the operator's age limit; 0 = no age rule.
+	MaxAge time.Duration
+	// Excess is how many bytes the history is over the operator's byte
+	// limit; 0 = no byte rule.
+	Excess int64
+	// Floor is the live window's span: a Representation's newest Floor of
+	// media is never cut.
+	Floor time.Duration
+	Now   time.Time
+}
+
+// periodCut is the plan for one period: Delete[x] is how many of rep x's
+// oldest segments go (Segs[:Delete[x]]); Whole is whether the period goes
+// with its init, sidecar and directories.
+type periodCut struct {
+	Whole  bool
+	Delete []int
+}
+
+// cutPlan is planCut's answer, one periodCut per input period.
+// OverLimit is whether the byte rule could not free Excess.
+type cutPlan struct {
+	Periods   []periodCut
+	OverLimit bool
+}
+
+// planCut decides which oldest segments of a limited history go. It reads
+// nothing but its input: no files, no clock, no package state.
+//
+// Terms, for rep x of period p and its segment at index i:
+//
+//	back(x,i)   summed End-Start of x's timed segments after i; holes and
+//	            untimed segments add nothing, rewinds and jumps cost nothing
+//	reference   p's first video rep, else first audio; never text. None,
+//	            or one with no segments: p has no reference
+//	D(p)        the reference's summed timed duration, 0 without one
+//	carry(p)    sum of D over newer periods; gaps between periods count 0
+//	aged        MaxAge > 0 and carry(p)+back(x,i) >= MaxAge
+//	floored     carry(p)+back(x,i) >= Floor
+//	T(p)        +Inf if every reference segment is aged (no reference:
+//	            if carry(p) >= MaxAge); else End of the newest aged timed
+//	            reference segment; -Inf if none
+//	prefix(x, ok, T)
+//	            the longest run from x's oldest segment in which every
+//	            segment is ok and is timed with End <= T, or untimed with a
+//	            timed segment after it in the run, or untimed with T = +Inf;
+//	            for the byte rule with a finite T the run also stops at a
+//	            timed segment whose End is below an earlier one (a rewind)
+//	depth(x,i)  carry(p)+back(x,i): how much newer media rep x holds
+//
+// Per rep x of period p:
+//
+//  1. nAge = prefix(x, aged, T(p)).
+//  2. nByte, only if Excess > 0: positions run oldest period first, one
+//     "whole period" for a period with no reference, else one per timed
+//     reference segment i at its End Tb and depth b = depth(ref,i). At a
+//     position older periods' reps cut prefix(floored, +Inf) and its own
+//     reps prefix(floored and depth >= b, Tb): no rep is cut deeper, in its
+//     own summed media time, than the reference. The first position whose
+//     freed Size (Gone frees nothing) reaches Excess wins; none does: the
+//     last position, and OverLimit.
+//  3. n = min(max(nAge, nByte), prefix(x, floored, +Inf)).
+//  4. n stops at the first segment, not Gone, modified less than Floor ago
+//     (inside nByte) or max(MaxAge, Floor) ago (otherwise); a zero ModTime
+//     is just modified.
+//  5. A listed period keeps its newest segment in each rep. An unlisted
+//     period is Whole iff it has a rep and every rep has n = len.
+//
+// With MaxAge and Excess both 0 nothing goes. Only max(nAge, nByte), the
+// operator's two limits, ever raises a prefix; every other term lowers it.
+// An input that defeats the shared time (rewind, jump, lagging rep, other
+// epoch, hole, untimed file) fails End <= T early or adds nothing to back,
+// so it keeps more.
+func planCut(in cutInput) cutPlan {
+	plan := cutPlan{Periods: make([]periodCut, len(in.Periods))}
+	for p, per := range in.Periods {
+		plan.Periods[p].Delete = make([]int, len(per.Reps))
+	}
+	if in.MaxAge <= 0 && in.Excess <= 0 {
+		return plan
+	}
+	c := newCutter(in)
+
+	var nByte [][]int
+	if in.Excess > 0 {
+		nByte, plan.OverLimit = c.byteCut()
+	}
+	ageGuard := max(in.MaxAge, in.Floor)
+	for p, per := range in.Periods {
+		t := c.cutTime(p)
+		whole := len(per.Reps) > 0
+		for x, rep := range per.Reps {
+			aged := func(i int) bool { return c.aged(p, x, i) }
+			n := cutPrefix(rep.Segs, aged, t, false)
+			byteN := 0
+			if nByte != nil {
+				byteN = nByte[p][x]
+				n = max(n, byteN)
+			}
+			n = min(n, c.full[p][x])
+			for i := range n {
+				guard := ageGuard
+				if i < byteN {
+					guard = in.Floor
+				}
+				if s := rep.Segs[i]; !s.Gone && (s.ModTime.IsZero() || in.Now.Sub(s.ModTime) < guard) {
+					n = i
+					break
+				}
+			}
+			if per.Listed && len(rep.Segs) > 0 {
+				n = min(n, len(rep.Segs)-1)
+			}
+			if n < len(rep.Segs) {
+				whole = false
+			}
+			plan.Periods[p].Delete[x] = n
+		}
+		plan.Periods[p].Whole = whole && !per.Listed
+	}
+	return plan
+}
+
+// cutter holds what planCut derives from its input once.
+type cutter struct {
+	in            cutInput
+	maxAge, floor float64
+	refs          []int         // per period: the reference rep, -1 for none
+	carry         []float64     // per period
+	back          [][][]float64 // per period, rep, segment
+	full          [][]int       // per period, rep: prefix(floored, +Inf)
+}
+
+func newCutter(in cutInput) *cutter {
+	c := &cutter{
+		in:     in,
+		maxAge: in.MaxAge.Seconds(),
+		floor:  in.Floor.Seconds(),
+		refs:   make([]int, len(in.Periods)),
+		carry:  make([]float64, len(in.Periods)),
+		back:   make([][][]float64, len(in.Periods)),
+		full:   make([][]int, len(in.Periods)),
+	}
+	var newer float64
+	for p := len(in.Periods) - 1; p >= 0; p-- {
+		per := in.Periods[p]
+		c.carry[p] = newer
+		c.refs[p] = referenceRep(per.Reps)
+		c.back[p] = make([][]float64, len(per.Reps))
+		for x, rep := range per.Reps {
+			b := make([]float64, len(rep.Segs))
+			var sum float64
+			for i := len(rep.Segs) - 1; i >= 0; i-- {
+				b[i] = sum
+				if s := rep.Segs[i]; s.Timed {
+					sum += s.End - s.Start
+				}
+			}
+			c.back[p][x] = b
+			if x == c.refs[p] {
+				newer += sum
+			}
+		}
+	}
+	for p, per := range in.Periods {
+		c.full[p] = make([]int, len(per.Reps))
+		for x, rep := range per.Reps {
+			floored := func(i int) bool { return c.floored(p, x, i) }
+			c.full[p][x] = cutPrefix(rep.Segs, floored, math.Inf(1), false)
+		}
+	}
+	return c
+}
+
+// referenceRep is the index of the first video rep, else of the first audio
+// rep, else -1. A reference with no segments has no time to give and counts
+// as none: that keeps more than the vacuous "every segment is aged".
+func referenceRep(reps []cutRep) int {
+	for _, kind := range []cutKind{cutVideo, cutAudio} {
+		for x, rep := range reps {
+			if rep.Kind != kind {
+				continue
+			}
+			if len(rep.Segs) == 0 {
+				return -1
+			}
+			return x
+		}
+	}
+	return -1
+}
+
+func (c *cutter) aged(p, x, i int) bool {
+	return c.maxAge > 0 && c.carry[p]+c.back[p][x][i] >= c.maxAge
+}
+
+func (c *cutter) floored(p, x, i int) bool {
+	return c.carry[p]+c.back[p][x][i] >= c.floor
+}
+
+// cutTime is T(p).
+func (c *cutter) cutTime(p int) float64 {
+	ref := c.refs[p]
+	if ref < 0 {
+		if c.maxAge > 0 && c.carry[p] >= c.maxAge {
+			return math.Inf(1)
+		}
+		return math.Inf(-1)
+	}
+	t, every := math.Inf(-1), true
+	for i, s := range c.in.Periods[p].Reps[ref].Segs {
+		if !c.aged(p, ref, i) {
+			every = false
+		} else if s.Timed {
+			t = s.End
+		}
+	}
+	if every {
+		return math.Inf(1)
+	}
+	return t
+}
+
+// cutPrefix is prefix(segs, ok, t): the longest run from the oldest
+// segment in which every segment is ok and is timed with End <= t, or
+// untimed with a timed segment after it in the run, or untimed with
+// t = +Inf. With stopAtRewind the run also ends at a timed segment whose
+// End is below an earlier one's.
+func cutPrefix(segs []cutSeg, ok func(i int) bool, t float64, stopAtRewind bool) int {
+	n, latest := 0, math.Inf(-1)
+	for i, s := range segs {
+		if !ok(i) {
+			break
+		}
+		if !s.Timed {
+			if math.IsInf(t, 1) {
+				n = i + 1
+			}
+			continue
+		}
+		if !(s.End <= t) || (stopAtRewind && s.End < latest) {
+			break
+		}
+		latest = s.End
+		n = i + 1
+	}
+	return n
+}
+
+// freedBytes is what deleting segs[:n] frees.
+func freedBytes(segs []cutSeg, n int) int64 {
+	var sum int64
+	for _, s := range segs[:n] {
+		if !s.Gone {
+			sum += s.Size
+		}
+	}
+	return sum
+}
+
+// timedRun is one rep's byte-rule run within its own period: the timed
+// segments of the run prefix(floored, +Inf) up to the first rewind. Their
+// Ends never fall, and the smallest depth (carry + back) met so far never
+// rises, so the cut at a position (Tb, b) is two binary searches.
+type timedRun struct {
+	ends     []float64 // End of each timed segment in the run
+	minDepth []float64 // the smallest depth of any segment up to it
+	n        []int     // the prefix length that ends with it
+	freed    []int64   // the bytes that prefix frees
+}
+
+func newTimedRun(segs []cutSeg, ok func(i int) bool, depth func(i int) float64) timedRun {
+	var r timedRun
+	limit := cutPrefix(segs, ok, math.Inf(1), true)
+	var freed int64
+	least := math.Inf(1)
+	for i, s := range segs[:limit] {
+		if !s.Gone {
+			freed += s.Size
+		}
+		least = min(least, depth(i))
+		if s.Timed {
+			r.ends = append(r.ends, s.End)
+			r.minDepth = append(r.minDepth, least)
+			r.n = append(r.n, i+1)
+			r.freed = append(r.freed, freed)
+		}
+	}
+	return r
+}
+
+// at is the cut at a position whose reference segment ends at tb with
+// depth b: the longest run whose segments are floored, have a depth of at
+// least b, and are timed with End <= tb (or untimed with such a segment
+// after them); and the bytes it frees.
+func (r timedRun) at(tb, b float64) (int, int64) {
+	k := sort.Search(len(r.ends), func(j int) bool { return r.ends[j] > tb })
+	k = min(k, sort.Search(len(r.minDepth), func(j int) bool { return r.minDepth[j] < b }))
+	if k == 0 {
+		return 0, 0
+	}
+	return r.n[k-1], r.freed[k-1]
+}
+
+// byteCut is step 2: each rep's nByte, and whether no position freed Excess.
+func (c *cutter) byteCut() ([][]int, bool) {
+	type position struct {
+		p     int
+		tb, b float64 // the reference segment's End and depth
+	}
+	var (
+		last, win *position
+		older     int64 // freed by every period before p, each cut at full
+		runs      = make([][]timedRun, len(c.in.Periods))
+		fullFree  = make([]int64, len(c.in.Periods))
+	)
+	for p, per := range c.in.Periods {
+		for x, rep := range per.Reps {
+			fullFree[p] += freedBytes(rep.Segs, c.full[p][x])
+		}
+	}
+search:
+	for p, per := range c.in.Periods {
+		ref := c.refs[p]
+		if ref < 0 {
+			last = &position{p, math.Inf(1), 0}
+			if older+fullFree[p] >= c.in.Excess {
+				win = last
+				break search
+			}
+			older += fullFree[p]
+			continue
+		}
+		runs[p] = make([]timedRun, len(per.Reps))
+		for x, rep := range per.Reps {
+			floored := func(i int) bool { return c.floored(p, x, i) }
+			depth := func(i int) float64 { return c.carry[p] + c.back[p][x][i] }
+			runs[p][x] = newTimedRun(rep.Segs, floored, depth)
+		}
+		for i, s := range per.Reps[ref].Segs {
+			if !s.Timed {
+				continue
+			}
+			last = &position{p, s.End, c.carry[p] + c.back[p][ref][i]}
+			freed := older
+			for x := range per.Reps {
+				_, f := runs[p][x].at(last.tb, last.b)
+				freed += f
+			}
+			if freed >= c.in.Excess {
+				win = last
+				break search
+			}
+		}
+		older += fullFree[p]
+	}
+	over := win == nil
+	if over {
+		win = last
+	}
+	nByte := make([][]int, len(c.in.Periods))
+	for p, per := range c.in.Periods {
+		nByte[p] = make([]int, len(per.Reps))
+		if win == nil || p > win.p {
+			continue
+		}
+		for x := range per.Reps {
+			if p < win.p || math.IsInf(win.tb, 1) {
+				nByte[p][x] = c.full[p][x]
+			} else {
+				nByte[p][x], _ = runs[p][x].at(win.tb, win.b)
+			}
+		}
+	}
+	return nByte, over
+}
