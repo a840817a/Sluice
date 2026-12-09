@@ -4,7 +4,7 @@ import * as api from './api.js';
 import { configFor, fillError, historyFor, modeFor, restartFieldsFor } from './cards.js';
 import {
   CHECKBOXES, FormSession, HISTORY_FIELDS, channelBody, drmHints, fieldError, fieldLabel, fieldVisibility,
-  historyConfirm, historyDefaultLabel, keyModeDescription, parseKeyLines, restartFields, sourceURLPlaceholder,
+  historyConfirm, keyModeDescription, parseKeyLines, restartFields, shownHistory, sourceURLPlaceholder,
 } from './channel-form.mjs';
 import { confirmAction } from './dialog.js';
 import * as fmt from './format.mjs';
@@ -169,8 +169,12 @@ function applyDrmHints(prefix) {
 
 function bindVisibility(prefix) {
   ['SourceType', 'KeyMode', 'History'].forEach(name => {
-    document.getElementById(`${prefix}${name}`).addEventListener('change', () => applyVisibility(prefix));
+    document.getElementById(`${prefix}${name}`).addEventListener('change', () => {
+      if (name === 'History') historyTouched[prefix] = true;
+      applyVisibility(prefix);
+    });
   });
+  document.getElementById(`${prefix}HistoryLimits`).addEventListener('input', () => { historyTouched[prefix] = true; });
   // The hints follow what is typed and ticked as it happens.
   const form = document.getElementById(`${prefix}Form`);
   ['input', 'change'].forEach(type => form.addEventListener(type, () => applyDrmHints(prefix)));
@@ -261,6 +265,7 @@ function closeAdd() {
 function initAddForm() {
   const form = document.getElementById('addForm');
   mountFields(form, 'add', { showRestart: false });
+  showHistory('add', null);
   bindVisibility('add');
 
   document.getElementById('openAdd').addEventListener('click', openAdd);
@@ -280,6 +285,7 @@ function initAddForm() {
       showMsg(`頻道「${(d && (d.title || d.id)) || ''}」已建立`, 'ok');
       if (r.current) {
         form.reset();
+        showHistory('add', null);
         applyVisibility('add');
         clearHeaders('addFetchHeaders');
         clearHeaders('addLicenseHeaders');
@@ -306,6 +312,42 @@ let editingCfg = null;
 // default (null until the first answer) and store.cleanup ('' until then).
 let historyDef = null;
 let gwCleanup = '';
+
+// Whether the operator has changed a form's history controls since they were
+// filled: what a default that arrives late must not overwrite.
+const historyTouched = { add: false, edit: false };
+// The select's 「依 gateway 預設」 option while the default is not known.
+const fallbackOption = {};
+
+/**
+ * Fills a form's history controls with what cfg runs under (shownHistory;
+ * null for the add form), and untouched.
+ */
+function showHistory(prefix, cfg) {
+  syncFallback(prefix);
+  const el = document.getElementById(`${prefix}Form`).elements;
+  const shown = shownHistory(cfg, historyDef);
+  HISTORY_FIELDS.forEach(k => { el[k].value = shown[k]; });
+  historyTouched[prefix] = false;
+}
+
+/**
+ * The select offers 「依 gateway 預設」, which sends no history, only while the
+ * gateway default is not known: a form must not claim a mode it cannot know.
+ */
+function syncFallback(prefix) {
+  const select = document.getElementById(`${prefix}History`);
+  if (!historyDef && !fallbackOption[prefix]) {
+    const option = document.createElement('option');
+    option.value = '';
+    option.textContent = '依 gateway 預設';
+    select.prepend(option);
+    fallbackOption[prefix] = option;
+  } else if (historyDef && fallbackOption[prefix]) {
+    fallbackOption[prefix].remove();
+    delete fallbackOption[prefix];
+  }
+}
 
 /** The history fields of a config or of the form's values. */
 function historyOf(src) {
@@ -354,9 +396,7 @@ export function openEdit(id) {
   });
   f.elements['source_type'].value = cfg.source_type;
   f.elements['key_mode'].value = cfg.key_mode;
-  f.elements['history'].value = cfg.history || '';
-  f.elements['history_max_age'].value = cfg.history_max_age || '';
-  f.elements['history_max_bytes'].value = cfg.history_max_bytes || '';
+  showHistory('edit', cfg);
   f.elements['enable_playready'].checked = cfg.enable_playready;
   f.elements['enable_widevine'].checked = cfg.enable_widevine;
   f.elements['forward_client_ip'].checked = !!cfg.forward_client_ip;
@@ -380,6 +420,7 @@ function closeEdit() {
 function initEditModal() {
   const form = document.getElementById('editForm');
   mountFields(form, 'edit', { showRestart: true, editing: true });
+  syncFallback('edit');
   bindVisibility('edit');
 
   // Re-evaluate on every edit so the warning appears the moment a restart-forcing
@@ -425,18 +466,27 @@ function initEditModal() {
 }
 
 /**
- * Writes what the gateway's default history is into the first option of both
- * forms' history select (history_default of /admin/api/disk), and keeps it and
- * store.cleanup for the confirmations and the restart note.
+ * Takes the gateway's default history (history_default of /admin/api/disk)
+ * and store.cleanup, which the confirmations and the restart note use. A form
+ * whose history controls the operator has not touched (or left on the
+ * fallback) is filled from the default; one they changed keeps its choice and
+ * only loses the fallback option.
  */
 export function setHistoryDefault(def, cleanup = '') {
   historyDef = def || null;
   gwCleanup = cleanup;
-  const label = historyDefaultLabel(def);
-  ['add', 'edit'].forEach(prefix => {
-    const select = document.getElementById(`${prefix}History`);
-    if (select && select.options && select.options[0]) select.options[0].textContent = label;
-  });
+  for (const prefix of ['add', 'edit']) {
+    const cfg = prefix === 'edit' ? editingCfg : null;
+    const open = prefix === 'add' || cfg;
+    const el = document.getElementById(`${prefix}Form`).elements;
+    if (open && (!historyTouched[prefix] || el.history.value === '')) {
+      showHistory(prefix, cfg);
+      applyVisibility(prefix);
+    } else {
+      syncFallback(prefix);
+    }
+  }
+  refreshRestartNote();
 }
 
 // ── channel actions ─────────────────────────────────────────────────────────
