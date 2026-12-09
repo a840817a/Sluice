@@ -1,5 +1,7 @@
 package channel
 
+import gocfg "github.com/a840817a/sluice/internal/config"
+
 // restartRule is one field a running channel cannot take without a
 // stop/start cycle.
 type restartRule struct {
@@ -47,17 +49,55 @@ var restartRules = []restartRule{
 	// Frozen into the watcher at construction.
 	{field: "source_url", operator: true,
 		changed: func(old, next Config) bool { return old.SourceURL != next.SourceURL }},
-	// Sizes the segment ring buffer, which is allocated once per
-	// representation and cannot be resized in place. A VOD channel's index is
-	// already unbounded, so it cannot shrink it. Compared through the
-	// accessor: an absent value already means "keep", so a config that spells
-	// it out is not an edit and must not cost a restart.
-	{field: "keep_all_segments", operator: true,
-		changed: func(old, next Config) bool { return old.KeepsAllSegments() != next.KeepsAllSegments() }},
+	// The three history fields decide the index's retention (the ring
+	// buffer's capacity, allocated once per representation, and whether
+	// expired files go) and how the channel serves, all frozen at start. A
+	// VOD channel's index is already unbounded, so none of them restarts it.
+	// Each is compared parsed, so "60m" and "1h", and "" and "0", are no edit
+	// and cost no restart.
+	{field: "history", operator: true,
+		changed: func(old, next Config) bool { return old.History != next.History }},
+	{field: "history_max_age", operator: true,
+		changed: func(old, next Config) bool {
+			o, n, ok := parsedHistory(old, next)
+			if !ok {
+				return old.HistoryMaxAge != next.HistoryMaxAge
+			}
+			return o.MaxAgeDuration != n.MaxAgeDuration
+		}},
+	{field: "history_max_bytes", operator: true,
+		changed: func(old, next Config) bool {
+			o, n, ok := parsedHistory(old, next)
+			if !ok {
+				return old.HistoryMaxBytes != next.HistoryMaxBytes
+			}
+			return o.MaxBytesValue != n.MaxBytesValue
+		}},
 	// Decides the whole shape of the runtime, in either mode. The admin API
 	// never lets a client set this, but the manager itself does on transition.
 	{field: "is_vod", inVOD: true,
 		changed: func(old, next Config) bool { return old.IsVOD != next.IsVOD }},
+}
+
+// inheritedSpelledOut is c with an inherited history written out as the
+// gateway default def it resolves to, so that the restart rules compare what
+// the channel runs under: moving from inherit to an explicit value equal to
+// the default changes nothing the runtime froze, and costs no restart.
+func inheritedSpelledOut(c Config, def gocfg.HistoryConfig) Config {
+	if c.History != "" {
+		return c
+	}
+	c.History, c.HistoryMaxAge, c.HistoryMaxBytes = string(def.History), def.MaxAge, def.MaxBytes
+	return c
+}
+
+// parsedHistory parses the history fields of both configs. ok is false when
+// either does not parse (a stored config a validated edit never makes), and
+// the caller then compares the spellings.
+func parsedHistory(old, next Config) (o, n gocfg.HistoryConfig, ok bool) {
+	o, errOld := gocfg.ParseHistory("", old.historyConfig())
+	n, errNext := gocfg.ParseHistory("", next.historyConfig())
+	return o, n, errOld == nil && errNext == nil
 }
 
 // applies reports whether r restarts a channel in mode.

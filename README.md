@@ -131,8 +131,8 @@ Channels are added at runtime through the Admin API — no restart required.
 
 ### Disk grows without limit by default
 
-`store.cleanup` defaults to `disabled`: segments are never deleted. On a bind
-mount you can see that happening. In a **named volume you cannot** — it grows
+`store.cleanup` defaults to `disabled` and `store.history` to `all`: segments are
+never deleted. On a bind mount you can see that happening. In a **named volume you cannot** — it grows
 inside the engine's storage until the host disk fills and unrelated services
 start failing. A live channel running for days makes this a matter of when.
 
@@ -143,11 +143,11 @@ to a named volume (`DATA_MOUNT=sluice-data`), watch it:
 docker system df -v | grep sluice-data
 ```
 
+`history` is what bounds the growth: see [Bounded history](#bounded-history).
 `cleanup: on_expire` deletes a segment when it leaves the live window, and only
-for a channel that sets `keep_all_segments: false`. A channel with the default
-`keep_all_segments: true` keeps every segment, so for it `on_expire` deletes
-nothing. Note the volume also holds AES-128 content keys, so it is not merely a
-disposable cache.
+for a channel whose history is `window`. For `all` it deletes nothing, and
+`limited` deletes by its own limits whatever `cleanup` says. Note the volume also
+holds AES-128 content keys, so it is not merely a disposable cache.
 
 To see the use from the gateway, read `GET /admin/api/disk` or the
 `mpd_channel_disk_bytes` and `mpd_data_dir_free_bytes` metrics (see
@@ -188,10 +188,131 @@ start with an error naming the key.
   files (sidecars, `decrypt.json`, `hls-source.json`, saved manifests) are still
   written.
 - **Nothing is deleted** because space is low. Freeing room is up to the operator.
+  A `limited` history (see [Bounded history](#bounded-history)) is a separate thing:
+  its limits do not read free space and a hold does not stop them.
 - If the platform cannot report free space the hold never engages. A failed reading
   leaves the state as it was, and is logged once per run of failed readings: as a
   warning that low-space protection is off until the space can be read, or, during
   a hold, that ingest stays held. With `warn` and `stop` both 0 nothing is logged.
+
+### Bounded history
+
+`history` says how much of a channel's past stays on disk and is served. A channel
+sets it with `history`, `history_max_age` and `history_max_bytes`; the same three keys
+under `store` are the default of every channel that sets no `history` of its own.
+Such a channel inherits the whole block, limits included, and a channel that sets
+`history` uses only the limits it sets itself. A `PUT` that leaves `history` out sets it
+back to inheriting.
+
+- **`all`** (the default): keeps every segment, whatever `store.cleanup` says. A channel
+  whose origin ends becomes a VOD of everything stored.
+- **`limited`**: keeps everything within the limits and deletes the oldest segments
+  beyond them, as below. `store.cleanup` does not matter to it.
+- **`window`**: serves only the live window (`window.depth`). With
+  `store.cleanup: on_expire` a segment that leaves the window is deleted; with `disabled`
+  it stays on disk, no longer served, and a VOD transition finds it again.
+
+`history_max_age` is a Go duration such as `168h`; there is no day unit, so `7d` is
+refused. `history_max_bytes` is a size in the style of `low_space`: an integer followed
+by `B`, `KiB`, `MiB`, `GiB` or `TiB`, such as `500GiB`. `limited` needs at least one.
+`0` (`0s` for the age) or an empty value means no such limit, and a limit under another
+mode is refused so that a mistyped mode cannot hide it. A bad value in `config.yaml`
+fails at start with an error naming the key (`store.history_max_age: invalid duration
+"7d" ...`); through the Admin API it is a 400 whose field is `history`,
+`history_max_age` or `history_max_bytes` and whose code is `invalid_value`, `required`
+(`limited` with no limit) or `not_applicable` (a limit with another mode). `store.history`
+is read when the gateway starts, so a changed default reaches an inheriting channel at
+the gateway's next start.
+
+**What `limited` deletes, and when.** Each Live channel is checked a minute after it
+starts and every minute after that. Within each Representation the oldest segments go,
+as a run by segment number, so a trim never leaves a hole in the middle. A segment goes
+when either limit says so:
+
+- **Age:** the media newer than it in the same Representation (and in the channel's newer
+  periods) adds up to `history_max_age` or more. Each Representation is counted by its own
+  segment durations, back from its own newest segment, not by one clock shared by the
+  tracks.
+- **Bytes:** the channel's `disk.data_bytes` (see [Disk use](#disk-use); every file but
+  the Exports, less the decrypt conversion's staging directory) is over
+  `history_max_bytes`. That figure is the last walk of the directory, moved by every segment
+  stored and deleted since (a walk takes off what was deleted while it ran). The byte limit
+  waits for a new walk when the channel starts, and after files were removed without being
+  counted, as the decrypt conversion's swap does; a channel with no walk yet is not trimmed
+  by bytes.
+
+A Representation always keeps its newest `window.depth` plus `window.safe_edge_buffer`
+of media (126 s by default), so a limit shorter than that acts as that window, and the
+gateway logs a warning at start. A file modified less than `history_max_age` ago (or
+less than that live window ago, if longer) is kept, and so is every segment after it in
+its Representation: files copied or restored into the directory stay until their
+modification time ages. For the byte limit the guard is the live window alone.
+
+**What it never deletes.** The live window. Any channel that is not Live (static
+ingesting, transitioning, VOD, VOD failed), and a DASH channel before it has accepted an
+MPD. A period the origin still lists keeps its `init.mp4`, its `segments.jsonl` and its
+newest segment in each Representation, and so does one it omits whose newest segment
+is no older than the oldest listed period's (an MPD from a lagging edge may omit the
+current period); any other period the origin no longer lists is removed whole: its
+segments, inits, sidecars and then its empty directories. Nothing else in the
+channel directory is touched: `origin.mpd` (the channel's and each period's),
+`decrypt.json`, `keys.json`, `hls-source.json`, the Exports and the VOD's files stay.
+
+A `limited` channel is served as an `all` one is: the DASH manifest advertises a 24-hour
+time-shift depth and the HLS playlists list everything stored. The manifest lists only
+segments still stored, and a player that asks for an earlier one gets a 404. A restart does not fetch a
+trimmed segment again, and raising a limit brings nothing back. The VOD of a `limited`
+channel holds what the trim left.
+
+**Changing it.** A change to `history`, `history_max_age` or `history_max_bytes` restarts
+a running channel, except a VOD. The values are compared as parsed, so `60m` and `1h`, or
+inheriting and writing the default out, are no change. The admin page's channel form
+asks for confirmation before a change that deletes. Restoring a VOD to live starts a new
+run of the channel, so a restored `limited` channel starts trimming, and a restored
+`window` one under `on_expire` starts deleting what lies beyond its window.
+
+**Looking at it.** Each channel's status (`GET /admin/api/channels` and
+`.../{channelID}/status`) has a `history` object for every configured channel, the
+history it runs under, inherited or not:
+
+```json
+"history": {"mode": "limited", "max_age_seconds": 604800, "max_bytes": 536870912000,
+            "trimmed_files": 1200, "trimmed_bytes": 1258291200,
+            "last_trimmed_at": "2026-12-09T03:00:00Z"}
+```
+
+`max_age_seconds` and `max_bytes` are left out when there is no such limit. For a running
+channel whose history is `limited`, the trim fields count since the channel last started
+and are left out while zero. `over_limit: true` means the channel is over
+`history_max_bytes` by more than lies outside its live window, which is never trimmed (the
+figure also counts files that are not segments, such as inits and playlists). `GET
+/admin/api/disk` has `history_default`, the gateway's `store` block as written
+(`history`, `history_max_age`, `history_max_bytes`). The log says what happened:
+
+- `channel history`, at each start of a channel: the mode, the limits and whether they are
+  inherited.
+- `trimmed history`, for each pass that deleted: `files`, `bytes`, `periods_removed` and the
+  `rule` (`age`, `bytes` or `age+bytes`).
+- `history is over history_max_bytes, and what is over lies inside the live window`, once
+  each time `over_limit` begins; `history trim failed`; and
+  `history_max_age is shorter than the live window span; the span applies instead`.
+- `channel's stored history does not parse; it keeps all its history until the setting is
+  fixed`: a hand-edited `channels.json` value that does not parse runs as `all`.
+
+`.tmp-*` files, the leftovers of a write that was killed, are removed from each
+Representation directory whenever a channel starts and in the rebuild of a VOD
+transition; nothing outside Representation directories is swept.
+
+**Upgrade notes.**
+
+- A `channels.json` that still has `keep_all_segments: false` for a channel no longer
+  gets the sliding window: the key is ignored, with one warning per channel when the gateway
+  starts, and the channel keeps everything until it is edited to `history: window` (or the
+  gateway's `store.history` is set to `window`). A `true` needs no change.
+- The first restart of a `window` channel under `store.cleanup: on_expire` deletes the
+  segment files it finds beyond the newest 120 per Representation, such as those an earlier
+  run under `all` left, when the channel stores its next segment. A Representation the
+  restart could not read (its init or segment timing missing) is left alone.
 
 ### Configuration
 
@@ -300,6 +421,9 @@ store:
   low_space:
     warn: "10GiB"                  # Free space below this is reported; 0 = off
     stop: "2GiB"                   # Below this, ingest is held until free space is twice it; 0 = off
+  history: "all"                   # all | limited | window; what a channel with no history of its own keeps
+  history_max_age: ""              # limited only (0 is accepted anywhere): Go duration such as 168h; empty or 0 = no age limit
+  history_max_bytes: ""            # limited only (0 is accepted anywhere): size such as 500GiB; empty or 0 = no byte limit
 
 window:
   depth: "120s"                    # Sliding window size (timeShiftBufferDepth)
@@ -360,7 +484,7 @@ credentials instead (`curl -u`), as in the examples below.
 | `POST` | `/admin/api/channels/{channelID}/keys` | Add content keys for new KIDs to a DASH decrypt channel |
 | `POST` | `/admin/api/channels/{channelID}/exports/preflight` | Say whether a selection can be exported, its options, holes and estimated size |
 | `POST` | `/admin/api/channels/{channelID}/exports` | Queue an Export (202; 409 with reasons; 507 when only disk space is short) |
-| `GET` | `/admin/api/disk` | Free and total space of the filesystem under `data_dir`, the low-space state, the bytes the gateway's directories hold, and the directories that belong to no channel |
+| `GET` | `/admin/api/disk` | Free and total space of the filesystem under `data_dir`, the low-space state, the gateway's history default, the bytes the gateway's directories hold, and the directories that belong to no channel |
 | `GET` | `/admin/api/exports` | List Exports, newest first; `?channel=` limits them to one channel |
 | `GET` | `/admin/api/exports/{exportID}` | One Export |
 | `POST` | `/admin/api/exports/{exportID}/cancel` | Cancel a queued or running Export |
@@ -399,7 +523,8 @@ what the channel has written since it last started, it counts what is on disk.
 
 The gateway walks every directory under `data_dir` at start and then every hour,
 and walks one channel's directory again after a purge, when an Export ends or is
-deleted, and when a DASH decryption conversion or a VOD transition ends. In between,
+deleted, when a DASH decryption conversion or a VOD transition ends, and after a pass
+of a `limited` history that deleted segments. In between,
 the figure follows the media segments it writes and removes. Files other than media
 segments that change in between (an `init.mp4`, sidecars, playlists) are counted by the
 next walk, and a segment written while its directory is being walked may be counted
@@ -419,7 +544,9 @@ twice or not at all until then.
     "stop_bytes": 2147483648,
     "resume_at_bytes": 4294967296,
     "since": "2026-12-08T10:15:00Z"
-  }
+  },
+  "history_default": {"history": "all", "history_max_age": "", "history_max_bytes": ""},
+  "cleanup": "disabled"
 }
 ```
 
@@ -432,7 +559,9 @@ as the Exports a deleted channel left behind, sorted by name.
 `low_space` says where the free space stands against the two levels of
 [Low free space](#low-free-space): `state` is `ok`, `warn` or `held`, and `since` (when
 the state began) is left out while it is `ok`. A level that is off reports `0`, and
-`resume_at_bytes` (twice `stop_bytes`) is then `0` too.
+`resume_at_bytes` (twice `stop_bytes`) is then `0` too. `history_default` is the
+`store` history block of [Bounded history](#bounded-history) as the config spells it,
+and `cleanup` is `store.cleanup` (`disabled` when the config leaves it out).
 
 While a channel's ingest is held, its status (in both `GET /admin/api/channels` and
 `.../{channelID}/status`) has an `ingest_hold` object, and has none otherwise. Its
@@ -485,13 +614,14 @@ Optional fields:
 | `fetch_headers` | `[{"name":…,"value":…}]` injected into every video request: manifest, playlist, segment, init and AES key |
 | `license_headers` | Same shape, injected into DRM license proxy requests |
 | `forward_client_ip` | Pass `X-Forwarded-For` to the license server |
-| `keep_all_segments` | Unbounded DVR window; defaults to true, set `false` for the sliding window |
+| `history` | `all`, `limited` or `window`; left out or empty inherits the gateway's `store` history block (see [Bounded history](#bounded-history)) |
+| `history_max_age`, `history_max_bytes` | The limits of `limited`, as `168h` and `500GiB`; `limited` needs at least one that is not `0`, and a limit other than `0` with another mode is refused. `0` or empty = no limit |
 
 #### DASH decrypt mode
 
 The gateway decides per Period and AdaptationSet: when every Representation's `tenc` KID, and every KID in its init's `seig` sample groups, has a content key and the scheme is `cenc` or `cbcs`, it stores the init as a clear one and decrypts each segment in place (no remux), and the served manifest drops that AdaptationSet's `ContentProtection`. Any other AdaptationSet stays encrypted. `cens` and `cbc1` are not supported. A wrong key cannot be detected: its segments decrypt to garbage, not to an error.
 
-Key rotation through `seig` sample groups is supported: each sample is decrypted with the key of the KID its group names, so every KID a track rotates to needs a key. A segment whose own sample group rotates to a KID with no key cannot be stored, because its AdaptationSet is already clear: it is withheld (not served) and the KID is listed in a `missing_key` warning. Each withheld segment is recorded in the AdaptationSet's `decrypt.json` under `withheld`, per Representation: its segment number, its MPD time and duration, its byte range where only a SegmentBase index gives one, and the KIDs it lacks (never a key), so the warning survives a restart. When that key is added the KID leaves the warning at once, and the channel fetches the withheld segments again: while it ingests, a live channel on its next poll and a static one by enumerating its MPD once more; once it is VOD, by fetching once each recorded segment whose KIDs all have keys, its request rebuilt from the record and the origin MPD that described its period (`origin.mpd`, or the period's saved copy), however long ago that MPD's live window closed. The VOD then serves them, its saved `manifest.mpd` and local playlists are rewritten, and only then do they leave `decrypt.json`. Nothing else is fetched: a segment the origin failed to serve while the channel ingested, or one it listed later, is never asked for, so the VOD grows by its withheld segments only. A recorded segment the origin fails to serve stays recorded (with no warning, since the key is held) and is tried once more at the next start of the VOD, or when a key that one of the channel's withheld segments needs is added. A segment a live poll stores after all leaves the record. On a channel with `keep_all_segments: false` and `on_expire` cleanup, so does a segment once its media time (its `tfdt`, recorded with it) falls behind the window the channel keeps of its period, and every segment of a period the channel has let go of; the record holds at most as many segments per Representation as its index does, and a VOD of such a channel fetches only withheld segments that adjoin, by media time, what it publishes of their period; those of a period it publishes nothing of stay recorded but are not fetched. The record is written about once a second, less often as it grows (up to every 30 seconds for a record of 15 MB), and when the channel stops: a crash loses what changed since the last write, so a segment withheld then is not fetched into the VOD. Adding a key to a stopped channel does not start it; its next start fetches them: a static MPD is enumerated again, a live channel fetches what its MPD still lists, and once it is VOD it fetches the rest as above.
+Key rotation through `seig` sample groups is supported: each sample is decrypted with the key of the KID its group names, so every KID a track rotates to needs a key. A segment whose own sample group rotates to a KID with no key cannot be stored, because its AdaptationSet is already clear: it is withheld (not served) and the KID is listed in a `missing_key` warning. Each withheld segment is recorded in the AdaptationSet's `decrypt.json` under `withheld`, per Representation: its segment number, its MPD time and duration, its byte range where only a SegmentBase index gives one, and the KIDs it lacks (never a key), so the warning survives a restart. When that key is added the KID leaves the warning at once, and the channel fetches the withheld segments again: while it ingests, a live channel on its next poll and a static one by enumerating its MPD once more; once it is VOD, by fetching once each recorded segment whose KIDs all have keys, its request rebuilt from the record and the origin MPD that described its period (`origin.mpd`, or the period's saved copy), however long ago that MPD's live window closed. The VOD then serves them, its saved `manifest.mpd` and local playlists are rewritten, and only then do they leave `decrypt.json`. Nothing else is fetched: a segment the origin failed to serve while the channel ingested, or one it listed later, is never asked for, so the VOD grows by its withheld segments only. A recorded segment the origin fails to serve stays recorded (with no warning, since the key is held) and is tried once more at the next start of the VOD, or when a key that one of the channel's withheld segments needs is added. A segment a live poll stores after all leaves the record. On a channel with `history: window` and `on_expire` cleanup, so does a segment once its media time (its `tfdt`, recorded with it) falls behind the window the channel keeps of its period, and every segment of a period the channel has let go of; the record holds at most as many segments per Representation as its index does, and a VOD of such a channel fetches only withheld segments that adjoin, by media time, what it publishes of their period; those of a period it publishes nothing of stay recorded but are not fetched. On a `limited` channel a segment leaves the record once the trim has let go of the media time it covers, and a VOD fetches every withheld segment still recorded. The record is written about once a second, less often as it grows (up to every 30 seconds for a record of 15 MB), and when the channel stops: a crash loses what changed since the last write, so a segment withheld then is not fetched into the VOD. Adding a key to a stopped channel does not start it; its next start fetches them: a static MPD is enumerated again, a live channel fetches what its MPD still lists, and once it is VOD it fetches the rest as above.
 
 An AdaptationSet stored encrypted whose stored segments rotate to a KID with no key is not converted when the key in its init arrives: it stays encrypted and its `missing_key` warning names the rotation KID. It is tried again when that KID's key is added, or at the next start.
 
@@ -593,9 +723,9 @@ On restart, channels with `is_vod: true` are restored as VOD directly — no re-
 
 A VOD serves one run of consecutive segment numbers (the oldest run) of each rendition, so a hole in its stored audio or video ends playback there while what is stored after the hole stays on disk, in `local.*` and in an Export. The channel status says so in `vod_warnings`: one line for the DASH manifest and one per HLS playlist (renditions that end at the same place share a line), each naming how far into the VOD it ends and the period. A hole in text does not shorten the served audio or video (the text track is served cut to its own run), and a hole in a Representation or rendition that carries no timing says nothing of where playback ends; neither is reported. The lines are recomputed whenever the VOD is published again (after withheld segments are fetched or an AdaptationSet is converted) and when it is restored, so filling the hole clears them.
 
-How much history the VOD covers is decided long before the transition, by `keep_all_segments` (default true) and `store.cleanup`: the rebuild can only find what is still on disk.
+How much history the VOD covers is decided long before the transition, by the channel's `history` (default `all`) and, for `window`, `store.cleanup`: the rebuild can only find what is still on disk, so a `limited` channel's VOD starts where its trim left it.
 
-To undo a transition that fired on an origin hiccup, `POST .../restore-to-live` (「還原直播」 in the admin UI). Segments are kept, the channel goes back to live ingest, and the automatic transition is suppressed until the origin delivers a new segment — otherwise the still-finished origin would send it straight back to VOD.
+To undo a transition that fired on an origin hiccup, `POST .../restore-to-live` (「還原直播」 in the admin UI). Nothing is deleted by the restore itself, and the channel goes back to live ingest under its history (a `limited` one trims, and a `window` one under `on_expire` deletes what lies beyond its window, see [Bounded history](#bounded-history)), and the automatic transition is suppressed until the origin delivers a new segment — otherwise the still-finished origin would send it straight back to VOD.
 
 To manually trigger (e.g., when the origin doesn't signal end-of-stream):
 

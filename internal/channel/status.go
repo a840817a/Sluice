@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	gocfg "github.com/a840817a/sluice/internal/config"
 	"github.com/a840817a/sluice/internal/dashdecrypt"
 	"github.com/a840817a/sluice/internal/diskusage"
 	"github.com/a840817a/sluice/internal/export"
@@ -35,6 +36,16 @@ func (m *Manager) info(id string, cfg Config, rt *channelRuntime) ChannelInfo {
 	st.Export = m.latestExport(id)
 	if f, ok := m.usage.Figures(id); ok {
 		st.Disk = &DiskStats{DataBytes: f.Data, ExportBytes: f.Export}
+	}
+	if rt != nil && !cfg.IsVOD {
+		st.History = historyStatus(rt.history)
+		if rt.trimmer != nil {
+			st.History.addCounters(rt.trimmer.counters())
+		}
+	} else {
+		// A VOD takes its stored setting, which an edit changes without a
+		// restart; a stopped channel has no runtime to ask.
+		st.History = historyStatus(resolveHistory(m.gwCfg, cfg))
 	}
 	st.Actions = allowedActions(cfg, rt, m.exports.Busy(id))
 	// The defaults are filled in for the reader only: a stored config that
@@ -66,6 +77,22 @@ func (m *Manager) Channels() map[string]ChannelInfo {
 // channelIDs lists the configured channels.
 func (m *Manager) channelIDs() []string {
 	return slices.Collect(maps.Keys(m.store.List()))
+}
+
+// HistoryDefault is the gateway's store history block, which a channel that
+// sets no history of its own inherits. An unset mode reads as all.
+func (m *Manager) HistoryDefault() gocfg.HistoryConfig {
+	return resolveHistory(m.gwCfg, Config{})
+}
+
+// Cleanup is the gateway's store.cleanup: whether segments that fall out of the
+// live window are deleted (on_expire) or kept. An unset value reads as
+// disabled, as a loaded config does.
+func (m *Manager) Cleanup() gocfg.CleanupMode {
+	if m.gwCfg.Store.Cleanup == "" {
+		return gocfg.CleanupDisabled
+	}
+	return m.gwCfg.Store.Cleanup
 }
 
 // DiskUsage reports what the data dir's directories hold and how much room the
@@ -139,10 +166,61 @@ type ChannelStatus struct {
 	// Its mode is unchanged. Absent otherwise, and for a channel that does not
 	// ingest (VOD, Transitioning, VOD failed).
 	IngestHold *IngestHold `json:"ingest_hold,omitempty"`
+	// History is the history the channel runs under: its own setting, or the
+	// gateway's default when it sets none. Present for every configured
+	// channel, a VOD and a stopped one included.
+	History *HistoryStatus `json:"history,omitempty"`
 	// Actions is what the manager would accept for this channel now. Absent
 	// when there is none (an export is running on a stopped channel), and on
 	// a status that info did not put together.
 	Actions []Action `json:"actions,omitempty"`
+}
+
+// HistoryStatus is a channel's resolved history. The limits are left out
+// when unset. The trim fields are set only for a running channel whose
+// history is limited, count from when its runtime started, and like the
+// limits are left out while zero: nothing trimmed, not over the limit.
+type HistoryStatus struct {
+	Mode          string `json:"mode"`
+	MaxAgeSeconds *int64 `json:"max_age_seconds,omitempty"`
+	MaxBytes      *int64 `json:"max_bytes,omitempty"`
+	// TrimmedFiles and TrimmedBytes are the segment files trimmed and the
+	// bytes they held.
+	TrimmedFiles int64 `json:"trimmed_files,omitempty"`
+	TrimmedBytes int64 `json:"trimmed_bytes,omitempty"`
+	// LastTrimmedAt is when a segment was last trimmed.
+	LastTrimmedAt *time.Time `json:"last_trimmed_at,omitempty"`
+	// OverLimit is whether the last measurement was over the byte limit by
+	// more than the history outside the live window holds.
+	OverLimit bool `json:"over_limit,omitempty"`
+}
+
+// addCounters sets the trim fields of s.
+func (s *HistoryStatus) addCounters(c historyCounters) {
+	s.TrimmedFiles, s.TrimmedBytes, s.OverLimit = c.files, c.bytes, c.overLimit
+	if !c.last.IsZero() {
+		last := c.last
+		s.LastTrimmedAt = &last
+	}
+}
+
+// historyStatus reports h. A byte limit past the int64 range is reported as
+// the largest number JSON clients read exactly, not wrapped.
+func historyStatus(h gocfg.HistoryConfig) *HistoryStatus {
+	out := &HistoryStatus{Mode: string(h.History)}
+	if h.MaxAgeDuration > 0 {
+		// Whole seconds, rounded up: a limit under a second is still a limit.
+		sec := int64(h.MaxAgeDuration / time.Second)
+		if h.MaxAgeDuration%time.Second != 0 {
+			sec++
+		}
+		out.MaxAgeSeconds = &sec
+	}
+	if h.MaxBytesValue > 0 {
+		b := int64(min(h.MaxBytesValue, 1<<53-1))
+		out.MaxBytes = &b
+	}
+	return out
 }
 
 // IngestHoldReasonLowDiskSpace is the reason of an IngestHold made by a low

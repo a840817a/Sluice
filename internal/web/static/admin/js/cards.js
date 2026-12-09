@@ -32,6 +32,12 @@ const configs = new Map();
  *  poll (the server's restart_fields; none while the channel is stopped). */
 const restartFields = new Map();
 
+/** id → the channel's resolved history (status.history) as of the last poll. */
+const histories = new Map();
+
+/** id → the channel's mode (status.mode) as of the last poll. */
+const modes = new Map();
+
 /** Returns the last-seen config for a channel, or null. */
 export function configFor(id) {
   return configs.get(id) || null;
@@ -40,6 +46,16 @@ export function configFor(id) {
 /** Returns the fields an edit of a channel would restart it to apply. */
 export function restartFieldsFor(id) {
   return restartFields.get(id) || [];
+}
+
+/** Returns the history a channel runs under, as of the last poll, or null. */
+export function historyFor(id) {
+  return histories.get(id) || null;
+}
+
+/** Returns the mode a channel is in (live, vod, ...) as of the last poll, or ''. */
+export function modeFor(id) {
+  return modes.get(id) || '';
 }
 
 // ── patch helpers ───────────────────────────────────────────────────────────
@@ -285,9 +301,13 @@ export function renderCards(container, data, exports) {
 
   configs.clear();
   restartFields.clear();
+  histories.clear();
+  modes.clear();
   ids.forEach(id => {
     configs.set(id, data[id].config || {});
     restartFields.set(id, data[id].restart_fields || []);
+    histories.set(id, (data[id].status && data[id].status.history) || null);
+    modes.set(id, (data[id].status && data[id].status.mode) || '');
   });
 
   if (!ids.length) {

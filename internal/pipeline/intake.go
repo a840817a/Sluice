@@ -3,7 +3,6 @@ package pipeline
 import (
 	"context"
 	"log/slog"
-	"os"
 	"time"
 
 	"github.com/a840817a/sluice/internal/config"
@@ -203,26 +202,14 @@ func (in *Intake) Store(ctx context.Context, task *queue.SegmentTask, data []byt
 	return Outcome{Stored: true, New: committed.New, Published: committed.Published, Bytes: len(data)}
 }
 
-// removeFiles deletes the segment files at paths. A file already gone is
-// not an error; any other failure is logged and skipped. Each file it removes
-// is reported to usage (which may be nil) with the size it had; a file whose
-// size cannot be read is still removed, and just not reported.
+// removeFiles is store.RemoveFiles, reporting each removed file's size to
+// usage, which may be nil.
 func removeFiles(paths []string, usage Usage) {
-	for _, path := range paths {
-		var size int64
-		if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
-			size = info.Size()
-		}
-		err := os.Remove(path)
-		if err != nil && !os.IsNotExist(err) {
-			slog.Warn("cleanup: failed to remove expired segment",
-				"path", path, "err", err)
-			continue
-		}
-		if err == nil && size > 0 && usage != nil {
-			usage.Lost(size)
-		}
+	var lost func(int64)
+	if usage != nil {
+		lost = usage.Lost
 	}
+	store.RemoveFiles(paths, lost)
 }
 
 // persistSegmentMeta appends this segment's metadata to its representation's

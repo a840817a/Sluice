@@ -87,12 +87,13 @@ func (m *Manager) restartWithConfig(ctx context.Context, id string, requested Co
 // ingest: it clears IsVOD, restarts the channel, and marks it so the automatic
 // VOD transition does not immediately undo the restore.
 //
-// Nothing on disk is touched. The segments recorded so far stay where they are
-// and the live index rebuilds from them, so a keep-all channel resumes with its
-// whole history intact. A channel that explicitly asked for the sliding window
-// comes back with only a window's worth of it — and, under
-// store.cleanup: on_expire, will start deleting what falls out. That is the
-// operator's call to make; the admin UI warns before asking for it.
+// The restore itself touches nothing on disk. The segments recorded so far
+// stay where they are and the live index rebuilds from them, so a channel
+// whose history is all resumes with its whole history intact. One whose
+// history is window comes back with only a window's worth of it, and under
+// store.cleanup: on_expire deletes the rest at its first segment. One whose
+// history is limited is trimmed to its limits again. That is the operator's
+// call to make; the admin UI warns before asking for it.
 func (m *Manager) RestoreToLive(ctx context.Context, id string) error {
 	op, err := m.admit(id, opRestart)
 	if err != nil {
@@ -165,7 +166,8 @@ func (m *Manager) UpdateConfig(ctx context.Context, id string, requested Config)
 		return UpdateResult{}, ErrChannelNotFound
 	}
 	next := mergedOperatorConfig(requested, oldCfg, false)
-	blockers := restartRequired(rt.Config(), next, rt.Mode())
+	def := m.HistoryDefault()
+	blockers := restartRequired(inheritedSpelledOut(rt.Config(), def), inheritedSpelledOut(next, def), rt.Mode())
 	if len(blockers) > 0 {
 		rt.configMu.Unlock()
 		if err := op.escalate(opRestart); err != nil {

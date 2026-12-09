@@ -40,6 +40,13 @@ func segmentFile(dir string, segNo uint64) (string, bool) {
 	return "", false
 }
 
+// StagingDirName is the directory under a channel's directory where the
+// decrypt conversion stages AdaptationSets (dashdecrypt). It lies outside
+// periods/, so a scan of the stored media never sees it. It is named here so
+// that the disk measurement, which must not import the conversion, can tell
+// its bytes from the media's.
+const StagingDirName = ".decrypt-staging"
+
 // InitFileName is the on-disk name of a representation's initialization segment.
 const InitFileName = "init.mp4"
 

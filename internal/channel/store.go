@@ -128,9 +128,6 @@ func cloneConfig(cfg Config) Config {
 	if cfg.EnableWidevine != nil {
 		cfg.EnableWidevine = BoolPtr(*cfg.EnableWidevine)
 	}
-	if cfg.KeepAllSegments != nil {
-		cfg.KeepAllSegments = BoolPtr(*cfg.KeepAllSegments)
-	}
 	return cfg
 }
 
@@ -145,7 +142,25 @@ func (s *Store) load() error {
 	if err := json.Unmarshal(data, &s.channels); err != nil {
 		return err
 	}
+	warnRetiredKeys(s.path, data)
 	return nil
+}
+
+// warnRetiredKeys logs one warning for each stored channel that still has the
+// retired keep_all_segments key. It is no longer read (ADR-0012), so a channel
+// that had it false now keeps everything unless history says otherwise, and
+// the operator should hear that rather than find out from the disk.
+func warnRetiredKeys(path string, data []byte) {
+	var raw map[string]map[string]json.RawMessage
+	if json.Unmarshal(data, &raw) != nil {
+		return
+	}
+	for _, id := range slices.Sorted(maps.Keys(raw)) {
+		if _, ok := raw[id]["keep_all_segments"]; ok {
+			slog.Warn("channel store: keep_all_segments is no longer read; history replaces it",
+				"channel", id, "path", path)
+		}
+	}
 }
 
 // commit persists a candidate before publishing it to readers. The caller

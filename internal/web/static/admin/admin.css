@@ -597,8 +597,9 @@ table.tracks .r { text-align: right; }
 .drawer .btn-icon { width: var(--h-md); height: var(--h-md); padding: 0; }
 
 /* A confirmation: the same markup as a drawer, centred and only as tall as
- * its content. */
-.drawer-overlay.dialog { justify-content: center; align-items: center; padding: 16px; }
+ * its content. It sits above the drawers: the edit form asks before it saves,
+ * and the drawer, later in the page, would otherwise cover the question. */
+.drawer-overlay.dialog { justify-content: center; align-items: center; padding: 16px; z-index: 110; }
 .drawer-overlay.dialog .drawer {
   width: min(480px, 100%); height: auto; max-height: calc(100vh - 32px);
   border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden;

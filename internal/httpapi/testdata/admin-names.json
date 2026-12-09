@@ -194,6 +194,27 @@
     },
     {
       "code": "invalid_value",
+      "field": "history",
+      "from": [
+        "channel"
+      ]
+    },
+    {
+      "code": "invalid_value",
+      "field": "history_max_age",
+      "from": [
+        "channel"
+      ]
+    },
+    {
+      "code": "invalid_value",
+      "field": "history_max_bytes",
+      "from": [
+        "channel"
+      ]
+    },
+    {
+      "code": "invalid_value",
       "field": "key_mode",
       "from": [
         "channel"
@@ -235,6 +256,20 @@
       ]
     },
     {
+      "code": "not_applicable",
+      "field": "history_max_age",
+      "from": [
+        "channel"
+      ]
+    },
+    {
+      "code": "not_applicable",
+      "field": "history_max_bytes",
+      "from": [
+        "channel"
+      ]
+    },
+    {
       "code": "purge_incomplete",
       "from": [
         "channel"
@@ -243,6 +278,13 @@
     {
       "code": "required",
       "field": "content_keys",
+      "from": [
+        "channel"
+      ]
+    },
+    {
+      "code": "required",
+      "field": "history",
       "from": [
         "channel"
       ]
@@ -333,6 +375,7 @@
       "decrypt_warnings": "[]Warning",
       "disk": "DiskStats",
       "export": "Job",
+      "history": "HistoryStatus",
       "id": "string",
       "ingest_hold": "IngestHold",
       "mode": "string",
@@ -351,8 +394,10 @@
       "enabled": "bool",
       "fetch_headers": "[]Header",
       "forward_client_ip": "bool",
+      "history": "string",
+      "history_max_age": "string",
+      "history_max_bytes": "string",
       "is_vod": "bool",
-      "keep_all_segments": "bool",
       "key_mode": "string",
       "license_headers": "[]Header",
       "playready_license_url": "string",
@@ -380,6 +425,15 @@
     "Header": {
       "name": "string",
       "value": "string"
+    },
+    "HistoryStatus": {
+      "last_trimmed_at": "string",
+      "max_age_seconds": "number",
+      "max_bytes": "number",
+      "mode": "string",
+      "over_limit": "bool",
+      "trimmed_bytes": "number",
+      "trimmed_files": "number"
     },
     "Hole": {
       "count": "number",
@@ -470,8 +524,10 @@
       "enabled": "bool",
       "fetch_headers": "[]Header",
       "forward_client_ip": "bool",
+      "history": "string",
+      "history_max_age": "string",
+      "history_max_bytes": "string",
       "is_vod": "bool",
-      "keep_all_segments": "bool",
       "key_mode": "string",
       "license_headers": "[]Header",
       "playready_license_url": "string",
@@ -555,9 +611,11 @@
       "enabled": "bool",
       "fetch_headers": "[]Header",
       "forward_client_ip": "bool",
+      "history": "string",
+      "history_max_age": "string",
+      "history_max_bytes": "string",
       "id": "string",
       "is_vod": "bool",
-      "keep_all_segments": "bool",
       "key_mode": "string",
       "license_headers": "[]Header",
       "playready_license_url": "string",
@@ -576,7 +634,9 @@
       "name": "string"
     },
     "diskResponse": {
+      "cleanup": "string",
       "free_bytes": "number",
+      "history_default": "historyDefault",
       "leftovers": "[]diskLeftover",
       "low_space": "LowSpaceStatus",
       "total_bytes": "number",
@@ -589,6 +649,11 @@
       "holes": "[]Hole",
       "item": "number",
       "reasons": "[]Reason"
+    },
+    "historyDefault": {
+      "history": "string",
+      "history_max_age": "string",
+      "history_max_bytes": "string"
     },
     "keysAddedResponse": {
       "added_kids": "[]string"

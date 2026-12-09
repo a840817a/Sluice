@@ -166,6 +166,8 @@ export function cardView(id, cfg, status, exports) {
   progressView(set, status);
   exportProgressView(set, status.export);
   diskUsageView(set, status.disk);
+  set('historyLine', { text: status.history ? fmt.historyText(status.history) : '' });
+  historyTrimView(set, status.history);
   ingestHoldView(set, status.ingest_hold);
 
   const tracks = status.tracks || [];
@@ -378,6 +380,22 @@ function exportProgressView(set, job) {
   } else {
     set('exportBar', { attrs: { max: '100', value: String(pc) } });
   }
+}
+
+/**
+ * What a limited channel has deleted since it started, and, when it is over
+ * its limit, that the live window keeps it there. Other modes, and a limited
+ * channel that has deleted nothing, show neither.
+ */
+function historyTrimView(set, history) {
+  const limited = !!history && history.mode === 'limited';
+  const files = limited ? Number(history.trimmed_files) || 0 : 0;
+  set('historyTrimmed', {
+    hidden: files <= 0,
+    text: files > 0 ? `已刪除 ${fmt.int(files)} 個舊片段（${fmt.bytes(history.trimmed_bytes)}）` : '',
+  });
+  const over = limited && !!history.over_limit;
+  set('historyOver', { hidden: !over, text: over ? '容量超過上限，直播視窗內的片段不會刪除' : '' });
 }
 
 /** Why a channel's ingest is held, by the reason the status gives. */

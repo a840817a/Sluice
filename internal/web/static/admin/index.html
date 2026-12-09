@@ -84,6 +84,12 @@
         <span>Export <span class="mono" data-f="diskExport"></span></span>
       </span>
     </div>
+    <div class="ch-disk">
+      <span class="ch-disk-head">片段保留</span>
+      <span data-f="historyLine"></span>
+      <span data-f="historyTrimmed" hidden></span>
+    </div>
+    <p class="note warn" data-f="historyOver" hidden></p>
     </div>
 
     <div class="ch-actions">
@@ -250,10 +256,28 @@
 
   <div class="fsec">
     <div class="sec-label">片段保留</div>
-    <label class="inline-checkbox top">
-      <input type="checkbox" name="keep_all_segments" checked>
-      <span>保留所有片段<span class="tag restart" data-restart hidden>需重啟</span><br><span class="hint">DVR 可拉到頻道啟動以來，但占用較多記憶體。取消勾選則只保留滑動視窗。</span></span>
-    </label>
+    <div class="field full">
+      <label>保留多少歷史<span class="tag restart" data-restart hidden>需重啟</span></label>
+      <select name="history" data-role="history" aria-label="片段保留">
+        <option value="">依 gateway 預設</option>
+        <option value="all">全部保留</option>
+        <option value="limited">有上限</option>
+        <option value="window">只保留滑動視窗</option>
+      </select>
+    </div>
+    <div data-role="history-limits" hidden>
+      <div class="grid-2">
+        <div class="field">
+          <label>最長保存時間<span class="tag restart" data-restart hidden>需重啟</span></label>
+          <input name="history_max_age" aria-label="最長保存時間" class="mono" placeholder="例如 168h" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field">
+          <label>容量上限<span class="tag restart" data-restart hidden>需重啟</span></label>
+          <input name="history_max_bytes" aria-label="容量上限" class="mono" placeholder="例如 500GiB" autocomplete="off" spellcheck="false">
+        </div>
+      </div>
+      <span class="hint">超過保存時間或容量（先到者為準）的舊片段會被刪除；直播視窗內的片段一律保留。</span>
+    </div>
   </div>
 
   <div class="fsec">

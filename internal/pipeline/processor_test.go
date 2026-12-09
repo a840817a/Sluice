@@ -28,7 +28,7 @@ type protectedPipeline struct {
 
 func startProtectedPipeline(t *testing.T, pr Protection) protectedPipeline {
 	t.Helper()
-	cfg := config.Config{Store: config.StoreConfig{DataDir: t.TempDir(), KeepAllSegments: true}, Worker: config.WorkerConfig{FetchWorkers: 1, MaxRetriesStatic: 1}}
+	cfg := config.Config{Store: config.StoreConfig{DataDir: t.TempDir()}, Worker: config.WorkerConfig{FetchWorkers: 1, MaxRetriesStatic: 1}}
 	ci := index.NewChannelIndex(index.PublishImmediately, index.Retention{})
 	broker := queue.NewBroker(100)
 	pool := fetch.NewPool(fetch.NewFetcher(nil, nil, 1<<20, time.Second), broker, cfg.Worker.FetchWorkers)

@@ -104,8 +104,10 @@ func TestDiskStatusAndEndpoint(t *testing.T) {
 	got := getRaw(t, h, "/admin/api/disk")
 	want := map[string]string{
 		"free_bytes": "7000", "total_bytes": "9000", "used_bytes": "159",
-		"leftovers": `[{"name":"old","data_bytes":4,"export_bytes":30}]`,
-		"low_space": `{"state":"ok","warn_bytes":0,"stop_bytes":0,"resume_at_bytes":0}`,
+		"leftovers":       `[{"name":"old","data_bytes":4,"export_bytes":30}]`,
+		"low_space":       `{"state":"ok","warn_bytes":0,"stop_bytes":0,"resume_at_bytes":0}`,
+		"history_default": `{"history":"all","history_max_age":"","history_max_bytes":""}`,
+		"cleanup":         `"disabled"`,
 	}
 	for k, v := range want {
 		if string(got[k]) != v {
@@ -129,7 +131,36 @@ func TestDiskEndpointWithUnknownSpace(t *testing.T) {
 		t.Fatalf("GET /admin/api/disk: %d %s", w.Code, w.Body)
 	}
 	body := strings.TrimSpace(w.Body.String())
-	if want := `{"used_bytes":0,"leftovers":[],"low_space":{"state":"ok","warn_bytes":0,"stop_bytes":0,"resume_at_bytes":0}}`; body != want {
+	if want := `{"used_bytes":0,"leftovers":[],"low_space":{"state":"ok","warn_bytes":0,"stop_bytes":0,"resume_at_bytes":0},"history_default":{"history":"all","history_max_age":"","history_max_bytes":""},"cleanup":"disabled"}`; body != want {
 		t.Errorf("answer = %s, want %s", body, want)
+	}
+}
+
+// The answer says what store.cleanup is, which decides whether a channel under
+// history window deletes: the UI asks before a save or a restore that would.
+func TestDiskEndpointReportsCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts []fixtureOption
+		want string
+	}{
+		{"unset reads as disabled", nil, `"disabled"`},
+		{"disabled", []fixtureOption{withConfig(func(c *config.Config) { c.Store.Cleanup = config.CleanupDisabled })}, `"disabled"`},
+		{"on_expire", []fixtureOption{withConfig(func(c *config.Config) { c.Store.Cleanup = config.CleanupOnExpire })}, `"on_expire"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, tc.opts...)
+			w := f.admin(http.MethodGet, "/admin/api/disk", nil)
+			if w.Code != http.StatusOK {
+				t.Fatalf("GET /admin/api/disk: %d %s", w.Code, w.Body)
+			}
+			var got map[string]json.RawMessage
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if string(got["cleanup"]) != tc.want {
+				t.Errorf("cleanup = %s, want %s", got["cleanup"], tc.want)
+			}
+		})
 	}
 }

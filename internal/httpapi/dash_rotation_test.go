@@ -632,7 +632,7 @@ func TestDASHDecryptRefetchKeepsAPeriodTheVODLacks(t *testing.T) {
 	}
 	f := newFixture(t, withConfig(func(c *config.Config) { c.Store.Cleanup = config.CleanupOnExpire }))
 	cfg := cencChannelConfig(o, cencVideoKey, cencAudioKey)
-	cfg.KeepAllSegments = ch.BoolPtr(false)
+	cfg.History = "window"
 	f.createChannel("c", cfg)
 	f.waitMode("c", ch.ModeVOD.String())
 	waitFor(t, "decrypt.json to record both tracks' withheld segments", func() bool {

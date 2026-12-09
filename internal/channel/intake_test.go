@@ -18,7 +18,7 @@ func TestIntake(t *testing.T) {
 	on := BoolPtr(true)
 	defaults := func(c Config) Config {
 		c.SourceType, c.KeyMode = SourceDASH, KeyModePassthrough
-		c.EnablePlayReady, c.EnableWidevine, c.KeepAllSegments = on, on, on
+		c.EnablePlayReady, c.EnableWidevine = on, on
 		c.Enabled = true
 		return c
 	}
@@ -55,11 +55,11 @@ func TestIntake(t *testing.T) {
 			run:  create(Config{SourceURL: url, IsVOD: true, Enabled: false, Title: "t"}),
 			want: defaults(Config{SourceURL: url, Title: "t"})},
 		{name: "create keeps explicit choices",
-			run: create(Config{SourceURL: url, SourceType: SourceHLS, KeepAllSegments: BoolPtr(false),
+			run: create(Config{SourceURL: url, SourceType: SourceHLS, History: "window",
 				EnableWidevine: BoolPtr(false)}),
 			want: func() Config {
 				c := defaults(Config{SourceURL: url})
-				c.SourceType, c.KeepAllSegments, c.EnableWidevine = SourceHLS, BoolPtr(false), BoolPtr(false)
+				c.SourceType, c.History, c.EnableWidevine = SourceHLS, "window", BoolPtr(false)
 				return c
 			}()},
 		{name: "create keeps a decrypt channel's keys",

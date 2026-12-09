@@ -48,7 +48,7 @@ func TestRestartRequired(t *testing.T) {
 
 		// Ingest-only: inert once the channel is serving from disk in VOD mode.
 		{"mpd url", func(c *Config) { c.SourceURL = "http://example.com/b.mpd" }, []string{"source_url"}, nil},
-		{"keep all", func(c *Config) { c.KeepAllSegments = BoolPtr(false) }, []string{"keep_all_segments"}, nil},
+		{"history", func(c *Config) { c.History = "window" }, []string{"history"}, nil},
 	}
 
 	for _, tc := range tests {
@@ -131,7 +131,9 @@ func TestVODBlockersAreSubsetOfLive(t *testing.T) {
 	mutations := []func(*Config){
 		func(c *Config) { c.SourceType = SourceHLS },
 		func(c *Config) { c.SourceURL = "http://other" },
-		func(c *Config) { c.KeepAllSegments = BoolPtr(false) },
+		func(c *Config) { c.History = "window" },
+		func(c *Config) { c.History, c.HistoryMaxAge = "limited", "1h" },
+		func(c *Config) { c.History, c.HistoryMaxBytes = "limited", "1GiB" },
 		func(c *Config) { c.IsVOD = true },
 		func(c *Config) { c.Title = "x" },
 	}
@@ -151,7 +153,7 @@ func TestVODBlockersAreSubsetOfLive(t *testing.T) {
 // and never include is_vod, which only the gateway sets. A running channel's
 // ChannelInfo carries them; a stopped one, which any edit starts, does not.
 func TestRestartFieldsFollowMode(t *testing.T) {
-	live := []string{"source_type", "source_url", "keep_all_segments"}
+	live := []string{"source_type", "source_url", "history", "history_max_age", "history_max_bytes"}
 	for _, m := range []ChannelMode{ModeLive, ModeStaticIngesting, ModeTransitioning, ModeVODFailed} {
 		if got := restartFields(m); !slices.Equal(got, live) {
 			t.Errorf("restartFields(%v) = %v, want %v", m, got, live)

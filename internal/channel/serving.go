@@ -1,6 +1,7 @@
 package channel
 
 import (
+	gocfg "github.com/a840817a/sluice/internal/config"
 	"github.com/a840817a/sluice/internal/index"
 	"github.com/a840817a/sluice/internal/presentation"
 )
@@ -78,7 +79,7 @@ func (rt *channelRuntime) servingAs(mode ChannelMode, ci *index.ChannelIndex) Se
 			ConfigIsHLS:       cfg.IsHLS(),
 			VOD:               mode == ModeVOD,
 			StaticIngesting:   mode == ModeStaticIngesting,
-			KeepAll:           cfg.KeepsAllSegments(),
+			KeepAll:           rt.history.History != gocfg.HistoryWindow,
 			PlayReady:         cfg.PlayReadyEnabled(),
 			Widevine:          cfg.WidevineEnabled(),
 			FinalDuration:     rt.FinalDuration(),

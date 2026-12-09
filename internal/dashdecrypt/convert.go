@@ -25,7 +25,7 @@ import (
 // AdaptationSets are converted. It lies outside periods/, so a scan of the
 // stored media never sees it, and on the same filesystem, so the swap is a
 // rename.
-const StagingDirName = ".decrypt-staging"
+const StagingDirName = store.StagingDirName
 
 // Suffixes of the entries a conversion keeps in a staging period directory,
 // beside the AdaptationSet directory's own name.

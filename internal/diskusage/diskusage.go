@@ -21,6 +21,7 @@ import (
 
 	"github.com/a840817a/sluice/internal/export"
 	"github.com/a840817a/sluice/internal/metrics"
+	"github.com/a840817a/sluice/internal/store"
 )
 
 const (
@@ -41,6 +42,30 @@ type SpaceFunc func(path string) (free, total uint64, err error)
 // else, including temp files and staging directories.
 type Figures struct {
 	Data, Export int64
+}
+
+// Measured is what one walk of a directory found, with what the trimmer needs
+// to judge it: when the walk began, and how much of Data it found in the
+// decrypt conversion's staging directory.
+type Measured struct {
+	// Figures are as Tracker.Figures reports them: the walk's, moved by the
+	// segments written and removed since.
+	Figures
+	// WalkStart is when the walk that set Data began, taken before it
+	// measured anything. A change made before it is in Data.
+	WalkStart time.Time
+	// Overlapped is whether Data may count bytes deleted behind the meters:
+	// a Request came after the walk that set it began. A Lost needs no such
+	// mark: the walk subtracts what was lost while it measured (exact for a
+	// file it counted, low for one already gone), and a Lost after it is
+	// subtracted from its figure. The next walk no Request overlaps clears
+	// it.
+	Overlapped bool
+	// Staging is the part of Data the same walk found under the staging
+	// directory (store.StagingDirName) of the directory. It is not media
+	// and goes without a Lost report, so a byte limit must not count it.
+	// Segments written and removed since do not move it.
+	Staging int64
 }
 
 // Leftover is a top-level directory of the data directory that is not the
@@ -70,6 +95,11 @@ type Tracker struct {
 	space      SpaceFunc
 	// spaceEvery is how often the filesystem gauges are refreshed.
 	spaceEvery time.Duration
+	// now reads the clock; tests replace it.
+	now func() time.Time
+	// beforeMeasure, when set, runs as a walk starts measuring; see
+	// SetBeforeMeasure.
+	beforeMeasure func(name string)
 	// onSpace, when set, is handed every reading of the space, failed or not.
 	onSpace func(free, total uint64, err error)
 
@@ -87,6 +117,17 @@ type Tracker struct {
 type entry struct {
 	figures Figures
 	walked  bool
+	// walkStart and staging are the last walk's: when it began, and the
+	// bytes of Data it found in the staging directory.
+	walkStart time.Time
+	staging   int64
+	// requests counts the Requests for the directory and lost the bytes
+	// ever reported Lost; a walk reads both before it measures and again
+	// when it stores its figure, under the same lock. overlapped is the
+	// last walk's verdict, or set by a Request since.
+	requests   uint64
+	lost       int64
+	overlapped bool
 	// channel is whether the last walk found the directory to be a
 	// configured channel's. A segment's bytes go by it rather than asking
 	// again, so that storing a segment never waits on the channel store.
@@ -102,6 +143,7 @@ func New(dataDir string, configured func() []string, isChannel func(string) bool
 		isChannel:  isChannel,
 		space:      space,
 		spaceEvery: spaceInterval,
+		now:        time.Now,
 		dirs:       make(map[string]*entry),
 		pending:    make(map[string]struct{}),
 		wake:       make(chan struct{}, 1),
@@ -113,6 +155,16 @@ func New(dataDir string, configured func() []string, isChannel func(string) bool
 func (t *Tracker) SetSpace(space SpaceFunc) {
 	t.mu.Lock()
 	t.space = space
+	t.mu.Unlock()
+}
+
+// SetBeforeMeasure sets a function that every walk calls, with the
+// directory's name, after it has read what it compares at its end and
+// before it measures anything: a change it makes falls inside the walk.
+// Tests use it to make a walk overlap a deletion without racing one.
+func (t *Tracker) SetBeforeMeasure(fn func(name string)) {
+	t.mu.Lock()
+	t.beforeMeasure = fn
 	t.mu.Unlock()
 }
 
@@ -248,7 +300,23 @@ func (t *Tracker) Walk(name string) { t.walk(context.Background(), name) }
 // walk is Walk, abandoned when ctx ends: half a sum is not a measurement, so
 // the figures stay as they were and walk reports false.
 func (t *Tracker) walk(ctx context.Context, name string) bool {
-	fig, exists, err := measure(ctx, filepath.Join(t.dataDir, name))
+	// Read before anything is measured: a Lost or Request after it, up to
+	// the store below under the same lock, falls inside this walk.
+	t.mu.Lock()
+	var requests uint64
+	var lost int64
+	if e := t.dirs[name]; e != nil {
+		requests, lost = e.requests, e.lost
+	}
+	hook := t.beforeMeasure
+	t.mu.Unlock()
+	// Taken before anything is measured: a step that ended before this
+	// instant is in the figure the walk sets.
+	start := t.now()
+	if hook != nil {
+		hook(name)
+	}
+	fig, staging, exists, err := measure(ctx, filepath.Join(t.dataDir, name))
 	if err != nil {
 		return false
 	}
@@ -259,17 +327,28 @@ func (t *Tracker) walk(ctx context.Context, name string) bool {
 		delete(t.dirs, name)
 	} else {
 		e := t.entryLocked(name)
+		// Each file lost while the walk measured was counted by it (taking
+		// its size off is exact) or already gone (it undercounts, which
+		// keeps more). Only such undercounts take the sum below 0.
+		fig.Data = max(0, fig.Data-(e.lost-lost))
 		e.figures, e.walked, e.channel = fig, true, channel
+		e.walkStart, e.staging = start, staging
+		e.overlapped = e.requests != requests
 	}
 	t.publishLocked(name)
 	return true
 }
 
 // Request asks for a walk of one directory on the background goroutine. Asks
-// that arrive before it gets there are served by one walk.
+// that arrive before it gets there are served by one walk. Until a walk that
+// begins after it stores its figure, Measured reports the figure Overlapped:
+// a caller asks because the directory changed behind the meters.
 func (t *Tracker) Request(name string) {
 	t.mu.Lock()
 	t.pending[name] = struct{}{}
+	e := t.entryLocked(name)
+	e.requests++
+	e.overlapped = true
 	t.mu.Unlock()
 	select {
 	case t.wake <- struct{}{}:
@@ -311,6 +390,9 @@ func (t *Tracker) adjust(name string, delta int64) {
 	defer t.mu.Unlock()
 	e := t.entryLocked(name)
 	e.figures.Data = max(0, e.figures.Data+delta)
+	if delta < 0 {
+		e.lost -= delta
+	}
 	t.publishLocked(name)
 }
 
@@ -324,6 +406,18 @@ func (t *Tracker) Figures(name string) (Figures, bool) {
 		return Figures{}, false
 	}
 	return e.figures, true
+}
+
+// Measured is Figures with what the last walk of name says of itself, and
+// false until the first walk of it has finished.
+func (t *Tracker) Measured(name string) (Measured, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e := t.dirs[name]
+	if e == nil || !e.walked {
+		return Measured{}, false
+	}
+	return Measured{Figures: e.figures, WalkStart: e.walkStart, Staging: e.staging, Overlapped: e.overlapped}, true
 }
 
 // Report returns the gateway's disk use. The filesystem's space is read now.
@@ -393,15 +487,17 @@ func (t *Tracker) refreshSpace() {
 	}
 }
 
-// measure sums the regular files under dir. A symlink is not followed, and a
-// file or directory that vanishes mid-walk is skipped. exists is false when
-// dir is not a directory. The only error is ctx's, when it ends before the
-// sum is complete.
-func measure(ctx context.Context, dir string) (f Figures, exists bool, err error) {
+// measure sums the regular files under dir, and reports how many of the bytes
+// in Data lie under its decrypt staging directory. A symlink is not followed,
+// and a file or directory that vanishes mid-walk is skipped. exists is false
+// when dir is not a directory. The only error is ctx's, when it ends before
+// the sum is complete.
+func measure(ctx context.Context, dir string) (f Figures, staging int64, exists bool, err error) {
 	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
-		return Figures{}, false, nil
+		return Figures{}, 0, false, nil
 	}
 	exports := export.DirName + string(filepath.Separator)
+	stagingDir := store.StagingDirName + string(filepath.Separator)
 	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
@@ -427,11 +523,14 @@ func measure(ctx context.Context, dir string) (f Figures, exists bool, err error
 			f.Export += info.Size()
 		} else {
 			f.Data += info.Size()
+			if strings.HasPrefix(rel, stagingDir) {
+				staging += info.Size()
+			}
 		}
 		return nil
 	})
 	if err != nil {
-		return Figures{}, false, err
+		return Figures{}, 0, false, err
 	}
-	return f, true, nil
+	return f, staging, true, nil
 }

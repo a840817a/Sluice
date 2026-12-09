@@ -77,6 +77,14 @@ type channelRuntime struct {
 	// Stop waits for the goroutines that can need this mutex.
 	configMu sync.Mutex
 	cfg      atomic.Pointer[Config]
+	// history is how much of its past the channel keeps, resolved once at
+	// launch from the channel's own setting and the gateway's default. The
+	// channel's raw History is never read downstream: it is empty for a
+	// channel that inherits.
+	history gocfg.HistoryConfig
+	// trimmer deletes the oldest segments of a Live runtime whose history is
+	// limited; nil for every other runtime.
+	trimmer *historyTrimmer
 	// modes owns the Channel mode and the auto-VOD suppression; every change
 	// to either goes through it.
 	modes channelModeMachine
@@ -114,6 +122,7 @@ func newRuntime(id string, cfg Config, pl *ingestPipeline) *channelRuntime {
 		Broker:    pl.broker,
 		headers:   pl.headers,
 		vod:       newChannelVOD(),
+		history:   pl.history,
 	}
 	if !cfg.IsVOD {
 		rt.processor = pl.processor
@@ -401,6 +410,7 @@ func (m *Manager) start(parentCtx context.Context, id string, cfg Config) (*chan
 	ingest := newChannelIngest(sourceCancel, poolCancel, pl.broker, parsedMPD)
 
 	rt := newRuntime(id, cfg, pl)
+	logHistory(id, cfg, rt.history)
 	// Asked by the pool, not told to it: a channel started during a hold is
 	// held from its first task.
 	pl.pool.SetHold(func() bool { return m.ingestHeld(rt) })
@@ -417,6 +427,9 @@ func (m *Manager) start(parentCtx context.Context, id string, cfg Config) (*chan
 	// so "stored has grown past it" means a segment arrived during this run and
 	// not before it.
 	rt.modes.begin(initial, suppress, storedSegments(pl.index))
+	if !cfg.IsVOD {
+		rt.trimmer = m.newHistoryTrimmer(rt)
+	}
 
 	m.mu.Lock()
 	m.runtimes[id] = rt
@@ -603,3 +616,15 @@ func (m *Manager) StopAll() {
 // The HTTP server serves live playlists through it too, so that what Delete
 // forgets is what the server remembered.
 func (m *Manager) Presentations() *presentation.Generator { return m.presentations }
+
+// logHistory says at each launch what history the channel runs under and
+// whether that is its own or the gateway's, so a default changed under
+// inheriting channels is visible in the log.
+func logHistory(id string, cfg Config, h gocfg.HistoryConfig) {
+	if err := cfg.historyUnparsable(); err != nil {
+		slog.Warn("channel's stored history does not parse; it keeps all its history until the setting is fixed",
+			"id", id, "err", err)
+	}
+	slog.Info("channel history", "id", id, "history", string(h.History),
+		"max_age", h.MaxAge, "max_bytes", h.MaxBytes, "inherited", cfg.History == "")
+}

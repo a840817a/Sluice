@@ -284,7 +284,8 @@ function overlayPage() {
 
 // forms.js, initialised, on a fake document that holds just the elements it
 // looks up by id; channel-form.mjs and format.mjs are the real modules.
-function formsDom({ FormData, config = {}, restartFields = [], page = overlayPage() } = {}) {
+function formsDom({ FormData, config = {}, restartFields = [], history = null, page = overlayPage() } = {}) {
+  let historyNow = history, modeNow = '';
   const nodes = new Map(), calls = [], messages = [];
   const add = (id, props = {}) => {
     const el = Object.assign(fakeEl(), { id, querySelector: () => null }, props);
@@ -292,7 +293,7 @@ function formsDom({ FormData, config = {}, restartFields = [], page = overlayPag
     return el;
   };
   const fields = ['title', 'source_type', 'key_mode', 'source_url', 'enable_playready', 'playready_license_url',
-    'enable_widevine', 'widevine_license_url', 'forward_client_ip', 'keep_all_segments'];
+    'enable_widevine', 'widevine_license_url', 'forward_client_ip', 'history', 'history_max_age', 'history_max_bytes'];
   const form = (id, extra = []) => {
     const f = add(id, { button: { disabled: false }, resets: 0, querySelectorAll: () => [], removeAttribute() {} });
     f.elements = Object.fromEntries([...fields, ...extra].map(name => [name, { value: '', checked: false, disabled: false }]));
@@ -309,6 +310,11 @@ function formsDom({ FormData, config = {}, restartFields = [], page = overlayPag
   for (const prefix of ['add', 'edit']) {
     ['SourceType', 'KeyMode', 'SourceURL', 'DrmSection', 'KeyModeDesc', 'FetchHeaders', 'LicenseHeaders']
       .forEach(name => add(`${prefix}${name}`));
+    // The history select, whose first option is the gateway default's label,
+    // and the block of limit inputs that only history limited shows.
+    add(`${prefix}History`, { options: [{ textContent: '依 gateway 預設' }] });
+    const limits = [nodes.get(`${prefix}Form`).elements.history_max_age, nodes.get(`${prefix}Form`).elements.history_max_bytes];
+    add(`${prefix}HistoryLimits`, { hidden: true, querySelectorAll: () => limits });
   }
   const fragment = { querySelectorAll: () => [], querySelector: () => ({ hidden: true, remove() {} }) };
   add('channelFieldsTpl', { content: { cloneNode: () => fragment } });
@@ -328,7 +334,7 @@ function formsDom({ FormData, config = {}, restartFields = [], page = overlayPag
     FormData: FormData || class { entries() { return [['title', 'draft']]; } },
     imports: {
       './api.js': { createChannel: request(CREATE, 0), updateChannel: request(UPDATE, 1), addKeys: request(KEYS) },
-      './cards.js': { configFor: () => named('PublicConfig', config), restartFieldsFor: () => restartFields, fillError: cards.fillError },
+      './cards.js': { configFor: () => named('PublicConfig', config), restartFieldsFor: () => restartFields, historyFor: () => (historyNow && named('HistoryStatus', historyNow)), modeFor: () => modeNow, fillError: cards.fillError },
       './channel-form.mjs': channelForm,
       './dialog.js': { confirmAction: async () => true },
       './format.mjs': fmt,
@@ -340,7 +346,7 @@ function formsDom({ FormData, config = {}, restartFields = [], page = overlayPag
   Object.defineProperty(ctx, 'configFor', { get: () => id => named('PublicConfig', configFor(id)), set: fn => { configFor = fn; }, configurable: true });
   ctx.configure({ message: (...args) => messages.push(args), changed() {} });
   ctx.initForms();
-  return { ctx, page, node: id => nodes.get(id), calls, messages, submit: id => nodes.get(id).listeners.submit({ preventDefault() {} }) };
+  return { ctx, page, node: id => nodes.get(id), setHistory: v => { historyNow = v; }, setMode: v => { modeNow = v; }, calls, messages, submit: id => nodes.get(id).listeners.submit({ preventDefault() {} }) };
 }
 
 test('busy while in flight', async () => {
@@ -796,7 +802,7 @@ function licenceBody(prefix, type) {
   return channelForm.channelBody({
     source_type: type, source_url: 'https://origin.example/x',
     playready_license_url: 'https://pr.example', widevine_license_url: 'https://wv.example',
-    enable_playready: true, enable_widevine: true, forward_client_ip: true, keep_all_segments: true,
+    enable_playready: true, enable_widevine: true, forward_client_ip: true, history: 'limited', history_max_age: '168h', history_max_bytes: '500GiB',
     fetch_headers: [], license_headers: [{ name: 'X-Licence', value: 'secret' }],
   }, { keepEmptyHeaders: prefix === 'edit' });
 }
@@ -1949,27 +1955,427 @@ test('a failed create shows its error under the field it names, and names the fi
   assert.equal(notes.length, 0);
 });
 
-test('confirmations name the channel by title and warn before a window-only restore', async () => {
+test('confirmations name the channel by title, and a restore says what its resolved history does', async () => {
   const h = formsDom();
   const asked = [];
   h.ctx.confirmAction = async o => { asked.push(o); return false; };
-  h.ctx.configFor = () => ({ title: '體育台', keep_all_segments: false });
+  h.ctx.configFor = () => ({ title: '體育台' });
   let called = 0;
   h.ctx.api.restartChannel = async () => { called++; };
   h.ctx.api.restoreToLive = h.ctx.api.restartChannel;
   h.ctx.api.transitionToVOD = h.ctx.api.restartChannel;
+  h.setHistory({ mode: 'window' });
   await h.ctx.restartChannel('ch1');
   await h.ctx.restoreToLive('ch1');
   await h.ctx.transitionToVOD('ch1');
   assert.equal(called, 0, 'a declined confirmation sends nothing');
-  asked.splice(2);
   assert.equal(asked[0].title, '重啟「體育台」？');
   assert.equal(asked[0].confirmLabel, '重啟');
-  assert.match(asked[1].warning, /保留所有片段/);
-  h.ctx.configFor = () => ({ title: '', keep_all_segments: true });
-  await h.ctx.restoreToLive('ch1');
-  assert.equal(asked[2].title, '把「ch1」還原成直播？', 'no title: the ID');
-  assert.equal(asked[2].warning, '', 'a keep-all channel keeps its history');
+  assert.equal(asked[1].title, '把「體育台」還原成直播？');
+  asked.length = 0;
+
+  // The mode is the resolved one the status reports, not the config's own
+  // setting, which is empty for a channel that inherits the gateway's.
+  h.ctx.configFor = () => ({ title: '' });
+  const restore = async history => { h.setHistory(history); await h.ctx.restoreToLive('ch1'); return asked.pop(); };
+
+  const all = await restore({ mode: 'all' });
+  assert.equal(all.title, '把「ch1」還原成直播？', 'no title: the ID');
+  assert.deepEqual([all.warning, all.destructive], ['', false], 'a keep-all channel keeps its history');
+  assert.deepEqual(plain(all.body), ['頻道會重新開始擷取直播，已錄下的片段不會刪除。']);
+  const none = await restore(null);
+  assert.deepEqual(plain([none.warning, none.destructive, none.body]), ['', false, plain(all.body)], 'a status without history reads as today');
+
+  const limited = await restore({ mode: 'limited', max_age_seconds: 3600 });
+  assert.equal(limited.destructive, true);
+  assert.equal(limited.warning, '這個頻道設定為「有上限」：還原後約一分鐘內，超過上限的舊片段就會被刪除，無法復原。');
+  assert.deepEqual(plain(limited.body), ['頻道會重新開始擷取直播。'], 'no promise that recordings are kept');
+
+  // Before the disk answer the page does not know store.cleanup and asks as
+  // under on_expire; the answers per mode and cleanup are in their own test.
+  const win = await restore({ mode: 'window' });
+  assert.deepEqual(plain(win.body), ['頻道會重新開始擷取直播。'], 'no promise that recordings are kept');
+  assert.equal(win.warning, '還原後，頻道一存入新片段，滑動視窗以外的舊片段就會被刪除，無法復原。');
+  assert.doesNotMatch(win.warning, /保留所有片段/, 'the retired checkbox is not named');
+});
+
+// ── History ─────────────────────────────────────────────────────────────────
+
+test('the form offers inherit, all, limited and window, with the limits under limited alone', () => {
+  const html = fs.readFileSync(`${__dirname}/static/admin/index.html`, 'utf8');
+  const fields = templateHTML(html, 'channelFieldsTpl');
+  assert.equal(/name="keep_all_segments"/.test(html), false, 'the retired checkbox is gone');
+  const select = fields.match(/<select name="history"[^>]*>([\s\S]*?)<\/select>/);
+  assert.ok(select, 'a history select');
+  const options = [...select[1].matchAll(/<option value="([^"]*)">([^<]*)<\/option>/g)].map(m => [m[1], m[2]]);
+  assert.deepEqual(options, [['', '依 gateway 預設'], ['all', '全部保留'], ['limited', '有上限'], ['window', '只保留滑動視窗']]);
+  const limits = fields.match(/data-role="history-limits"[^>]*>([\s\S]*?)<span class="hint">([^<]*)<\/span>/);
+  assert.ok(limits, 'a limits block');
+  assert.match(limits[1], /<label>最長保存時間<[\s\S]*name="history_max_age"[^>]*placeholder="例如 168h"/);
+  assert.match(limits[1], /<label>容量上限<[\s\S]*name="history_max_bytes"[^>]*placeholder="例如 500GiB"/);
+  assert.equal(limits[2], '超過保存時間或容量（先到者為準）的舊片段會被刪除；直播視窗內的片段一律保留。');
+  assert.match(fields, /data-role="history-limits" hidden/, 'hidden until limited is chosen');
+});
+
+test('the history limits are shown and sent for limited alone', () => {
+  const show = history => channelForm.fieldVisibility({ source_type: 'dash', key_mode: 'passthrough', history })['history-limits'];
+  assert.deepEqual(['', 'all', 'window', 'limited'].map(show), [false, false, false, true]);
+
+  const body = (history, prefix = 'add') => plain(channelForm.channelBody({
+    source_type: 'dash', source_url: 'https://o.example/x', history,
+    history_max_age: '168h', history_max_bytes: '500GiB', fetch_headers: [], license_headers: [],
+  }, { keepEmptyHeaders: prefix === 'edit' }));
+  for (const prefix of ['add', 'edit']) {
+    for (const history of ['', 'all', 'window']) {
+      const b = body(history, prefix);
+      assert.equal('history_max_age' in b || 'history_max_bytes' in b, false, `${prefix} ${history || 'inherit'}: hidden limits were sent`);
+    }
+    const limited = body('limited', prefix);
+    assert.deepEqual([limited.history, limited.history_max_age, limited.history_max_bytes], ['limited', '168h', '500GiB']);
+  }
+  // An edit names an inherited history with an empty one, so that it can go back.
+  assert.equal(body('', 'edit').history, '');
+  assert.equal('history' in body('', 'add'), false, 'an add leaves inherit out');
+});
+
+test('the edit form fills and shows the history fields, and only a changed history restarts', () => {
+  const h = formsDom({
+    config: { title: 'T', history: 'limited', history_max_age: '168h' },
+    restartFields: ['history', 'history_max_age', 'history_max_bytes'],
+  });
+  const form = h.node('editForm'), limits = h.node('editHistoryLimits'), note = h.node('editRestartNote');
+  h.ctx.openEdit('a');
+  assert.deepEqual([form.elements.history.value, form.elements.history_max_age.value, form.elements.history_max_bytes.value], ['limited', '168h', '']);
+  assert.equal(limits.hidden, false, 'limited shows its limits');
+  assert.deepEqual([form.elements.history_max_age.disabled, form.elements.history_max_bytes.disabled], [false, false]);
+  assert.equal(note.hidden, true, 'a config that leaves a limit out matches an empty input');
+
+  form.elements.history.value = 'window';
+  form.listeners.change();
+  h.node('editHistory').listeners.change();
+  assert.equal(limits.hidden, true);
+  assert.deepEqual([form.elements.history_max_age.disabled, form.elements.history_max_bytes.disabled], [true, true], 'hidden limits are disabled, so the form does not send them');
+  assert.equal(note.hidden, false);
+  assert.match(note.textContent, /片段保留.*已變更/);
+  h.ctx.closeEdit();
+
+  const inherits = formsDom({ config: { title: 'T' }, restartFields: ['history'] });
+  inherits.ctx.openEdit('a');
+  assert.equal(inherits.node('editForm').elements.history.value, '');
+  assert.equal(inherits.node('editHistoryLimits').hidden, true);
+  assert.equal(inherits.node('editRestartNote').hidden, true, 'no history in the config is the empty choice');
+});
+
+test('the first history option names the gateway default, once the disk answer has it', () => {
+  const label = def => channelForm.historyDefaultLabel(def);
+  assert.equal(label(null), '依 gateway 預設', 'before the answer, or when it failed');
+  assert.equal(label({ history: 'all', history_max_age: '', history_max_bytes: '' }), '依 gateway 預設（全部保留）');
+  assert.equal(label({ history: 'window' }), '依 gateway 預設（只保留滑動視窗）');
+  assert.equal(label({ history: 'limited', history_max_age: '168h', history_max_bytes: '500GiB' }), '依 gateway 預設（上限 168h・500GiB）');
+  assert.equal(label({ history: 'limited', history_max_age: '', history_max_bytes: '1GiB' }), '依 gateway 預設（上限 1GiB）');
+
+  const h = formsDom();
+  h.ctx.setHistoryDefault(named('historyDefault', { history: 'window', history_max_age: '', history_max_bytes: '' }));
+  for (const prefix of ['add', 'edit']) {
+    assert.equal(h.node(`${prefix}History`).options[0].textContent, '依 gateway 預設（只保留滑動視窗）');
+  }
+});
+
+test('the card says what history the channel runs under, one limit alone shown alone', () => {
+  const line = history => view(diskStatus({ history })).historyLine;
+  assert.deepEqual(line({ mode: 'all' }), { text: '全部保留' });
+  assert.deepEqual(line({ mode: 'window' }), { text: '滑動視窗' });
+  assert.deepEqual(line({ mode: 'limited', max_age_seconds: 7 * 86400, max_bytes: 500 * 2 ** 30 }), { text: '上限 7 天・500 GiB' });
+  assert.deepEqual(line({ mode: 'limited', max_age_seconds: 7 * 86400 }), { text: '上限 7 天' });
+  assert.deepEqual(line({ mode: 'limited', max_bytes: 500 * 2 ** 30 }), { text: '上限 500 GiB' });
+  assert.deepEqual(line({ mode: 'limited', max_age_seconds: 5400 }), { text: '上限 1 小時 30 分' });
+  assert.deepEqual(view(diskStatus()).historyLine, { text: '' }, 'a status without history writes nothing');
+
+  const html = fs.readFileSync(`${__dirname}/static/admin/index.html`, 'utf8');
+  assert.match(templateHTML(html, 'channelCardTpl'), /片段保留<\/span>\s*<span data-f="historyLine">/);
+});
+
+test('the restart preview and the error band label the history fields', () => {
+  assert.deepEqual(['history', 'history_max_age', 'history_max_bytes'].map(channelForm.fieldLabel), ['片段保留', '最長保存時間', '容量上限']);
+  for (const [field, code] of [['history', 'invalid_value'], ['history', 'required'], ['history_max_age', 'invalid_value'],
+    ['history_max_age', 'not_applicable'], ['history_max_bytes', 'invalid_value'], ['history_max_bytes', 'not_applicable']]) {
+    const e = channelForm.fieldError({ message: 'server words', code, field }, '無法儲存');
+    assert.equal(e.field, field);
+    assert.notEqual(e.note, 'server words', `${field}/${code} reads as text`);
+    assert.match(e.named, new RegExp(`請修正「${channelForm.fieldLabel(field)}」`));
+  }
+});
+
+// ── History confirmations ──────────────────────────────────────────────────
+
+const H = (history = '', history_max_age = '', history_max_bytes = '') => ({ history, history_max_age, history_max_bytes });
+const DEF_ALL = H('all'), DEF_LIMITED = H('limited', '168h', '500GiB');
+const LIMITED_BODY = '「片段保留」改為「有上限」：頻道重新啟動後，約一分鐘內就會刪除超過上限的舊片段。';
+const LOWERED_BODY = '降低上限：頻道重新啟動後，約一分鐘內就會刪除超過新上限的舊片段。';
+const WINDOW_BODY = '「片段保留」改為「只保留滑動視窗」：頻道重新啟動後，一存入新片段就會刪除滑動視窗以外的舊片段。';
+const LIMITED_WARNING = '刪除後無法復原。直播視窗內的片段、金鑰與 Export 不會刪除。';
+const WINDOW_WARNING = '刪除後無法復原。金鑰與 Export 不會刪除。';
+
+test('historyConfirm asks only when the resolved history comes to delete more', () => {
+  const cases = [
+    // [what, old, next, def, cleanup, asks: null | 'limited' | 'lowered' | 'window']
+    ['all to limited', H('all'), H('limited', '1h'), DEF_ALL, 'disabled', 'limited'],
+    ['zero limits under all are no limit', H('all', '0', '0'), H('all'), DEF_ALL, 'disabled', null],
+    ['zero limits under window to all', H('window', '0s', '0B'), H('all', '0'), DEF_ALL, 'on_expire', null],
+    ['window to limited', H('window'), H('limited', '1h'), DEF_ALL, 'disabled', 'limited'],
+    ['window to limited, on_expire', H('window'), H('limited', '', '1GiB'), DEF_ALL, 'on_expire', 'limited'],
+    ['inherit (all) to limited', H(), H('limited', '1h'), DEF_ALL, 'disabled', 'limited'],
+    ['inherit (window) to limited', H(), H('limited', '1h'), H('window'), 'disabled', 'limited'],
+    ['all to inherit, where the default is limited', H('all'), H(), DEF_LIMITED, 'disabled', 'limited'],
+    ['window to inherit, where the default is limited', H('window'), H(), DEF_LIMITED, 'on_expire', 'limited'],
+    ['inherit, where the default is limited, to a lower limit', H(), H('limited', '24h', '500GiB'), DEF_LIMITED, 'disabled', 'lowered'],
+    ['inherit, where the default is limited, to a lower size', H(), H('limited', '168h', '100GiB'), DEF_LIMITED, 'disabled', 'lowered'],
+    ['inherit (all) to explicit limited: the default does not lend its limits', H(), H('limited', '1h'), DEF_ALL, 'disabled', 'limited'],
+
+    ['limit added: a size beside the age', H('limited', '168h'), H('limited', '168h', '500GiB'), DEF_ALL, 'disabled', 'lowered'],
+    ['limit added: an age beside the size', H('limited', '', '1GiB'), H('limited', '1h', '1GiB'), DEF_ALL, 'disabled', 'lowered'],
+    ['age lowered', H('limited', '168h'), H('limited', '24h'), DEF_ALL, 'disabled', 'lowered'],
+    ['age lowered across spellings', H('limited', '1h'), H('limited', '30m'), DEF_ALL, 'disabled', 'lowered'],
+    ['age lowered, compound', H('limited', '2h'), H('limited', '1h30m'), DEF_ALL, 'disabled', 'lowered'],
+    ['size lowered', H('limited', '', '500GiB'), H('limited', '', '400GiB'), DEF_ALL, 'disabled', 'lowered'],
+    ['size lowered across units', H('limited', '', '1GiB'), H('limited', '', '1000MiB'), DEF_ALL, 'disabled', 'lowered'],
+    ['one limit lowered while the other is removed', H('limited', '2h', '1GiB'), H('limited', '1h', ''), DEF_ALL, 'disabled', 'lowered'],
+    ['an age swapped for a size', H('limited', '1h'), H('limited', '', '1GiB'), DEF_ALL, 'disabled', 'lowered'],
+    ['all to window, on_expire', H('all'), H('window'), DEF_ALL, 'on_expire', 'window'],
+    ['limited to window, on_expire', H('limited', '1h'), H('window'), DEF_ALL, 'on_expire', 'window'],
+    ['inherit (all) to window, on_expire', H(), H('window'), DEF_ALL, 'on_expire', 'window'],
+    ['window to inherit, where the default is all: nothing resolved changes', H('window'), H(), DEF_ALL, 'on_expire', null],
+    ['all to window, cleanup unknown asks on the safe side', H('all'), H('window'), DEF_ALL, undefined, 'window'],
+    ['all to window, no default known yet', H('all'), H('window'), null, 'on_expire', 'window'],
+
+    // Nothing more is deleted.
+    ['unchanged', H('limited', '1h', '1GiB'), H('limited', '1h', '1GiB'), DEF_ALL, 'on_expire', null],
+    ['unchanged all', H('all'), H('all'), DEF_ALL, 'on_expire', null],
+    ['unchanged window', H('window'), H('window'), DEF_ALL, 'on_expire', null],
+    ['inherit to the same explicit value (limited)', H(), H('limited', '168h', '500GiB'), DEF_LIMITED, 'on_expire', null],
+    ['inherit to the same explicit value, respelled in Go durations', H(), H('limited', '10080m', '512000MiB'), DEF_LIMITED, 'on_expire', null],
+    ['explicit to inherit of the same value', H('limited', '168h', '500GiB'), H(), DEF_LIMITED, 'on_expire', null],
+    ['inherit to explicit all', H(), H('all'), DEF_ALL, 'on_expire', null],
+    ['explicit all to inherit', H('all'), H(), DEF_ALL, 'on_expire', null],
+    ['inherit to explicit window', H(), H('window'), H('window'), 'on_expire', null],
+    ['explicit window to inherit', H('window'), H(), H('window'), 'on_expire', null],
+    ['an unset default reads as all', H(), H('all'), H(''), 'on_expire', null],
+    ['limit raised', H('limited', '24h'), H('limited', '168h'), DEF_ALL, 'disabled', null],
+    ['size raised across units', H('limited', '', '1GiB'), H('limited', '', '2000MiB'), DEF_ALL, 'disabled', null],
+    ['limit removed', H('limited', '24h', '1GiB'), H('limited', '24h'), DEF_ALL, 'disabled', null],
+    ['limit respelled: 60m is 1h', H('limited', '60m'), H('limited', '1h'), DEF_ALL, 'disabled', null],
+    ['limit respelled: 0 and empty alike', H('limited', '1h', '0'), H('limited', '1h', ''), DEF_ALL, 'disabled', null],
+    ['limited to all', H('limited', '1h'), H('all'), DEF_ALL, 'on_expire', null],
+    ['window to all', H('window'), H('all'), DEF_ALL, 'on_expire', null],
+    ['window under cleanup disabled', H('all'), H('window'), DEF_ALL, 'disabled', null],
+    ['limited to window under cleanup disabled', H('limited', '1h'), H('window'), DEF_ALL, 'disabled', null],
+    ['hidden limits of a mode that has none are ignored', H('window', '1h', '1GiB'), H('window', '9h', ''), DEF_ALL, 'on_expire', null],
+    ['hidden limits left in the form when going to all', H('limited', '1h'), H('all', '1h'), DEF_ALL, 'on_expire', null],
+
+    // What the server's validation answers is not decided here.
+    ['an age with a day unit', H('all'), H('limited', '7d'), DEF_ALL, 'on_expire', null],
+    ['a negative age', H('all'), H('limited', '-1h'), DEF_ALL, 'on_expire', null],
+    ['a size without a unit', H('all'), H('limited', '', '500'), DEF_ALL, 'on_expire', null],
+    ['a size in GB', H('all'), H('limited', '', '500GB'), DEF_ALL, 'on_expire', null],
+    ['limited with no limit', H('all'), H('limited'), DEF_ALL, 'on_expire', null],
+    ['limited with zero limits', H('all'), H('limited', '0', '0'), DEF_ALL, 'on_expire', null],
+    ['an unknown mode', H('all'), H('forever'), DEF_ALL, 'on_expire', null],
+    ['a stored value that does not parse', H('limited', 'banana'), H('limited', '1h'), DEF_ALL, 'on_expire', null],
+    ['a default that does not parse', H(), H('limited', '1h'), H('limited', 'banana'), 'on_expire', null],
+  ];
+  const wording = { limited: [LIMITED_BODY, LIMITED_WARNING], lowered: [LOWERED_BODY, LIMITED_WARNING], window: [WINDOW_BODY, WINDOW_WARNING] };
+  for (const [what, old, next, def, cleanup, asks] of cases) {
+    const got = channelForm.historyConfirm(old, next, def, cleanup, { name: '體育台' });
+    if (!asks) { assert.equal(got, null, `${what}: no dialog`); continue; }
+    assert.deepEqual(plain(got), {
+      title: '儲存「體育台」並刪除舊片段？', body: [wording[asks][0]], warning: wording[asks][1],
+      confirmLabel: '儲存並刪除', destructive: true,
+    }, what);
+  }
+});
+
+test('historyConfirm says when a VOD edit takes effect', () => {
+  const vod = (old, next, def = DEF_ALL, cleanup = 'on_expire') => plain(channelForm.historyConfirm(old, next, def, cleanup, { name: 'V', vod: true }));
+  assert.deepEqual(vod(H('all'), H('limited', '1h')).body, ['「片段保留」改為「有上限」：這個設定會在頻道還原成直播後生效，之後約一分鐘內就會刪除超過上限的舊片段。']);
+  assert.deepEqual(vod(H('limited', '2h'), H('limited', '1h')).body, ['降低上限：這個設定會在頻道還原成直播後生效，之後約一分鐘內就會刪除超過新上限的舊片段。']);
+  assert.deepEqual(vod(H('all'), H('window')).body, ['「片段保留」改為「只保留滑動視窗」：這個設定會在頻道還原成直播後生效，之後一存入新片段就會刪除滑動視窗以外的舊片段。']);
+  const live = plain(channelForm.historyConfirm(H('all'), H('limited', '1h'), DEF_ALL, 'on_expire', { name: 'V' }));
+  assert.deepEqual([vod(H('all'), H('limited', '1h')).title, vod(H('all'), H('limited', '1h')).warning, vod(H('all'), H('limited', '1h')).destructive],
+    [live.title, live.warning, true], 'only the body differs');
+  assert.equal(vod(H('limited', '1h'), H('limited', '2h')), null, 'a VOD asks nothing for what a live channel would not');
+});
+
+// An edit form on a channel whose config is cfg, with the gateway's answers in.
+function editHistory({ cfg, def = DEF_ALL, cleanup = 'on_expire', mode = 'live', answer = true }) {
+  const h = formsDom({
+    config: { title: '體育台', source_url: 'https://o.example/x.mpd', ...cfg },
+    FormData: class { constructor(f) { this.f = f; } entries() { return Object.entries(this.f.elements).filter(([, e]) => !e.disabled && typeof e.value === 'string').map(([k, e]) => [k, e.value]); } },
+  });
+  const asked = [];
+  h.ctx.confirmAction = async o => { asked.push(o); return answer; };
+  h.ctx.setHistoryDefault(named('historyDefault', def), cleanup);
+  h.setMode(mode);
+  h.ctx.openEdit('a');
+  const form = h.node('editForm');
+  // Choosing a history runs the select's change handler, which enables the limits it shows.
+  const set = (name, value) => {
+    form.elements[name].value = value;
+    if (name === 'history') { form.listeners.change(); h.node('editHistory').listeners.change(); }
+  };
+  return { h, form, asked, set, save: () => h.submit('editForm') };
+}
+
+test('saving a history that deletes more asks first; declining sends nothing and keeps the form, confirming sends once', async () => {
+  const declined = editHistory({ cfg: { history: 'all' }, answer: false });
+  declined.set('history', 'limited'); declined.set('history_max_age', '1h');
+  await declined.save();
+  assert.equal(declined.asked.length, 1);
+  assert.equal(declined.asked[0].title, '儲存「體育台」並刪除舊片段？');
+  assert.equal(declined.h.calls.length, 0, 'declined: no request');
+  assert.equal(declined.h.node('editOverlay').classList.contains('open'), true, 'the form stays open');
+  assert.deepEqual([declined.form.elements.history.value, declined.form.elements.history_max_age.value], ['limited', '1h'], 'with what was typed');
+  assert.equal(declined.h.node('editForm').button.disabled, false);
+
+  const confirmed = editHistory({ cfg: { history: 'all' } });
+  confirmed.set('history', 'limited'); confirmed.set('history_max_age', '1h');
+  const pending = confirmed.save();
+  assert.equal(confirmed.asked.length, 1);
+  assert.equal(confirmed.h.calls.length, 0, 'nothing is sent while the dialog is open');
+  await new Promise(r => setImmediate(r));
+  assert.equal(confirmed.h.calls.length, 1, 'confirmed: exactly one request');
+  assert.deepEqual([confirmed.h.calls[0].args[0], confirmed.h.calls[0].args[1].history, confirmed.h.calls[0].args[1].history_max_age], ['a', 'limited', '1h']);
+  confirmed.h.calls[0].resolve({ restarted: true, restart_fields: ['history'] }); await pending;
+  assert.equal(confirmed.h.calls.length, 1);
+  assert.equal(confirmed.h.node('editOverlay').classList.contains('open'), false);
+});
+
+test('a save asks nothing when no more is deleted, and nothing for a new channel', async () => {
+  const quiet = [
+    [{ history: 'limited', history_max_age: '1h' }, { history_max_age: '2h' }],
+    [{ history: 'limited', history_max_age: '60m' }, { history_max_age: '1h' }],
+    [{ history: 'limited', history_max_age: '1h' }, { history: 'all' }],
+    [{ history: 'all' }, { history: 'all', title: 'x' }],
+  ];
+  for (const [cfg, edit] of quiet) {
+    const t = editHistory({ cfg });
+    Object.entries(edit).forEach(([k, v]) => t.set(k, v));
+    const p = t.save();
+    assert.equal(t.asked.length, 0, JSON.stringify(edit));
+    assert.equal(t.h.calls.length, 1, 'the request goes at once');
+    t.h.calls[0].resolve({}); await p;
+  }
+  // Under cleanup disabled, window deletes nothing.
+  const disabled = editHistory({ cfg: { history: 'all' }, cleanup: 'disabled' });
+  disabled.set('history', 'window');
+  const p = disabled.save();
+  assert.deepEqual([disabled.asked.length, disabled.h.calls.length], [0, 1]);
+  disabled.h.calls[0].resolve({}); await p;
+
+  // The add form is not asked: a new channel has nothing to delete (R5).
+  const h = formsDom({ FormData: class { entries() { return [['title', 't'], ['history', 'limited'], ['history_max_age', '1h']]; } } });
+  const asked = [];
+  h.ctx.confirmAction = async o => { asked.push(o); return false; };
+  h.ctx.setHistoryDefault(named('historyDefault', DEF_ALL), 'on_expire');
+  h.ctx.openAdd();
+  const add = h.submit('addForm');
+  assert.deepEqual([asked.length, h.calls.length], [0, 1]);
+  h.calls[0].resolve({ id: 'n' }); await add;
+});
+
+test('a VOD edit asks with the wording of a restore, a live one with the live wording', async () => {
+  const vod = editHistory({ cfg: { history: 'all' }, mode: 'vod', answer: false });
+  vod.set('history', 'window');
+  await vod.save();
+  assert.deepEqual(plain(vod.asked[0].body), ['「片段保留」改為「只保留滑動視窗」：這個設定會在頻道還原成直播後生效，之後一存入新片段就會刪除滑動視窗以外的舊片段。']);
+  const live = editHistory({ cfg: { history: 'all' }, mode: 'live', answer: false });
+  live.set('history', 'window');
+  await live.save();
+  assert.deepEqual(plain(live.asked[0].body), [WINDOW_BODY]);
+});
+
+test('restoring to live asks as the channel runs: a window deletes only under on_expire', async () => {
+  const ask = async (history, cleanup) => {
+    const h = formsDom();
+    const asked = [];
+    h.ctx.confirmAction = async o => { asked.push(o); return false; };
+    h.ctx.configFor = () => ({ title: '體育台' });
+    h.ctx.setHistoryDefault(named('historyDefault', DEF_ALL), cleanup);
+    h.setHistory(history);
+    await h.ctx.restoreToLive('ch1');
+    return plain(asked[0]);
+  };
+  const KEPT = ['頻道會重新開始擷取直播，已錄下的片段不會刪除。'], PLAIN = ['頻道會重新開始擷取直播。'];
+  const shape = d => [d.body, d.warning, d.destructive];
+  const WIN_WARNING = '還原後，頻道一存入新片段，滑動視窗以外的舊片段就會被刪除，無法復原。';
+  const LIM_WARNING = '這個頻道設定為「有上限」：還原後約一分鐘內，超過上限的舊片段就會被刪除，無法復原。';
+  for (const cleanup of ['disabled', 'on_expire']) {
+    assert.deepEqual(shape(await ask({ mode: 'all' }, cleanup)), [KEPT, '', false], `all, ${cleanup}`);
+    assert.deepEqual(shape(await ask({ mode: 'limited', max_age_seconds: 3600 }, cleanup)), [PLAIN, LIM_WARNING, true], `limited, ${cleanup}`);
+  }
+  assert.deepEqual(shape(await ask({ mode: 'window' }, 'on_expire')), [PLAIN, WIN_WARNING, true], 'window deletes under on_expire');
+  assert.deepEqual(shape(await ask({ mode: 'window' }, 'disabled')), [KEPT, '', false], 'window under disabled reads as all');
+  const d = await ask({ mode: 'window' }, 'on_expire');
+  assert.equal(d.title, '把「體育台」還原成直播？');
+  assert.equal(d.confirmLabel, '還原成直播');
+});
+
+test('the card says what a limited channel has trimmed, and when it is over its limit', () => {
+  const lines = history => { const r = view(diskStatus({ history })); return [r.historyTrimmed, r.historyOver]; };
+  const HIDDEN = { hidden: true, text: '' };
+  assert.deepEqual(lines({ mode: 'limited', max_age_seconds: 3600, trimmed_files: 1234, trimmed_bytes: 5 * 2 ** 30 }),
+    [{ hidden: false, text: '已刪除 1,234 個舊片段（5.0 GiB）' }, HIDDEN]);
+  assert.deepEqual(lines({ mode: 'limited', max_bytes: 2 ** 30, over_limit: true }),
+    [HIDDEN, { hidden: false, text: '容量超過上限，直播視窗內的片段不會刪除' }]);
+  assert.deepEqual(lines({ mode: 'limited', max_bytes: 2 ** 30, trimmed_files: 3, trimmed_bytes: 300, over_limit: true }).map(r => r.hidden), [false, false]);
+  assert.deepEqual(lines({ mode: 'limited', max_bytes: 2 ** 30, trimmed_files: 0, trimmed_bytes: 0 }), [HIDDEN, HIDDEN], 'zero counters show nothing');
+  assert.deepEqual(lines({ mode: 'limited', max_bytes: 2 ** 30 }), [HIDDEN, HIDDEN], 'no counters yet');
+  for (const mode of ['all', 'window']) {
+    assert.deepEqual(lines({ mode, trimmed_files: 9, trimmed_bytes: 9, over_limit: true }), [HIDDEN, HIDDEN], `${mode} shows neither`);
+  }
+  assert.deepEqual(view(diskStatus()).historyTrimmed, HIDDEN, 'a status without history');
+  assert.deepEqual(view(diskStatus()).historyOver, HIDDEN);
+
+  const html = fs.readFileSync(`${__dirname}/static/admin/index.html`, 'utf8');
+  assert.match(templateHTML(html, 'channelCardTpl'), /data-f="historyTrimmed"[^>]*>.*\n\s*<\/div>\s*<p class="note warn" data-f="historyOver"/);
+});
+
+test('the restart note compares the history as the server does: parsed, and against the default', () => {
+  const note = (cfg, edit, def = DEF_ALL) => {
+    const h = formsDom({
+      config: { title: 'T', ...cfg },
+      restartFields: ['history', 'history_max_age', 'history_max_bytes'],
+    });
+    h.ctx.setHistoryDefault(named('historyDefault', def), 'disabled');
+    h.ctx.openEdit('a');
+    const form = h.node('editForm');
+    Object.entries(edit).forEach(([k, v]) => { form.elements[k].value = v; });
+    form.listeners.input();
+    const n = h.node('editRestartNote');
+    return n.hidden ? null : n.textContent;
+  };
+  assert.equal(note({ history: 'limited', history_max_age: '60m' }, { history_max_age: '1h' }), null, '60m is 1h');
+  assert.equal(note({ history: 'limited', history_max_bytes: '1GiB' }, { history_max_bytes: '1024MiB' }), null, 'sizes parse too');
+  assert.equal(note({ history: 'limited', history_max_age: '1h', history_max_bytes: '0' }, { history_max_bytes: '' }), null, '0 and empty alike');
+  assert.equal(note({}, { history: 'all' }), null, 'inherit to the default spelled out');
+  assert.equal(note({ history: 'all' }, { history: '' }), null, 'and back');
+  assert.equal(note({}, { history: 'limited', history_max_age: '168h', history_max_bytes: '500GiB' }, DEF_LIMITED), null, 'inherit to the same limited default');
+  assert.equal(note({ history: 'limited', history_max_age: '168h', history_max_bytes: '500GiB' }, { history: '' }, DEF_LIMITED), null);
+  assert.match(note({ history: 'limited', history_max_age: '1h' }, { history_max_age: '2h' }), /^儲存後會重啟此頻道（最長保存時間 已變更），播放會短暫中斷。$/);
+  assert.match(note({ history: 'limited', history_max_bytes: '1GiB' }, { history_max_bytes: '2GiB' }), /容量上限/);
+  assert.match(note({}, { history: 'window' }), /片段保留 已變更/);
+  assert.match(note({}, { history: '' }, DEF_ALL) || 'none', /none/);
+  assert.match(note({ history: 'all' }, { history: '' }, DEF_LIMITED), /片段保留/, 'inherit that resolves to another mode is a change');
+  assert.equal(note({ history: 'all', history_max_age: '0', history_max_bytes: '0' }, { history_max_age: '' }), null, 'a zero limit under all is no limit');
+  assert.equal(note({ history: 'all' }, { history_max_age: '0s', history_max_bytes: '0B' }), null, 'and a limit typed under all is hidden, not a change');
+  assert.match(note({ history: 'limited', history_max_age: 'banana' }, { history_max_age: '1h' }), /最長保存時間/, 'unparsable falls back to the spellings, as the server does');
+});
+
+test('a confirmation paints above the drawers, which the edit form opens it over', () => {
+  const css = fs.readFileSync(`${__dirname}/static/admin/admin.css`, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const z = sel => Number(new RegExp(`${sel.replace(/\./g, '\\.')}\\s*\\{[^}]*z-index:\\s*(\\d+)`).exec(css)?.[1]);
+  assert.ok(z('.drawer-overlay.dialog') > z('.drawer-overlay'), 'same height, the drawer after it in the page would cover the question');
+  const html = fs.readFileSync(`${__dirname}/static/admin/index.html`, 'utf8');
+  assert.match(html, /class="drawer-overlay dialog" id="confirmOverlay"/);
 });
 
 test('the very first failed poll replaces the loading placeholder; later ones do not', async () => {

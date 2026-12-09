@@ -1,11 +1,13 @@
 package channel
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
 
 	"github.com/a840817a/sluice/internal/cenc"
+	gocfg "github.com/a840817a/sluice/internal/config"
 	"github.com/a840817a/sluice/internal/errkind"
 )
 
@@ -33,7 +35,37 @@ func validateOperatorFields(c Config) error {
 	if err := validateSourceType(c.SourceType); err != nil {
 		return err
 	}
-	return validateKeyMode(c.KeyMode)
+	if err := validateKeyMode(c.KeyMode); err != nil {
+		return err
+	}
+	return validateHistory(c)
+}
+
+// validateHistory applies config.ParseHistory's rules to the channel's three
+// history fields, and names the field at fault.
+func validateHistory(c Config) error {
+	_, err := gocfg.ParseHistory("", c.historyConfig())
+	var he *gocfg.HistoryError
+	if !errors.As(err, &he) {
+		return err
+	}
+	// Every code and field is a literal so that the admin API's names can be
+	// derived from these calls (TestAdminNames).
+	msg := he.Error()
+	switch {
+	case he.Kind == gocfg.HistoryRequired:
+		return errkind.Field(errkind.Invalid, "required", "history", 0, msg)
+	case he.Kind == gocfg.HistoryInvalid && he.Key == "history":
+		return errkind.Field(errkind.Invalid, "invalid_value", "history", 0, msg)
+	case he.Kind == gocfg.HistoryInvalid && he.Key == "history_max_age":
+		return errkind.Field(errkind.Invalid, "invalid_value", "history_max_age", 0, msg)
+	case he.Kind == gocfg.HistoryInvalid:
+		return errkind.Field(errkind.Invalid, "invalid_value", "history_max_bytes", 0, msg)
+	case he.Key == "history_max_age":
+		return errkind.Field(errkind.Invalid, "not_applicable", "history_max_age", 0, msg)
+	default:
+		return errkind.Field(errkind.Invalid, "not_applicable", "history_max_bytes", 0, msg)
+	}
 }
 
 // validateContentKeys checks how key_mode, source_type and content_keys fit

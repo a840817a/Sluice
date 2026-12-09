@@ -7,12 +7,18 @@ import (
 
 // Retention returns what a live index for a channel under cfg keeps.
 //
-// Keeping every segment outranks the window and the cleanup mode: a channel
-// that will finish as VOD must not shed the history it is about to serve.
-// Otherwise the index is bounded to the configured window, and reports what
-// leaves it for deletion only under cleanup on_expire.
+// History all (or unset) keeps every segment, and outranks the window and the
+// cleanup mode: a channel that will finish as VOD must not shed the history
+// it is about to serve. Limited keeps everything too, until something cuts it
+// from outside: its index Trims. Only window bounds the index to the
+// configured window, and it reports what leaves it for deletion only under
+// cleanup on_expire.
 func Retention(cfg config.Config) index.Retention {
-	if cfg.Store.KeepAllSegments {
+	switch cfg.Store.History {
+	case config.HistoryLimited:
+		return index.Retention{Trims: true}
+	case config.HistoryWindow:
+	default:
 		return index.Retention{}
 	}
 	return index.Retention{

@@ -18,7 +18,7 @@ func TestMediaHandlersHonorIndexPublicationRules(t *testing.T) {
 	// A live channel that keeps only a 5s window, so a later segment can
 	// push an earlier one out of it.
 	f := newFixture(t, withConfig(func(c *config.Config) { c.Window.Depth = 5 * time.Second }))
-	f.createChannel("c", ch.Config{SourceURL: "http://127.0.0.1:0/a.mpd", KeepAllSegments: ch.BoolPtr(false)})
+	f.createChannel("c", ch.Config{SourceURL: "http://127.0.0.1:0/a.mpd", History: "window"})
 	write := func(name, body string) string {
 		t.Helper()
 		p := filepath.Join(t.TempDir(), name)

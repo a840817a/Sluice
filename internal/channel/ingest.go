@@ -51,6 +51,9 @@ type ingestPipeline struct {
 	keys    *hlskey.Cache
 	// decrypt exists only for a DASH channel in key mode decrypt.
 	decrypt *dashdecrypt.Registry
+	// history is the history the pipeline was built for, resolved once here;
+	// the runtime keeps it and everything downstream reads it.
+	history gocfg.HistoryConfig
 }
 
 // fetchStore is the machinery that fetches a channel's segment tasks from
@@ -120,6 +123,17 @@ func (f fetchStore) fetchAll(ctx context.Context, wg *sync.WaitGroup, tasks []*q
 	}
 }
 
+// resolveHistory is the history a channel runs under: its own, or the
+// gateway's when it sets none, with an unset mode read as all (a gateway
+// config that did not come through Load has none).
+func resolveHistory(gwCfg gocfg.Config, cfg Config) gocfg.HistoryConfig {
+	h := cfg.EffectiveHistory(gwCfg.Store.HistoryConfig)
+	if h.History == "" {
+		h.History = gocfg.HistoryAll
+	}
+	return h
+}
+
 // channelGatewayConfig merges gateway defaults with this channel's settings.
 //
 // The result is a copy: several fields are per-channel only (marked yaml:"-" on
@@ -128,7 +142,7 @@ func (f fetchStore) fetchAll(ctx context.Context, wg *sync.WaitGroup, tasks []*q
 func channelGatewayConfig(gwCfg gocfg.Config, cfg Config) gocfg.Config {
 	chGwCfg := gwCfg
 	chGwCfg.Origin.SourceURL = cfg.SourceURL
-	chGwCfg.Store.KeepAllSegments = cfg.KeepsAllSegments()
+	chGwCfg.Store.HistoryConfig = resolveHistory(gwCfg, cfg)
 	return chGwCfg
 }
 
@@ -214,6 +228,7 @@ func newIngestPipeline(gwCfg gocfg.Config, id string, cfg Config, decrypt *dashd
 		fetchStore: fs,
 		progress:   prog,
 		decrypt:    decrypt,
+		history:    chGwCfg.Store.HistoryConfig,
 	}
 	p.attachSource(id, cfg, chGwCfg)
 	return p
@@ -272,7 +287,11 @@ const withheldSafetyCap = 10 * index.LiveRingCapacity
 // withheldBound is the bound a channel under ret opens its decrypt registry
 // with (dashdecrypt.Open): withheldSafetyCap for one whose index deletes
 // what it ages out, which never holds those segments in its VOD, so its
-// withheld record need not outlive them; 0, unbounded, otherwise.
+// withheld record need not outlive them; 0, unbounded, otherwise. Limited
+// history is 0 too: its VOD holds every segment its trims have not removed,
+// so a withheld block that does not adjoin the VOD's start is still wanted.
+// Its registry trims by retention instead (TrimByRetainedSince), which
+// drops nothing until the index has trimmed something.
 func withheldBound(ret index.Retention) int {
 	if ret.Bounded && ret.DeleteExpired {
 		return withheldSafetyCap
@@ -291,8 +310,12 @@ func openDecryptRegistry(gwCfg gocfg.Config, id string, cfg Config) (*dashdecryp
 		slog.Error("stored content keys unusable; decrypting nothing", "channel", id, "err", err)
 		keys = cenc.KeySet{}
 	}
-	return dashdecrypt.Open(gwCfg.Store.DataDir, id, keys,
-		withheldBound(pipeline.Retention(channelGatewayConfig(gwCfg, cfg))))
+	ret := pipeline.Retention(channelGatewayConfig(gwCfg, cfg))
+	var opts []dashdecrypt.OpenOption
+	if ret.Trims {
+		opts = append(opts, dashdecrypt.TrimByRetainedSince())
+	}
+	return dashdecrypt.Open(gwCfg.Store.DataDir, id, keys, withheldBound(ret), opts...)
 }
 
 // ingestControl is the VOD transition's seam onto a channel's ingest: the three
@@ -424,8 +447,9 @@ func (c *channelIngest) Join(ctx context.Context) bool {
 }
 
 // launchIngest starts the channel's goroutines: its ingest — the fetch pool,
-// the processor, and the supervisor that keeps the source running — and the
-// watch for a finished origin, which lives as long as the source does.
+// the processor, and the supervisor that keeps the source running — the
+// watch for a finished origin, which lives as long as the source does, and a
+// limited channel's history trimmer, which lives as long as the runtime.
 //
 // Every goroutine is counted in rt.wg, which is what lets Stop join them rather
 // than merely cancel them — see Stop for why that matters.
@@ -437,6 +461,10 @@ func (m *Manager) launchIngest(sourceCtx, poolCtx, processorCtx context.Context,
 	)
 	rt.wg.Add(1)
 	go func() { defer rt.wg.Done(); m.awaitStaticOrigin(sourceCtx, rt) }()
+	if rt.trimmer != nil {
+		rt.wg.Add(1)
+		go func() { defer rt.wg.Done(); rt.trimmer.run(processorCtx) }()
+	}
 }
 
 // staticOriginPollInterval is how often a running channel is asked whether

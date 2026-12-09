@@ -76,6 +76,11 @@ type Retention struct {
 	// DeleteExpired reports the files of segments that leave the index, so
 	// the caller can delete them.
 	DeleteExpired bool
+	// Trims marks an unbounded index that something outside cuts, one
+	// representation at a time (TrimRep). Until then it behaves exactly as
+	// the zero value does: nothing evicts, nothing expires, and a rebuild
+	// collects nothing. It excludes Bounded.
+	Trims bool
 }
 
 // retain applies the index's retention after a commit to ps has been
@@ -95,7 +100,7 @@ func (ci *ChannelIndex) retain(ps *PeriodState, evicted *SegmentState) []string 
 	ci.retainMu.Lock()
 	defer ci.retainMu.Unlock()
 
-	var removed []string
+	removed := ci.takeSurplus()
 	if evicted != nil && evicted.Status != StatusExpired && r.DeleteExpired && evicted.Path != "" {
 		removed = append(removed, evicted.Path)
 	}
@@ -131,15 +136,40 @@ func (ci *ChannelIndex) retain(ps *PeriodState, evicted *SegmentState) []string 
 	return removed
 }
 
+// takeSurplus hands over the files a rebuild let go, once, minus any the
+// ring holds again by now: a segment fetched back into the ring after the
+// rebuild has its file rewritten and must not be deleted. Caller holds
+// retainMu.
+func (ci *ChannelIndex) takeSurplus() []string {
+	if len(ci.surplus) == 0 {
+		return nil
+	}
+	var paths []string
+	for _, f := range ci.surplus {
+		if !f.rep.holdsPath(f.path) {
+			paths = append(paths, f.path)
+		}
+	}
+	ci.surplus = nil
+	return paths
+}
+
 // RetainedSince reports, for period id of a bounded index, the media time
 // in seconds before which retain lets the period's segments go: the start
 // of its window at the latest live edge it reached, 0 with no window, or
 // +Inf once it let the whole period go. It reports false for an unbounded
 // index, a period it does not know, and one with no live edge yet.
+//
+// For an index that Trims it is where TrimRep left the period's history,
+// as trimmedSince says: 0 for a period nothing was trimmed from, so a
+// caller dropping what lies before it drops nothing.
 func (ci *ChannelIndex) RetainedSince(id string) (float64, bool) {
 	r := ci.retention
-	if !r.Bounded {
+	if !r.Bounded && !r.Trims {
 		return 0, false
+	}
+	if r.Trims {
+		return ci.trimmedSince(id)
 	}
 	ci.mu.RLock()
 	ps, ok := ci.periods[id]

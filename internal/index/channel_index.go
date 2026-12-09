@@ -95,6 +95,18 @@ type ChannelIndex struct {
 	// of every advance of any period's live edge. A period idle for a window
 	// of it has fallen out of the window.
 	advanced float64
+	// surplus is what a rebuild found beyond what the index holds and the
+	// retention lets go: files to hand to the next Commit's Removed. Guarded
+	// by retainMu.
+	surplus []surplusFile
+}
+
+// surplusFile is a segment file the rebuild let go of, with the
+// representation it belongs to, so the next Commit can tell that the ring
+// holds it again.
+type surplusFile struct {
+	rep  *RepresentationState
+	path string
 }
 
 // NewChannelIndex returns an empty index that publishes under policy and
@@ -340,6 +352,11 @@ type PeriodState struct {
 	// guards all three.
 	edgeSec, markSec float64
 	drained          bool
+	// trimSec is where the period's retained history starts, in seconds, once
+	// trimmed says that TrimRep removed something from it; +Inf once none of
+	// its representations holds a segment. ChannelIndex.retainMu guards both.
+	trimSec float64
+	trimmed bool
 }
 
 func newPeriodState(id string, ringCap int) *PeriodState {
@@ -501,6 +518,42 @@ func (rs *RepresentationState) commit(seg SegmentState) (isNew bool, evicted *Se
 		rs.letGo = max(rs.letGo, evicted.SegNo)
 	}
 	return isNew, evicted
+}
+
+// ringLowest returns the lowest segment number a full ring holds, and false
+// for a ring that is not full (or unbounded).
+func (rs *RepresentationState) ringLowest() (lowest uint64, full bool) {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	if !rs.buf.Full() {
+		return 0, false
+	}
+	for i, s := range rs.buf.Snapshot() {
+		if i == 0 || s.SegNo < lowest {
+			lowest = s.SegNo
+		}
+	}
+	return lowest, true
+}
+
+// letGoThrough raises letGo to segNo: the index let that number go on
+// purpose.
+func (rs *RepresentationState) letGoThrough(segNo uint64) {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	rs.letGo = max(rs.letGo, segNo)
+}
+
+// holdsPath reports whether one of the ring's segments is stored at path.
+func (rs *RepresentationState) holdsPath(path string) bool {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	for _, s := range rs.buf.Snapshot() {
+		if s.Path == path {
+			return true
+		}
+	}
+	return false
 }
 
 // Published returns all segments currently in StatusPublished order by SegNo.

@@ -75,7 +75,8 @@ store:
   #       {data_dir}/{channelID}/periods/{periodID}/{mediaType}_{asID}/{repID}/{segNo}.m4s
   #       HLS 來源的分段副檔名為 .ts / .m4s / .vtt
   data_dir: "./data"
-  # 過期分段的刪除時機：disabled（預設，不刪）| on_expire（滑出視窗即刪）
+  # 滑出 live 視窗的分段是否刪除：disabled（預設，不刪）| on_expire（刪除）。
+  # 只對 history: window 的 channel 有作用；all 與 limited 不受影響。
   cleanup: "disabled"
   # 剩餘磁碟空間不足時的處理（data_dir 所在檔案系統）。大小寫法：整數加上
   # B / KiB / MiB / GiB / TiB，例如 "10GiB"；0 表示關閉該門檻。
@@ -86,6 +87,15 @@ store:
     # 直到剩餘空間回到此值的兩倍；已存的內容照常播放，也不會因此刪除任何東西。
     # 必須小於 warn。
     stop: "2GiB"
+  # channel 沒有自己設定 history 時，保留多少過去的內容（整組一起繼承，包含上限）：
+  #   all     全部保留（預設）
+  #   limited 保留在上限內的內容，超過的舊分段每分鐘清一次；至少要設一個上限
+  #   window  只保留 live 視窗（搭配 cleanup: on_expire 才會刪檔）
+  # 直播視窗內的分段不論上限一律保留。
+  history: "all"
+  # 只在 history: limited 時使用；留空或 0 表示不限（其他模式下設非 0 的值會讓啟動失敗）。
+  # history_max_age: "168h"       # Go duration，沒有「天」：7 天寫 168h
+  # history_max_bytes: "500GiB"   # 大小寫法同 low_space
 
 window:
   # 滑動視窗深度（timeShiftBufferDepth），live MPD 保留的時間長度

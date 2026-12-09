@@ -142,7 +142,11 @@ type Registry struct {
 	// (Open), and
 	// trimmedAt holds, per period, the
 	// retention cutoff they were last trimmed at.
-	bound     int
+	bound int
+	// trims, when set, trims withheld records by the retention the index
+	// reports (SegmentStored, Trimmed) without a bound: an index that is cut
+	// from outside, whose VOD holds all it kept (TrimByRetainedSince).
+	trims     bool
 	trimmedAt map[string]float64
 	// flushedBytes is the size of the largest decrypt.json the last Flush
 	// wrote, which spaces the next (runFlusher).
@@ -230,7 +234,9 @@ func newRegistry(dataDir, channelID string, keys cenc.KeySet) *Registry {
 // out of the ring, and while nothing in the period stores, nothing expires
 // by time either: the VOD holds the stored segments before such a run, and
 // dropping the oldest of the run leaves a hole after them.
-func Open(dataDir, channelID string, keys cenc.KeySet, bound int) (*Registry, error) {
+//
+// Options say more of how the index retains: see TrimByRetainedSince.
+func Open(dataDir, channelID string, keys cenc.KeySet, bound int, opts ...OpenOption) (*Registry, error) {
 	if err := recoverStaging(store.ChannelDir(dataDir, channelID)); err != nil {
 		return nil, err
 	}
@@ -239,7 +245,24 @@ func Open(dataDir, channelID string, keys cenc.KeySet, bound int) (*Registry, er
 		slog.Warn("decrypt state could not be read", "channel", channelID, "err", err)
 	}
 	r.bound = bound
+	for _, opt := range opts {
+		opt(r)
+	}
 	return r, nil
+}
+
+// An OpenOption changes how Open sets up a registry.
+type OpenOption func(*Registry)
+
+// TrimByRetainedSince has the registry trim its withheld records by what the
+// index reports it has let go of, as a bound does, but with no bound and no
+// adjoin filter at refetch: for an index that keeps everything until it is
+// trimmed from outside (index.Retention.Trims). A period nothing was trimmed
+// from reports 0, which drops no record, so until the first trim it keeps
+// every one, including a block that does not adjoin the VOD's start, which a
+// bound would drop. It is for a channel opened with bound 0.
+func TrimByRetainedSince() OpenOption {
+	return func(r *Registry) { r.trims = true }
 }
 
 // AddKeys gives the registry more keys. AdaptationSets decided from now on
