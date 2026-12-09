@@ -37,6 +37,10 @@ covers. The repository directory is still named `mpd` (the project's old name);
   an export with `ref.mp4` by access units after dropping parameter-set NALs, or by
   decoded frames: `framemd5 -c copy` packets differ because ffmpeg keeps SPS/PPS in
   band. Two-input ffmpeg refs get a one-tick first audio sample; use a muxed ref.
+- Streams with several audio languages and subtitle tracks (DASH with `wvtt` and
+  `stpp`, HLS with WebVTT renditions; silent, cue `EN 3` at 3 s) are in
+  `testdata/tracks` (`generate.sh` and its README). ffmpeg and Bento4 cannot write
+  the text tracks, so `testdata/tracks/gen` does.
 - A channel reports VOD before the transition writes its local playlists, so a
   test that hashes the whole channel directory right after VOD races them.
 - Admin UI logic is tested in `internal/web/admin_test.cjs` (`node --test`),
