@@ -2142,6 +2142,53 @@ test('the page asks for health again for each source it hands playback, and keep
   assert.deepEqual(pg.fetched, ['/v1/channels/c1/health', '/v1/channels/c1/health', '/v1/channels/c1/health']);
 });
 
+// An outage: from a critical error on, the channel answers health with
+// running:false and no manifest, and every load fails, for ms (Infinity:
+// it never comes back). What is returned is when, after the error, each
+// load was tried, and when the page gave up (null: it did not).
+async function outage(t, ms, { watchFor = 400000 } = {}) {
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'error', () => {});
+  // The real playback keeps time with the global clock: mocked here.
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 0 });
+  const pg = await pageHarness(t, { real: true });
+  const now = () => Date.now();
+  const p = pg.shakaPlayer, t0 = now(), up = () => now() - t0 >= ms;
+  const loads = [];
+  p.loadHandler = async () => { loads.push(now() - t0); if (!up()) throw new Error('offline'); };
+  if (pg.answerHealth) pg.answerHealth({ title: 'Channel One', get running() { return up(); },
+    get manifest_url() { return up() ? '/v1/channels/c1/manifest.m3u8' : undefined; },
+    get drm() { return up() ? { playready: false, widevine: false } : undefined; } });
+  p.emit('error', { severity: 2 });
+  let gaveUpAt = null;
+  for (let at = 0; at < watchFor && gaveUpAt === null; at += 250) {
+    t.mock.timers.tick(250); await pg.clock.advance(250); await pg.settle();
+    if (pg.el('error-box').classList.contains('show')) gaveUpAt = now() - t0;
+  }
+  return { loads, gaveUpAt, playing: !pg.video.paused && gaveUpAt === null };
+}
+
+// What recovery does through an outage is what it did before the page asked
+// for health again on each reload (6718f9a, which reused its first answer):
+// a running:false answer must not end an attempt before its loads are tried.
+// The times are those that commit's page and playback give for the same
+// outage, in milliseconds after the error.
+const BASE_LOADS = [1000, 2000, 4000, 8000, 16000, 18000, 19000, 21000, 25000, 33000, 37000, 38000, 40000, 44000,
+  52000, 60000, 61000, 63000, 67000, 75000, 91000, 92000, 94000, 98000, 106000, 136000, 137000, 139000, 143000, 151000];
+const baseLoadsUntil = ms => [...BASE_LOADS.filter(at => at < ms), BASE_LOADS.find(at => at >= ms)];
+
+test('through a 5 s outage recovery loads the manifest at the times it did before', async t => {
+  assert.deepEqual(await outage(t, 5000), { loads: baseLoadsUntil(5000), gaveUpAt: null, playing: true });
+});
+
+test('a 90 s outage, longer than six quick recovery attempts, still recovers', async t => {
+  assert.deepEqual(await outage(t, 90000), { loads: baseLoadsUntil(90000), gaveUpAt: null, playing: true });
+});
+
+test('a channel that never comes back is given up on when it was before', async t => {
+  assert.deepEqual(await outage(t, Infinity), { loads: BASE_LOADS, gaveUpAt: 151000, playing: false });
+});
+
 test('the fullscreen button leaves picture-in-picture and asks for fullscreen in one click; in fullscreen it leaves', async t => {
   const pg = await pageHarness(t, { pip: true }), wrap = pg.el('wrap'), doc = pg.document, done = [];
   wrap.requestFullscreen = async () => { done.push('enter fullscreen'); };
