@@ -33,7 +33,7 @@ const poller = createPoller({
     renderCards(document.getElementById('channelList'), channels || {}, exports);
     exportsUI.renderExports(exports, channels || {});
     renderDisk(disk);
-    if (disk && disk.history_default) forms.setHistoryDefault(disk.history_default);
+    if (disk && disk.history_default) forms.setHistoryDefault(disk.history_default, disk.cleanup);
     renderSummary(summarize(channels || {}));
     applyFilter();
   },

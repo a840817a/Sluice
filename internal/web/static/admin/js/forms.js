@@ -1,10 +1,10 @@
 // The add form, the edit modal, and the header key/value editor.
 
 import * as api from './api.js';
-import { configFor, fillError, historyFor, restartFieldsFor } from './cards.js';
+import { configFor, fillError, historyFor, modeFor, restartFieldsFor } from './cards.js';
 import {
-  CHECKBOXES, FormSession, channelBody, fieldError, fieldLabel, fieldVisibility,
-  historyDefaultLabel, keyModeDescription, parseKeyLines, restartFields, sourceURLPlaceholder,
+  CHECKBOXES, FormSession, HISTORY_FIELDS, channelBody, fieldError, fieldLabel, fieldVisibility,
+  historyConfirm, historyDefaultLabel, keyModeDescription, parseKeyLines, restartFields, sourceURLPlaceholder,
 } from './channel-form.mjs';
 import { confirmAction } from './dialog.js';
 import * as fmt from './format.mjs';
@@ -278,6 +278,16 @@ let editingID = null;
 // server decides whether a save restarts; this is only a preview.
 let editingCfg = null;
 
+// What the page knows of the gateway, from /admin/api/disk: its history
+// default (null until the first answer) and store.cleanup ('' until then).
+let historyDef = null;
+let gwCleanup = '';
+
+/** The history fields of a config or of the form's values. */
+function historyOf(src) {
+  return Object.fromEntries(HISTORY_FIELDS.map(k => [k, src[k] || '']));
+}
+
 /** A field's value in a form: a checkbox's state, any other control's value. */
 function formValue(form, name) {
   return CHECKBOXES.includes(name) ? form.elements[name].checked : form.elements[name].value;
@@ -287,7 +297,10 @@ function refreshRestartNote() {
   if (!editingCfg) return;
   const f = document.getElementById('editForm');
   const fields = restartFieldsFor(editingID);
-  const changed = restartFields(fields, editingCfg, Object.fromEntries(fields.map(k => [k, formValue(f, k)])));
+  // The history fields are compared resolved and parsed, as the server does,
+  // so they are read whether or not the server listed them.
+  const read = [...new Set([...fields, ...HISTORY_FIELDS])];
+  const changed = restartFields(fields, editingCfg, Object.fromEntries(read.map(k => [k, formValue(f, k)])), historyDef);
   const note = document.getElementById('editRestartNote');
   if (changed.length) {
     note.textContent = `儲存後會重啟此頻道（${changed.map(fieldLabel).join('、')} 已變更），播放會短暫中斷。`;
@@ -354,7 +367,15 @@ function initEditModal() {
     e.preventDefault();
     if (!editingID || editSession.busy) return;
     const id = editingID;
-    const body = channelBody(formValues(form, 'edit'), { keepEmptyHeaders: true });
+    const values = formValues(form, 'edit');
+    const body = channelBody(values, { keepEmptyHeaders: true });
+    // A save that deletes more than the channel's history does today asks
+    // first; declining leaves the form as it is and sends nothing.
+    const ask = historyConfirm(historyOf(editingCfg), historyOf(values), historyDef, gwCleanup, {
+      name: channelName(id), vod: modeFor(id) === 'vod',
+    });
+    if (ask && !(await confirmAction(ask))) return;
+    if (editingID !== id || editSession.busy) return;
     const r = await editSession.submit(() => {
       clearFormError(form);
       setSubmitting(form, true);
@@ -381,9 +402,12 @@ function initEditModal() {
 
 /**
  * Writes what the gateway's default history is into the first option of both
- * forms' history select (history_default of /admin/api/disk).
+ * forms' history select (history_default of /admin/api/disk), and keeps it and
+ * store.cleanup for the confirmations and the restart note.
  */
-export function setHistoryDefault(def) {
+export function setHistoryDefault(def, cleanup = '') {
+  historyDef = def || null;
+  gwCleanup = cleanup;
   const label = historyDefaultLabel(def);
   ['add', 'edit'].forEach(prefix => {
     const select = document.getElementById(`${prefix}History`);
@@ -487,24 +511,23 @@ export async function transitionToVOD(id) {
 
 export async function restoreToLive(id) {
   // The channel comes back under the history its status reports: a channel
-  // that keeps everything resumes with all of it; a window resumes with a
-  // window's worth, and under store.cleanup on_expire (which this page cannot
-  // see) the gateway then deletes what falls out; a limited one is trimmed to
-  // its limits at once (channel.Manager.RestoreToLive).
+  // that keeps everything resumes with all of it; a limited one is trimmed to
+  // its limits at once; a window deletes what falls out of it only under
+  // store.cleanup on_expire (channel.Manager.RestoreToLive). A cleanup the
+  // page has not heard of is asked about as on_expire, the safe side.
   const mode = (historyFor(id) || {}).mode;
   const limited = mode === 'limited';
+  const trims = mode === 'window' && gwCleanup !== 'disabled';
   const ok = await confirmAction({
     title: `把「${channelName(id)}」還原成直播？`,
-    body: [mode === 'limited' || mode === 'window'
+    body: [limited || trims
       ? '頻道會重新開始擷取直播。'
       : '頻道會重新開始擷取直播，已錄下的片段不會刪除。'],
     warning: limited
       ? '這個頻道設定為「有上限」：還原後超過上限的舊片段會被刪除，無法復原。'
-      : mode === 'window'
-        ? '這個頻道設定為「只保留滑動視窗」：還原後只會用到最近一段時間的片段；如果 gateway 設定成片段過期就清除（store.cleanup: on_expire），重新啟動後較舊的片段會立即刪除，無法復原。'
-        : '',
+      : trims ? '還原後，滑動視窗以外的舊片段會立即刪除，無法復原。' : '',
     confirmLabel: '還原成直播',
-    destructive: limited,
+    destructive: limited || trims,
   });
   if (!ok) return;
   try {

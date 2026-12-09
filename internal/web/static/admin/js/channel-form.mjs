@@ -136,16 +136,120 @@ export function channelBody(values, { keepEmptyHeaders }) {
   return body;
 }
 
+// ── History ─────────────────────────────────────────────────────────────────
+
+/** The three fields that make up a channel's history setting. */
+export const HISTORY_FIELDS = ['history', 'history_max_age', 'history_max_bytes'];
+
+// The three fields that make up a channel's history setting.
+const DURATION_UNITS = { ns: 1e-9, us: 1e-6, 'µs': 1e-6, 'μs': 1e-6, ms: 1e-3, s: 1, m: 60, h: 3600 };
+const SIZE_UNITS = { B: 1n, KiB: 1n << 10n, MiB: 1n << 20n, GiB: 1n << 30n, TiB: 1n << 40n };
+
+/**
+ * A Go duration (168h, 90m, 1h30m, 0) in seconds, as the server reads it; ''
+ * is 0, a value that does not parse or is negative is null.
+ */
+function parseAge(text) {
+  const s = String(text ?? '').trim();
+  if (s === '' || s === '0') return 0;
+  if (!/^(\d+(\.\d*)?|\.\d+)(ns|us|µs|μs|ms|s|m|h)((\d+(\.\d*)?|\.\d+)(ns|us|µs|μs|ms|s|m|h))*$/.test(s)) return null;
+  let total = 0;
+  for (const [, n, unit] of s.matchAll(/(\d+(?:\.\d*)?|\.\d+)(ns|us|µs|μs|ms|s|m|h)/g)) total += Number(n) * DURATION_UNITS[unit];
+  return Math.round(total * 1e6) / 1e6;
+}
+
+/** A size such as 500GiB or 0 in bytes, as the server reads it; '' is 0, anything else is null. */
+function parseSize(text) {
+  const s = String(text ?? '').trim();
+  if (s === '' || s === '0') return 0n;
+  const m = /^(\d+)(B|KiB|MiB|GiB|TiB)$/.exec(s);
+  return m ? BigInt(m[1]) * SIZE_UNITS[m[2]] : null;
+}
+
+/**
+ * A history setting as the channel runs under it: {mode, age, bytes}, with the
+ * limits 0 when unset and only for limited. An empty mode is the gateway
+ * default def (history_default of /admin/api/disk; unknown reads as all, as
+ * the server's unset default does). Null for a setting the server would
+ * reject, which the server's validation then answers.
+ */
+function resolveHistory(setting, def) {
+  const own = setting || {};
+  const from = own.history ? own : (def && def.history ? def : { history: 'all' });
+  if (!['all', 'limited', 'window'].includes(from.history)) return null;
+  if (from.history !== 'limited') return { mode: from.history, age: 0, bytes: 0n };
+  const age = parseAge(from.history_max_age);
+  const bytes = parseSize(from.history_max_bytes);
+  if (age === null || bytes === null || (age === 0 && bytes === 0n)) return null;
+  return { mode: 'limited', age, bytes };
+}
+
+// A limit that is new or lower than before deletes more: 0 is no limit.
+const tighter = (before, after) => after !== 0 && after !== 0n && (before === 0 || before === 0n || after < before);
+
+const DELETE_WARNING = '刪除後無法復原。直播視窗內的片段、金鑰與 Export 不會刪除。';
+const SAVE_AND_DELETE = '儲存並刪除';
+
+/**
+ * The dialog an edit of the history setting calls for, or null when none is
+ * due. old and next are {history, history_max_age, history_max_bytes} (the
+ * config as loaded and the form); def is the gateway's default, cleanup its
+ * store.cleanup (disabled or on_expire; anything else is asked about as
+ * on_expire, the safe side). name is the channel's name for the title; vod says
+ * the channel is a VOD, where the setting is stored and takes effect when it
+ * is restored to live.
+ *
+ * Both settings are resolved first, so inherit and the same explicit value
+ * are no change. It asks when the resolved setting deletes more than it did:
+ * limited from all or window, a limit added or lowered, window from all or
+ * limited under on_expire. A value that does not parse asks nothing; the
+ * server rejects it.
+ */
+export function historyConfirm(old, next, def, cleanup, { name = '', vod = false } = {}) {
+  const before = resolveHistory(old, def), after = resolveHistory(next, def);
+  if (!before || !after) return null;
+  const later = vod ? '這個設定會在頻道還原成直播時生效，屆時就會刪除' : '頻道重新啟動時就會刪除';
+  const dialog = (body, warning = DELETE_WARNING) => ({
+    title: `儲存「${name}」並刪除舊片段？`,
+    body: [body],
+    warning,
+    confirmLabel: SAVE_AND_DELETE,
+    destructive: true,
+  });
+  if (after.mode === 'limited') {
+    if (before.mode !== 'limited') return dialog(`「片段保留」改為「有上限」後，${later}超過上限的舊片段。`);
+    if (tighter(before.age, after.age) || tighter(before.bytes, after.bytes)) {
+      return dialog(`降低上限後，${later}超過新上限的舊片段。`);
+    }
+    return null;
+  }
+  if (after.mode === 'window' && before.mode !== 'window' && cleanup !== 'disabled') {
+    return dialog(`「片段保留」改為「只保留滑動視窗」後，${later}滑動視窗以外的舊片段。`, '刪除後無法復原。金鑰與 Export 不會刪除。');
+  }
+  return null;
+}
+
 /**
  * The fields of restart_fields (the server's list of what an edit would
  * restart the channel to apply) whose value in the form differs from cfg, the
  * config as loaded. The server decides whether a save restarts; this is only
- * a preview.
+ * a preview. The history fields are compared as the server does, resolved
+ * against the gateway default def and parsed: 60m and 1h, or inherit and the
+ * default spelled out, are no change. values must hold all three history
+ * fields.
  */
-export function restartFields(fields, cfg, values) {
+export function restartFields(fields, cfg, values, def = null) {
+  const before = resolveHistory(cfg, def), after = resolveHistory(values, def);
+  const same = {
+    history: () => before.mode === after.mode,
+    history_max_age: () => before.age === after.age,
+    history_max_bytes: () => before.bytes === after.bytes,
+  };
   // A field the config leaves out (history is omitted when empty) is the
   // form's empty string.
-  return (fields || []).filter(k => (values[k] ?? '') !== (cfg[k] ?? ''));
+  return (fields || []).filter(k => (before && after && k in same
+    ? !same[k]()
+    : (values[k] ?? '') !== (cfg[k] ?? '')));
 }
 
 /**
