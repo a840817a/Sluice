@@ -63,9 +63,18 @@ type cutInput struct {
 // periodCut is the plan for one period: Delete[x] is how many of rep x's
 // oldest segments go (Segs[:Delete[x]]); Whole is whether the period goes
 // with its init, sidecar and directories.
+//
+// HeldBack[x] is how many timed segments of rep x beyond Delete[x] only the
+// time condition (End <= T) keeps: aged, floored, modified at least
+// max(MaxAge, Floor) ago, and not a listed period's kept newest. A rep
+// whose timestamps run ahead of the reference's has some; under the age
+// rule they would otherwise go. reach[x] is the end of that run, segments
+// of every kind, for the trimmer's stat.
 type periodCut struct {
-	Whole  bool
-	Delete []int
+	Whole    bool
+	Delete   []int
+	HeldBack []int
+	reach    []int
 }
 
 // cutPlan is planCut's answer, one periodCut per input period.
@@ -135,6 +144,8 @@ func planCut(in cutInput) cutPlan {
 	plan := cutPlan{Periods: make([]periodCut, len(in.Periods))}
 	for p, per := range in.Periods {
 		plan.Periods[p].Delete = make([]int, len(per.Reps))
+		plan.Periods[p].HeldBack = make([]int, len(per.Reps))
+		plan.Periods[p].reach = make([]int, len(per.Reps))
 	}
 	if in.MaxAge <= 0 && in.Excess <= 0 {
 		return plan
@@ -175,6 +186,23 @@ func planCut(in cutInput) cutPlan {
 				whole = false
 			}
 			plan.Periods[p].Delete[x] = n
+			if in.MaxAge > 0 {
+				old := func(i int) bool {
+					s := rep.Segs[i]
+					return c.aged(p, x, i) && c.floored(p, x, i) &&
+						(s.Gone || !s.ModTime.IsZero() && in.Now.Sub(s.ModTime) >= ageGuard)
+				}
+				reach := cutPrefix(rep.Segs, old, math.Inf(1))
+				if per.Listed && len(rep.Segs) > 0 {
+					reach = min(reach, len(rep.Segs)-1)
+				}
+				plan.Periods[p].reach[x] = reach
+				for i := n; i < reach; i++ {
+					if rep.Segs[i].Timed {
+						plan.Periods[p].HeldBack[x]++
+					}
+				}
+			}
 		}
 		plan.Periods[p].Whole = whole && !per.Listed
 	}

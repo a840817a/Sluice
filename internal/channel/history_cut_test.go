@@ -1181,3 +1181,64 @@ func TestSegDurations(t *testing.T) {
 		}
 	}
 }
+
+// HeldBack counts the timed segments only the time condition keeps: a rep
+// ahead of the reference holds its aged segments back; one behind, a
+// well-behaved one, one inside the mtime guard and one with nothing aged
+// hold none back.
+func TestPlanCutHeldBack(t *testing.T) {
+	ahead := segRun(0, 300, 36000, 2)
+	for _, row := range []struct {
+		name string
+		in   cutInput
+		held [][]int
+	}{
+		{"audio 10 h ahead holds back its 200 aged segments",
+			input(200*sec, 60*sec, 0, period(true, mkRep(cutVideo, plain300()), mkRep(cutAudio, ahead))),
+			[][]int{{0, 200}}},
+		{"audio 3 h behind holds back nothing",
+			input(200*sec, 60*sec, 0, period(true, mkRep(cutVideo, segRun(0, 300, 10800, 2)), mkRep(cutAudio, segRun(0, 300, 0, 2)))),
+			[][]int{{0, 0}}},
+		{"well-behaved holds back nothing",
+			input(200*sec, 60*sec, 0, period(true, mkRep(cutVideo, plain300()), mkRep(cutAudio, plain300()))),
+			[][]int{{0, 0}}},
+		{"ahead, but inside the mtime guard, holds back nothing",
+			input(200*sec, 60*sec, 0, period(true, mkRep(cutVideo, plain300()),
+				mkRep(cutAudio, modifiedAll(segRun(0, 300, 36000, 2), 100*sec)))),
+			[][]int{{0, 0}}},
+		{"ahead, nothing aged, holds back nothing",
+			input(1000*sec, 60*sec, 0, period(true, mkRep(cutVideo, plain300()), mkRep(cutAudio, segRun(0, 300, 36000, 2)))),
+			[][]int{{0, 0}}},
+		{"ahead, a young file at 50: only 0..49 are held back",
+			input(200*sec, 60*sec, 0, period(true, mkRep(cutVideo, plain300()),
+				mkRep(cutAudio, edit(segRun(0, 300, 36000, 2), 50, modifiedAgo(10*sec))))),
+			[][]int{{0, 50}}},
+		{"a period its newer periods age whole has T = +Inf: the ahead rep goes, its kept newest is not held back",
+			input(10*sec, 0, 0,
+				period(true, mkRep(cutVideo, segRun(0, 5, 0, 2)), mkRep(cutAudio, segRun(0, 5, 36000, 2))),
+				period(true, mkRep(cutVideo, segRun(0, 50, 100, 2)))),
+			[][]int{{0, 0}, {0}}},
+		{"no age rule, no count",
+			input(0, 60*sec, 1000, period(true, mkRep(cutVideo, plain300()), mkRep(cutAudio, ahead))),
+			[][]int{{0, 0}}},
+	} {
+		plan := planCut(row.in)
+		var got [][]int
+		for _, pc := range plan.Periods {
+			got = append(got, pc.HeldBack)
+		}
+		if !reflect.DeepEqual(got, row.held) {
+			t.Errorf("%s: HeldBack %v, want %v", row.name, got, row.held)
+		}
+	}
+}
+
+func plain300() []cutSeg { return segRun(0, 300, 0, 2) }
+
+// modifiedAll sets every segment's ModTime to d before cutNow.
+func modifiedAll(segs []cutSeg, d time.Duration) []cutSeg {
+	for i := range segs {
+		segs[i].ModTime = cutNow.Add(-d)
+	}
+	return segs
+}

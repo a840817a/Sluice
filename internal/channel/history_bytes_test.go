@@ -3,6 +3,7 @@ package channel
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -388,10 +389,13 @@ func TestHistoryUntimedRepresentationWarnsOnce(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(prev) })
 	gw := trimGateway(t)
 	dir := gw.Store.DataDir
-	reps := []trimRepFixture{dashTrimReps[0], dashTrimReps[1], {index.MediaText, "2", "t0", store.ExtVTT, 0, 50}}
-	for _, r := range reps {
-		writeTrimSegments(t, dir, "ch", "p0", r, 0, 299, 2, trimBase.Add(-time.Hour))
-	}
+	// t0 has no timescale (untimed); a0 has one but every segment starts
+	// and ends at 0, as fMP4 from a template without @timescale does
+	// until a restart rebuilds it.
+	untimed := trimRepFixture{index.MediaText, "2", "t0", store.ExtVTT, 0, 50}
+	writeTrimSegments(t, dir, "ch", "p0", dashTrimReps[0], 0, 299, 2, trimBase.Add(-time.Hour))
+	writeTrimSegments(t, dir, "ch", "p0", dashTrimReps[1], 0, 299, 0, trimBase.Add(-time.Hour))
+	writeTrimSegments(t, dir, "ch", "p0", untimed, 0, 299, 2, trimBase.Add(-time.Hour))
 	m := newTestManager(t, gw)
 	t.Cleanup(m.StopAll)
 	rt := trimTestChannel(t, m, "ch", limitedDASH("200s", ""))
@@ -401,14 +405,106 @@ func TestHistoryUntimedRepresentationWarnsOnce(t *testing.T) {
 	if got := heldNumbers(rt, "p0", "0", "v0"); !slices.Equal(got, span(200, 299)) {
 		t.Errorf("v0 holds %v, want 200..299", short(got))
 	}
-	if got := heldNumbers(rt, "p0", "2", "t0"); !slices.Equal(got, span(0, 299)) {
-		t.Errorf("the untimed t0 holds %v, want all of 0..299", short(got))
+	for _, rep := range []struct{ as, id string }{{"1", "a0"}, {"2", "t0"}} {
+		if got := heldNumbers(rt, "p0", rep.as, rep.id); !slices.Equal(got, span(0, 299)) {
+			t.Errorf("%s holds %v, want all of 0..299", rep.id, short(got))
+		}
 	}
 	out := logs.String()
-	if n := strings.Count(out, "has no segment durations"); n != 1 || !strings.Contains(out, "rep=t0") {
-		t.Errorf("%d untimed warnings, want 1 naming t0:\n%s", n, out)
+	if got := warnedReps(out, "has no segment durations"); !slices.Equal(got, []string{"a0", "t0"}) {
+		t.Errorf("untimed warnings name %v, want a0 and t0 once each:\n%s", got, out)
 	}
-	if strings.Contains(out, "has no segment durations") && strings.Contains(out, "rep=v0 ") {
-		t.Errorf("a timed rep was named:\n%s", out)
+	if got := warnedReps(out, "is ahead of the reference"); len(got) > 0 {
+		t.Errorf("held-back warnings name %v, want none:\n%s", got, out)
+	}
+}
+
+// warnedReps is the rep= value of each log line that contains msg, sorted.
+func warnedReps(out, msg string) []string {
+	var reps []string
+	for line := range strings.Lines(out) {
+		if !strings.Contains(line, msg) {
+			continue
+		}
+		for field := range strings.FieldsSeq(line) {
+			if rep, ok := strings.CutPrefix(field, "rep="); ok {
+				reps = append(reps, rep)
+			}
+		}
+	}
+	slices.Sort(reps)
+	return reps
+}
+
+// A rep whose timestamps run 10 h ahead of the reference's keeps segments
+// past the age limit; the trimmer says so once per runtime, naming it. A
+// well-behaved channel, one inside its mtime guard and one with nothing
+// aged never warn.
+func TestHistoryAheadRepresentationWarnsOnce(t *testing.T) {
+	ahead := func(t *testing.T, dir string, from, to uint64, mtime time.Time) {
+		r := dashTrimReps[1]
+		loc := r.loc(dir, "ch", "p0")
+		writeTrimSegments(t, dir, "ch", "p0", r, from, to, 2, mtime)
+		// Rewrite the sidecar 10 h ahead.
+		var sidecar []byte
+		ticks := int64(2 * r.scale)
+		for n := from; n <= to; n++ {
+			line, err := json.Marshal(store.SegmentMeta{SegNo: n, StartPTS: int64(n)*ticks + 36000*int64(r.scale),
+				EndPTS: int64(n+1)*ticks + 36000*int64(r.scale), Timescale: r.scale})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sidecar = append(append(sidecar, line...), '\n')
+		}
+		if err := os.WriteFile(loc.SidecarPath(), sidecar, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		name  string
+		age   string
+		mtime time.Duration // before trimBase
+		ahead bool
+		warn  []string
+	}{
+		{"audio 10 h ahead", "200s", time.Hour, true, []string{"a0"}},
+		{"well-behaved", "200s", time.Hour, false, nil},
+		{"ahead, inside the mtime guard", "200s", 100 * time.Second, true, nil},
+		{"ahead, nothing aged", "1000s", time.Hour, true, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var logs lockedBuffer
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			t.Cleanup(func() { slog.SetDefault(prev) })
+			gw := trimGateway(t)
+			dir := gw.Store.DataDir
+			mtime := trimBase.Add(-c.mtime)
+			writeTrimSegments(t, dir, "ch", "p0", dashTrimReps[0], 0, 299, 2, mtime)
+			if c.ahead {
+				ahead(t, dir, 0, 299, mtime)
+			} else {
+				writeTrimSegments(t, dir, "ch", "p0", dashTrimReps[1], 0, 299, 2, mtime)
+			}
+			m := newTestManager(t, gw)
+			t.Cleanup(m.StopAll)
+			rt := trimTestChannel(t, m, "ch", limitedDASH(c.age, ""))
+			acceptMPD(t, rt, "p0")
+			for range 3 {
+				mustPass(t, rt)
+			}
+			if c.ahead && c.warn != nil {
+				if got := heldNumbers(rt, "p0", "1", "a0"); !slices.Equal(got, span(0, 299)) {
+					t.Errorf("a0 holds %v, want all of 0..299", short(got))
+				}
+			}
+			out := logs.String()
+			if got := warnedReps(out, "is ahead of the reference track's timestamps"); !slices.Equal(got, c.warn) {
+				t.Errorf("held-back warnings name %v, want %v:\n%s", got, c.warn, out)
+			}
+			if c.warn != nil && !strings.Contains(out, "held_back=200") {
+				t.Errorf("the warning does not give held_back=200:\n%s", out)
+			}
+		})
 	}
 }

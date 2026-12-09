@@ -103,6 +103,10 @@ type historyTrimmer struct {
 	// untimedWarned names the Representations already logged as having
 	// no media time to trim by.
 	untimedWarned map[index.RepRef]bool
+	// aheadWarned names the Representations already logged as holding
+	// segments past the age limit back because they run ahead of the
+	// reference track's timestamps.
+	aheadWarned map[index.RepRef]bool
 
 	mu           sync.Mutex
 	trimmedFiles int64
@@ -297,6 +301,7 @@ func (h *historyTrimmer) pass(ctx context.Context) error {
 	if byteRule {
 		h.setOverLimit(plan.OverLimit)
 	}
+	h.warnAhead(periods, plan)
 	res, err := h.apply(ctx, periods, plan)
 	if res.files > 0 || res.periods > 0 {
 		res.rule = rule
@@ -323,6 +328,8 @@ func planBoth(in cutInput, periods []*trimPeriod, asListed []int) cutPlan {
 		alt.Periods[k] = in.Periods[p]
 		alt.Periods[k].Listed = !periods[p].promoted
 	}
+	// HeldBack stays the gather order's: the shorter prefix below comes
+	// from a stale listing, not from a rep's timestamps.
 	other := planCut(alt)
 	for k, p := range asListed {
 		pc := &plan.Periods[p]
@@ -357,6 +364,26 @@ func (h *historyTrimmer) warnUntimed(r trimRep) {
 	h.untimedWarned[r.ref] = true
 	slog.Warn("history trim: representation has no segment durations, so the history limits cannot trim it",
 		"id", h.id, "period", r.ref.PeriodID, "as", r.ref.ASID, "rep", r.ref.RepID)
+}
+
+// warnAhead logs once per runtime a Representation that keeps segments past
+// the age limit, old enough to go, only because their timestamps run ahead
+// of the reference track's (plan's HeldBack).
+func (h *historyTrimmer) warnAhead(periods []*trimPeriod, plan cutPlan) {
+	for p, pc := range plan.Periods {
+		for x, held := range pc.HeldBack {
+			r := periods[p].reps[x].ref
+			if held == 0 || h.aheadWarned[r] {
+				continue
+			}
+			if h.aheadWarned == nil {
+				h.aheadWarned = make(map[index.RepRef]bool)
+			}
+			h.aheadWarned[r] = true
+			slog.Warn("history trim: representation is ahead of the reference track's timestamps, so segments past the age limit are kept",
+				"id", h.id, "period", r.PeriodID, "as", r.ASID, "rep", r.RepID, "held_back", held)
+		}
+	}
 }
 
 // planned is how many segments plan deletes.
@@ -609,9 +636,10 @@ func (h *historyTrimmer) newestFile(ctx context.Context, tp *trimPeriod) (time.T
 // stat fills in each segment's size and modification time, or that its file
 // is gone. A file that cannot be stat'ed for any other reason counts as just
 // modified, which keeps it. Without the byte rule only the segments the age
-// rule could cut are stat'ed: a plan with every file taken as old cuts at
-// least as much as the real one, and the others keep a zero ModTime, which
-// planCut reads as just modified. It checks ctx before each Representation.
+// rule could cut, or could count as held back, are stat'ed: a plan with
+// every file taken as old cuts and holds back at least as much as the real
+// one, and the others keep a zero ModTime, which planCut reads as just
+// modified. It checks ctx before each Representation.
 func (h *historyTrimmer) stat(ctx context.Context, periods []*trimPeriod, in cutInput, all bool) error {
 	reach := make([][]int, len(in.Periods))
 	if !all {
@@ -629,7 +657,10 @@ func (h *historyTrimmer) stat(ctx context.Context, periods []*trimPeriod, in cut
 			}
 		}
 		for p, pc := range planCut(optimistic).Periods {
-			reach[p] = pc.Delete
+			reach[p] = make([]int, len(pc.Delete))
+			for x := range pc.Delete {
+				reach[p][x] = max(pc.Delete[x], pc.reach[x])
+			}
 		}
 	}
 	for p, per := range in.Periods {
