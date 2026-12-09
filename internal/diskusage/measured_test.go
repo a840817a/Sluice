@@ -128,12 +128,13 @@ func TestWalkStartIsTheWalksOwnTime(t *testing.T) {
 
 func removeAll(root, path string) error { return os.RemoveAll(filepath.Join(root, path)) }
 
-// A walk is Overlapped when a loss was reported while it measured: it may
-// have counted the file and then overwritten the decrement. A loss before
-// it began, or after it stored its figure, leaves it clean (the latter is
-// subtracted and keeps it exact), and the next clean walk clears the flag.
-// A Request marks the figure Overlapped until a walk begun after it.
-func TestWalkOverlappedByALoss(t *testing.T) {
+// A walk takes off its figure the bytes lost while it measured, and a loss
+// does not make it Overlapped. A file the walk counted and that was then
+// deleted leaves the figure exact; one deleted before the walk reached it
+// leaves it low by its size, never high. A loss after the walk stored is
+// subtracted as before. A Request during or after a walk still marks it
+// Overlapped until a walk begun after it, and the figure never goes below 0.
+func TestWalkSubtractsWhatWasLostDuringIt(t *testing.T) {
 	f := newFixture(t, "c")
 	write(t, f.dir, "c/a", 100)
 	write(t, f.dir, "c/b", 50)
@@ -152,46 +153,63 @@ func TestWalkOverlappedByALoss(t *testing.T) {
 		t.Errorf("after a later loss %+v, want 100 and clean", got)
 	}
 
-	// While the walk measures: the walk's clock reading stands for "during".
+	// Counted, then deleted while the walk ran: the file is still there
+	// when this walk measures (it counts it) and its loss is reported
+	// inside the walk. The figure is exact.
 	write(t, f.dir, "c/b", 50)
-	f.tracker.now = func() time.Time {
-		meter.Lost(10)
-		return time.Now()
-	}
+	f.tracker.SetBeforeMeasure(func(string) { meter.Lost(50) })
 	f.tracker.Walk("c")
-	if got := f.measured(t, "c"); !got.Overlapped {
-		t.Errorf("a walk a loss overlapped: %+v, want Overlapped", got)
+	if got := f.measured(t, "c"); got.Overlapped || got.Data != 100 {
+		t.Errorf("a walk that counted a file lost during it: %+v, want 100 and clean", got)
 	}
-	f.tracker.now = time.Now
+	if err := removeAll(f.dir, "c/b"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Deleted before the walk reached it: low by its size, never high.
+	write(t, f.dir, "c/b", 50)
+	f.tracker.SetBeforeMeasure(func(string) {
+		if err := removeAll(f.dir, "c/b"); err != nil {
+			t.Error(err)
+		}
+		meter.Lost(50)
+	})
 	f.tracker.Walk("c")
-	if got := f.measured(t, "c"); got.Overlapped || got.Data != 150 {
-		t.Errorf("the next clean walk %+v, want 150 and clean", got)
+	if got := f.measured(t, "c"); got.Overlapped || got.Data != 50 {
+		t.Errorf("a walk that missed a file lost during it: %+v, want 50 (100 on disk) and clean", got)
 	}
+	f.tracker.SetBeforeMeasure(nil)
+	f.tracker.Walk("c")
+	if got := f.measured(t, "c"); got.Overlapped || got.Data != 100 {
+		t.Errorf("the next walk %+v, want 100 and clean", got)
+	}
+
+	// Never below zero: more lost during the walk than it found.
+	f.tracker.SetBeforeMeasure(func(string) { meter.Lost(1000) })
+	f.tracker.Walk("c")
+	if got := f.measured(t, "c"); got.Data != 0 {
+		t.Errorf("a walk that lost more than it found: Data %d, want 0", got.Data)
+	}
+	f.tracker.SetBeforeMeasure(nil)
 
 	f.tracker.Request("c")
 	if got := f.measured(t, "c"); !got.Overlapped {
 		t.Errorf("after a Request %+v, want Overlapped until a walk", got)
 	}
 	f.tracker.Walk("c")
-	if got := f.measured(t, "c"); got.Overlapped {
-		t.Errorf("a walk begun after the Request %+v, want clean", got)
+	if got := f.measured(t, "c"); got.Overlapped || got.Data != 100 {
+		t.Errorf("a walk begun after the Request %+v, want 100 and clean", got)
 	}
-	// A Request while the walk measures overlaps it too.
-	f.tracker.now = func() time.Time {
-		f.tracker.Request("c")
-		return time.Now()
-	}
+	// A Request while the walk measures overlaps it.
+	f.tracker.SetBeforeMeasure(func(name string) { f.tracker.Request(name) })
 	f.tracker.Walk("c")
 	if got := f.measured(t, "c"); !got.Overlapped {
 		t.Errorf("a walk a Request overlapped: %+v, want Overlapped", got)
 	}
-	// A gain overlaps nothing: it can only make the figure too small.
-	f.tracker.now = func() time.Time {
-		meter.Gained(10)
-		return time.Now()
-	}
+	// A gain overlaps nothing and takes nothing off.
+	f.tracker.SetBeforeMeasure(func(string) { meter.Gained(10) })
 	f.tracker.Walk("c")
-	if got := f.measured(t, "c"); got.Overlapped {
-		t.Errorf("a walk a gain overlapped: %+v, want clean", got)
+	if got := f.measured(t, "c"); got.Overlapped || got.Data != 100 {
+		t.Errorf("a walk a gain overlapped: %+v, want 100 and clean", got)
 	}
 }

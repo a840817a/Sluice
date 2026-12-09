@@ -334,3 +334,44 @@ func TestHistoryPromotedPeriodCostsTheListedNothing(t *testing.T) {
 		}
 	}
 }
+
+// With both limits, an age pass that deletes inside every walk does not
+// starve the byte rule: the walk takes off what was lost while it measured
+// instead of being called untrustworthy, so the next pass cuts by bytes.
+// The age pass runs inside each walk through the tracker's hook, with no
+// sleeping and no race.
+func TestHistoryAgeDeletionsInsideEveryWalkLeaveTheByteRuleRunning(t *testing.T) {
+	gw := trimGateway(t)
+	m, rt := startDASHFixture(t, gw, limitedDASH("400s", "150000B"), 300)
+	dir := gw.Store.DataDir
+	mustPass(t, rt) // the age rule alone: no walk yet
+	assertHeld(t, rt, dir, span(100, 299))
+	m.usage.SetBeforeMeasure(func(string) { mustPass(t, rt) })
+	next := uint64(300)
+	for cycle := range 3 {
+		ingestTrim(t, m, rt, dir, next, next+19)
+		next += 20
+		m.usage.Walk("ch") // an age pass deletes 20 positions inside it
+		if got, _ := m.usage.Measured("ch"); got.Overlapped {
+			t.Fatalf("cycle %d: the walk an age pass overlapped is untrusted", cycle)
+		}
+		mustPass(t, rt)
+		ageOnly := next - 200
+		if first := heldNumbers(rt, "p0", "0", "v0")[0]; first <= ageOnly {
+			t.Errorf("cycle %d: v0 starts at %d, the age rule's cut (%d): the byte rule did not run", cycle, first, ageOnly)
+		}
+	}
+	// Each walk missed the files its age pass deleted first, so its figure
+	// was low by up to 20 positions (keeps more); a walk nothing overlaps
+	// and one pass bring the store to the limit.
+	m.usage.SetBeforeMeasure(nil)
+	m.usage.Walk("ch")
+	if got := mediaBytes(t, m); got > 150000+20*1250 {
+		t.Errorf("a clean walk after the cycles finds %d, over the limit by more than the last walk's deletions", got)
+	}
+	mustPass(t, rt)
+	m.usage.Walk("ch")
+	if got := mediaBytes(t, m); got > 150000 {
+		t.Errorf("after a pass on a clean walk %d, over the limit", got)
+	}
+}

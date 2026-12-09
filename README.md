@@ -236,9 +236,10 @@ when either limit says so:
 - **Bytes:** the channel's `disk.data_bytes` (see [Disk use](#disk-use); every file but
   the Exports, less the decrypt conversion's staging directory) is over
   `history_max_bytes`. That figure is the last walk of the directory, moved by every segment
-  stored and deleted since. The byte limit waits for a new walk when the channel starts, and
-  when files were deleted while a walk was counting them; a channel with no walk yet is not
-  trimmed by bytes.
+  stored and deleted since (a walk takes off what was deleted while it ran). The byte limit
+  waits for a new walk when the channel starts, and after files were removed without being
+  counted, as the decrypt conversion's swap does; a channel with no walk yet is not trimmed
+  by bytes.
 
 A Representation always keeps its newest `window.depth` plus `window.safe_edge_buffer`
 of media (126 s by default), so a limit shorter than that acts as that window, and the
