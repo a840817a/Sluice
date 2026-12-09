@@ -311,21 +311,42 @@ func cutRows() []cutRow {
 				mkRep(cutVideo, untimed(0, 1, 2, 3, 4)), mkRep(cutAudio, plain()))),
 			kept:  [][][]uint64{{nums(0, 4), nums(0, 299)}},
 			whole: []bool{false}},
+		{name: "an untimed rep in an older listed period goes by its newer period's carry, but its newest",
+			in: input(200*sec, 60*sec, 0,
+				period(true, mkRep(cutVideo, segRun(0, 50, 0, 2)), mkRep(cutText, untimed(0, 1, 2, 3, 4))),
+				period(true, mkRep(cutVideo, plain()), mkRep(cutText, untimed(0, 1, 2, 3, 4)))),
+			kept:  [][][]uint64{{nums(49, 49), nums(4, 4)}, {nums(200, 299), nums(0, 4)}},
+			whole: []bool{false, false}},
 		{name: "byte rule across a rewind: the pre-rewind run goes by position (SPEC)",
 			in:    input(0, 10*sec, 6000, period(true, mkRep(cutVideo, rewound()))),
 			kept:  [][][]uint64{{nums(7, 20)}},
 			whole: []bool{false}},
-		{name: "byte rule: a rep that rewinds is cut no further than its rewind (SPEC)",
+		{name: "byte rule: a rep that rewinds is cut past its rewind, no deeper in its own media than the reference",
 			in: input(0, 10*sec, 25000, period(true,
 				mkRep(cutVideo, segRun(1, 20, 100, 2)),
 				mkRep(cutAudio, segRun(1, 10, 100, 2), segRun(11, 10, 50, 2)))),
-			kept:  [][][]uint64{{nums(16, 20), nums(11, 20)}},
+			kept:  [][][]uint64{{nums(14, 20), nums(14, 20)}},
 			whole: []bool{false}},
-		{name: "byte rule across a rewind never takes post-rewind numbers (SPEC)",
+		{name: "byte rule across a rewind takes post-rewind numbers down to the floor; a rewind blocks nothing",
 			in:    input(0, 10*sec, 12000, period(true, mkRep(cutVideo, rewound()))),
-			kept:  [][][]uint64{{nums(1, 20)}},
-			whole: []bool{false},
-			over:  true},
+			kept:  [][][]uint64{{nums(13, 20)}},
+			whole: []bool{false}},
+		{name: "byte rule: audio ahead of the reference, then rewinding, keeps everything (its largest End is ahead)",
+			in: input(0, 0, 10000, period(true,
+				mkRep(cutVideo, segRun(1, 20, 100, 2)),
+				mkRep(cutAudio, segRun(1, 10, 200, 2), segRun(11, 10, 50, 2)))),
+			kept:  [][][]uint64{{nums(11, 20), nums(1, 20)}},
+			whole: []bool{false}},
+		{name: "byte rule: End 1e12 on the oldest reference segment does not block",
+			in: input(0, 60*sec, 1_000_000, period(true,
+				mkRep(cutVideo, edit(segRun(1, 3000, 0, 2), 1, func(s *cutSeg) { s.End = 1e12 })))),
+			kept:  [][][]uint64{{nums(1001, 3000)}},
+			whole: []bool{false}},
+		{name: "byte rule: an excess past a rewind's run still cuts the run and beyond",
+			in: input(0, 60*sec, 1_000_000, period(true,
+				mkRep(cutVideo, segRun(1, 800, 900000, 2), segRun(801, 2210, 0, 2)))),
+			kept:  [][][]uint64{{nums(1001, 3010)}},
+			whole: []bool{false}},
 
 		// The rebuilt shape: after a restart an fMP4 segment adjacent by
 		// number to the next ends where the next starts (store.RepLocation
@@ -372,6 +393,49 @@ func cutRows() []cutRow {
 				mkRep(cutVideo, edit(segRun(1, 1200, 0, 2), 600, func(s *cutSeg) { s.End = s.Start + 36000 })))),
 			kept:  [][][]uint64{{nums(1, 1200)}},
 			whole: []bool{false}},
+		{name: "rebuilt: a rewind from a 900000 s epoch at segment 800 does not hold the reference back: 3600 s stay",
+			in: input(time.Hour, 60*sec, 0, period(true,
+				mkRep(cutVideo, rebuilt(slices.Concat(segRun(1, 800, 900000, 2), segRun(801, 2210, 0, 2)))))),
+			kept:  [][][]uint64{{nums(1211, 3010)}},
+			whole: []bool{false}},
+		{name: "rebuilt: the same rewind at segment 1000",
+			in: input(time.Hour, 60*sec, 0, period(true,
+				mkRep(cutVideo, rebuilt(slices.Concat(segRun(1, 1000, 900000, 2), segRun(1001, 2010, 0, 2)))))),
+			kept:  [][][]uint64{{nums(1211, 3010)}},
+			whole: []bool{false}},
+		{name: "rebuilt: the same rewind at segment 1200",
+			in: input(time.Hour, 60*sec, 0, period(true,
+				mkRep(cutVideo, rebuilt(slices.Concat(segRun(1, 1200, 900000, 2), segRun(1201, 1810, 0, 2)))))),
+			kept:  [][][]uint64{{nums(1211, 3010)}},
+			whole: []bool{false}},
+		{name: "in session: End 1e12 on the oldest of 3000 segments does not block",
+			in: input(time.Hour, 60*sec, 0, period(true,
+				mkRep(cutVideo, edit(segRun(1, 3000, 0, 2), 1, func(s *cutSeg) { s.End = 1e12 })))),
+			kept:  [][][]uint64{{nums(1201, 3000)}},
+			whole: []bool{false}},
+		{name: "in session: End 1e12 on the oldest of 20000 segments does not block",
+			in: input(time.Hour, 60*sec, 0, period(true,
+				mkRep(cutVideo, edit(segRun(1, 20000, 0, 2), 1, func(s *cutSeg) { s.End = 1e12 })))),
+			kept:  [][][]uint64{{nums(18201, 20000)}},
+			whole: []bool{false}},
+		{name: "in session: End 1e12 at segment 500 of 6000 does not block",
+			in: input(time.Hour, 60*sec, 0, period(true,
+				mkRep(cutVideo, edit(segRun(1, 6000, 0, 2), 500, func(s *cutSeg) { s.End = 1e12 })),
+				mkRep(cutAudio, segRun(1, 6000, 0, 2)))),
+			kept:  [][][]uint64{{nums(4201, 6000), nums(4201, 6000)}},
+			whole: []bool{false}},
+		{name: "an unlisted period whose reference has a bogus End goes whole once its newer period's carry ages all of it",
+			in: input(200*sec, 60*sec, 0,
+				period(false, mkRep(cutVideo, edit(segRun(1, 50, 0, 2), 1, func(s *cutSeg) { s.End = 1e12 })), mkRep(cutAudio, segRun(1, 50, 0, 2))),
+				period(true, mkRep(cutVideo, plain()), mkRep(cutAudio, plain()))),
+			kept:  [][][]uint64{{none(), none()}, {nums(200, 299), nums(200, 299)}},
+			whole: []bool{true, false}},
+		{name: "an unlisted period half aged, its reference rewinding, is cut by age and not whole",
+			in: input(200*sec, 60*sec, 0,
+				period(false, mkRep(cutVideo, segRun(1, 25, 900000, 2), segRun(26, 75, 0, 2)), mkRep(cutAudio, segRun(1, 100, 0, 2))),
+				period(true, mkRep(cutVideo, segRun(0, 50, 1e6, 2)), mkRep(cutAudio, segRun(0, 50, 1e6, 2)))),
+			kept:  [][][]uint64{{nums(51, 100), nums(51, 100)}, {nums(0, 49), nums(0, 49)}},
+			whole: []bool{false, false}},
 		{name: "alternating 2 s and 12 s: the 12 s count 0, 7 h stay under a 1 h limit, the oldest still go",
 			in:    input(time.Hour, 60*sec, 0, period(true, mkRep(cutVideo, alternating2and12()))),
 			kept:  [][][]uint64{{nums(401, 4000)}},
@@ -538,6 +602,10 @@ func genCutInput(r *rand.Rand) (cutInput, [][][]float64) {
 				epoch = float64(r.IntN(20000)) // ahead
 			case 1:
 				epoch = -float64(r.IntN(20000)) // behind
+			case 2:
+				if r.IntN(2) == 0 {
+					epoch = 900000 // a large epoch a rewind falls back from
+				}
 			}
 			allUntimed := r.IntN(12) == 0
 			no := uint64(r.IntN(5))
@@ -565,6 +633,9 @@ func genCutInput(r *rand.Rand) (cutInput, [][][]float64) {
 					s.Timed, s.Start, s.End = true, clock, clock+dur
 					if !isRebuilt && r.IntN(30) == 0 {
 						s.End += float64(1000 + r.IntN(40000)) // a bogus declaration
+						if r.IntN(4) == 0 {
+							s.End = 1e12
+						}
 					}
 				} else {
 					s.InIndex = false
@@ -742,7 +813,8 @@ func newerMedia(segs []cutSeg, i int) float64 {
 }
 
 // refMonotone is whether every period's reference never rewinds; the
-// rule is only monotone in MaxAge then (see the counter-example test).
+// property test counts how many inputs check monotonicity with one that
+// does.
 func refMonotone(in cutInput) bool {
 	for _, per := range in.Periods {
 		ref := propRef(per.Reps)
@@ -845,9 +917,9 @@ func unguarded(in cutInput) cutInput {
 // timed segment, no other rep loses a timed segment whose depth (carry +
 // summed duration of newer segments in its own rep) is below the depth of
 // the reference's oldest kept timed segment. That is, no rep is cut deeper,
-// in its own media time, than the reference. It holds exactly when the
-// reference's timed Ends never fall and nothing but the limits and the
-// floor stops it (no mtime guard, no keep-one), as on unguarded inputs.
+// in its own media time, than the reference. It holds exactly when nothing
+// but the limits and the floor stops the reference (no mtime guard, no
+// keep-one), as on unguarded inputs, rewinding reference or not.
 func checkNoDeeperThanRef(in cutInput, plan cutPlan) error {
 	carry := propCarry(in)
 	for p, per := range in.Periods {
@@ -877,6 +949,32 @@ func checkNoDeeperThanRef(in cutInput, plan cutPlan) error {
 						p, x, s.SegNo, d, refSegs[kept].SegNo, bound)
 				}
 			}
+		}
+	}
+	return nil
+}
+
+// checkReferenceNeverBlocked is invariant m, on an input with the age rule
+// alone, old files and no listed period: each period's reference deletes at
+// least through its last timed segment whose depth (carry + newer media,
+// computed here) reaches both MaxAge and Floor.
+func checkReferenceNeverBlocked(in cutInput, plan cutPlan) error {
+	maxAge, floor := in.MaxAge.Seconds(), in.Floor.Seconds()
+	carry := propCarry(in)
+	for p, per := range in.Periods {
+		ref := propRef(per.Reps)
+		if ref < 0 {
+			continue
+		}
+		segs := per.Reps[ref].Segs
+		want := 0
+		for i, s := range segs {
+			if d := carry[p] + newerMedia(segs, i); s.Timed && d >= maxAge && d >= floor {
+				want = i + 1
+			}
+		}
+		if got := plan.Periods[p].Delete[ref]; got < want {
+			return fmt.Errorf("m: P%d reference deletes %d, but its segments through %d are aged and floored", p, got, want)
 		}
 	}
 	return nil
@@ -914,7 +1012,7 @@ func TestPlanCutProperties(t *testing.T) {
 	const inputs = 20000
 	t.Logf("seed %d, %d inputs; replay one with rand.NewPCG(seed, i)", cutPropertySeed, inputs)
 	start := time.Now()
-	var skippedG, deleting, wholes, over, checkedJ, checkedL int
+	var rewindingG, deleting, wholes, over, checkedJ, checkedL int
 	for i := range inputs {
 		in, real := genCutInput(rand.New(rand.NewPCG(cutPropertySeed, uint64(i))))
 		fail := func(format string, args ...any) {
@@ -937,13 +1035,11 @@ func TestPlanCutProperties(t *testing.T) {
 			fail("%v\nplan: %+v", err, plan)
 		}
 		checkedL += n
-		if refMonotone(in) {
-			bare := unguarded(in)
-			if err := checkNoDeeperThanRef(bare, planCut(bare)); err != nil {
-				fail("%v (on the input with every file old and every period unlisted)", err)
-			}
-			checkedJ++
+		bare := unguarded(in)
+		if err := checkNoDeeperThanRef(bare, planCut(bare)); err != nil {
+			fail("%v (on the input with every file old and every period unlisted)", err)
 		}
+		checkedJ++
 		for _, pc := range plan.Periods {
 			if slices.ContainsFunc(pc.Delete, func(n int) bool { return n > 0 }) {
 				deleting++
@@ -960,16 +1056,25 @@ func TestPlanCutProperties(t *testing.T) {
 			over++
 		}
 
-		// g: a higher MaxAge never deletes more.
+		// g: a higher MaxAge never deletes more, rewinding reference or not.
 		if in.MaxAge > 0 {
-			if refMonotone(in) {
-				higher := cloneCutInput(in)
-				higher.MaxAge += time.Duration(1+i%100) * sec
-				if hp := planCut(higher); deletesMore(plan, hp) {
-					fail("g: MaxAge %v -> %v deletes more\nplan: %+v\nhigher: %+v", in.MaxAge, higher.MaxAge, plan, hp)
-				}
-			} else {
-				skippedG++
+			higher := cloneCutInput(in)
+			higher.MaxAge += time.Duration(1+i%100) * sec
+			if hp := planCut(higher); deletesMore(plan, hp) {
+				fail("g: MaxAge %v -> %v deletes more\nplan: %+v\nhigher: %+v", in.MaxAge, higher.MaxAge, plan, hp)
+			}
+			if !refMonotone(in) {
+				rewindingG++
+			}
+		}
+		// m: the age rule alone, on old files in unlisted periods, deletes
+		// every timed reference segment that is aged and floored: nothing
+		// in the reference's own timestamps holds it back.
+		if in.MaxAge > 0 {
+			bare := unguarded(in)
+			bare.Excess = 0
+			if err := checkReferenceNeverBlocked(bare, planCut(bare)); err != nil {
+				fail("%v", err)
 			}
 		}
 		// g: Excess 0 never deletes more.
@@ -983,7 +1088,7 @@ func TestPlanCutProperties(t *testing.T) {
 
 		// i: a text, other or untimed non-reference rep changes nothing for
 		// video and audio under the age rule; under the byte rule its bytes
-		// can only spare them (when positions are monotone).
+		// can only spare them.
 		for p, per := range in.Periods {
 			ref := propRef(per.Reps)
 			for x, rep := range per.Reps {
@@ -997,9 +1102,6 @@ func TestPlanCutProperties(t *testing.T) {
 					side = after == ref || (ref > x && after == ref-1)
 				}
 				if !side {
-					continue
-				}
-				if in.Excess > 0 && !refMonotone(in) {
 					continue
 				}
 				wp := planCut(withoutRep(in, p, x))
@@ -1025,24 +1127,24 @@ func TestPlanCutProperties(t *testing.T) {
 		}
 	}
 	t.Logf("%d inputs in %v: %d delete, %d have a whole period, %d over the limit; "+
-		"%d with a rewinding reference skipped for MaxAge monotonicity; j checked on %d; l checked on %d reps",
-		inputs, time.Since(start).Round(time.Millisecond), deleting, wholes, over, skippedG, checkedJ, checkedL)
+		"%d with a rewinding reference checked for MaxAge monotonicity; j checked on %d; l checked on %d reps",
+		inputs, time.Since(start).Round(time.Millisecond), deleting, wholes, over, rewindingG, checkedJ, checkedL)
 }
 
-// TestPlanCutRewindBreaksMaxAgeMonotonicity pins the counter-example for
-// monotonicity in MaxAge: with a reference that rewinds, a lower MaxAge
-// puts T after the rewind, where it stops a rep that does not rewind; a
-// higher MaxAge puts T before it and lets that rep's aged segments go. Both
-// plans delete only segments each limit calls aged.
-func TestPlanCutRewindBreaksMaxAgeMonotonicity(t *testing.T) {
+// TestPlanCutRewindKeepsMaxAgeMonotonicity is the former counter-example
+// for monotonicity in MaxAge: with a reference that rewinds, a lower MaxAge
+// once put T after the rewind, where it stopped a rep that does not rewind
+// (audio deleted 0 at 4 s and 5 at 30 s). T is now the largest aged End,
+// before the rewind, so the lower limit deletes more, as it should.
+func TestPlanCutRewindKeepsMaxAgeMonotonicity(t *testing.T) {
 	mk := func(maxAge time.Duration) cutInput {
 		return input(maxAge, 0, 0, period(true,
 			mkRep(cutVideo, segRun(1, 10, 900000, 2), segRun(11, 10, 0, 2)),
 			mkRep(cutAudio, segRun(1, 20, 900000, 2))))
 	}
 	low, high := planCut(mk(4*sec)), planCut(mk(30*sec))
-	if got := [2]int{low.Periods[0].Delete[1], high.Periods[0].Delete[1]}; got != [2]int{0, 5} {
-		t.Fatalf("audio deletes %v at MaxAge 4 s and 30 s, want [0 5]", got)
+	if got := [2]int{low.Periods[0].Delete[1], high.Periods[0].Delete[1]}; got != [2]int{10, 5} {
+		t.Fatalf("audio deletes %v at MaxAge 4 s and 30 s, want [10 5]", got)
 	}
 }
 

@@ -93,14 +93,17 @@ type cutPlan struct {
 //	aged        MaxAge > 0 and carry(p)+back(x,i) >= MaxAge
 //	floored     carry(p)+back(x,i) >= Floor
 //	T(p)        +Inf if every reference segment is aged (no reference:
-//	            if carry(p) >= MaxAge); else End of the newest aged timed
-//	            reference segment; -Inf if none
+//	            if carry(p) >= MaxAge); else the largest End of an aged
+//	            timed reference segment; -Inf if none. On monotone times that
+//	            is the newest aged one's; a rewind or a bogus End inside the
+//	            aged run raises it, so it never holds the reference back
 //	prefix(x, ok, T)
 //	            the longest run from x's oldest segment in which every
 //	            segment is ok and is timed with End <= T, or untimed with a
-//	            timed segment after it in the run, or untimed with T = +Inf;
-//	            for the byte rule with a finite T the run also stops at a
-//	            timed segment whose End is below an earlier one (a rewind)
+//	            timed segment after it in the run, or untimed with T = +Inf
+//	E(x,i)      the largest End of x's timed segments up to i: the byte
+//	            rule's End, so that a rewind or a bogus End never stops a
+//	            run, as T(p) never stops the age rule's reference
 //	depth(x,i)  carry(p)+back(x,i): how much newer media rep x holds
 //
 // Per rep x of period p:
@@ -108,10 +111,11 @@ type cutPlan struct {
 //  1. nAge = prefix(x, aged, T(p)).
 //  2. nByte, only if Excess > 0: positions run oldest period first, one
 //     "whole period" for a period with no reference, else one per timed
-//     reference segment i at its End Tb and depth b = depth(ref,i). At a
-//     position older periods' reps cut prefix(floored, +Inf) and its own
-//     reps prefix(floored and depth >= b, Tb): no rep is cut deeper, in its
-//     own summed media time, than the reference. The first position whose
+//     reference segment i at Tb = E(ref,i) and depth b = depth(ref,i). At
+//     a position older periods' reps cut prefix(floored, +Inf) and its own
+//     reps the longest run of floored segments with depth >= b, timed with
+//     E <= Tb or untimed with such a segment after them: no rep is cut
+//     deeper, in its own summed media time, than the reference. The first position whose
 //     freed Size (Gone frees nothing) reaches Excess wins; none does: the
 //     last position, and OverLimit.
 //  3. n = min(max(nAge, nByte), prefix(x, floored, +Inf)).
@@ -147,7 +151,7 @@ func planCut(in cutInput) cutPlan {
 		whole := len(per.Reps) > 0
 		for x, rep := range per.Reps {
 			aged := func(i int) bool { return c.aged(p, x, i) }
-			n := cutPrefix(rep.Segs, aged, t, false)
+			n := cutPrefix(rep.Segs, aged, t)
 			byteN := 0
 			if nByte != nil {
 				byteN = nByte[p][x]
@@ -221,7 +225,7 @@ func newCutter(in cutInput) *cutter {
 		c.full[p] = make([]int, len(per.Reps))
 		for x, rep := range per.Reps {
 			floored := func(i int) bool { return c.floored(p, x, i) }
-			c.full[p][x] = cutPrefix(rep.Segs, floored, math.Inf(1), false)
+			c.full[p][x] = cutPrefix(rep.Segs, floored, math.Inf(1))
 		}
 	}
 	return c
@@ -308,7 +312,7 @@ func (c *cutter) cutTime(p int) float64 {
 		if !c.aged(p, ref, i) {
 			every = false
 		} else if s.Timed {
-			t = s.End
+			t = max(t, s.End)
 		}
 	}
 	if every {
@@ -320,10 +324,9 @@ func (c *cutter) cutTime(p int) float64 {
 // cutPrefix is prefix(segs, ok, t): the longest run from the oldest
 // segment in which every segment is ok and is timed with End <= t, or
 // untimed with a timed segment after it in the run, or untimed with
-// t = +Inf. With stopAtRewind the run also ends at a timed segment whose
-// End is below an earlier one's.
-func cutPrefix(segs []cutSeg, ok func(i int) bool, t float64, stopAtRewind bool) int {
-	n, latest := 0, math.Inf(-1)
+// t = +Inf.
+func cutPrefix(segs []cutSeg, ok func(i int) bool, t float64) int {
+	n := 0
 	for i, s := range segs {
 		if !ok(i) {
 			break
@@ -334,10 +337,9 @@ func cutPrefix(segs []cutSeg, ok func(i int) bool, t float64, stopAtRewind bool)
 			}
 			continue
 		}
-		if !(s.End <= t) || (stopAtRewind && s.End < latest) {
+		if !(s.End <= t) {
 			break
 		}
-		latest = s.End
 		n = i + 1
 	}
 	return n
@@ -355,11 +357,11 @@ func freedBytes(segs []cutSeg, n int) int64 {
 }
 
 // timedRun is one rep's byte-rule run within its own period: the timed
-// segments of the run prefix(floored, +Inf) up to the first rewind. Their
-// Ends never fall, and the smallest depth (carry + back) met so far never
-// rises, so the cut at a position (Tb, b) is two binary searches.
+// segments of the run prefix(floored, +Inf). Their E never falls, and the
+// smallest depth (carry + back) met so far never rises, so the cut at a
+// position (Tb, b) is two binary searches.
 type timedRun struct {
-	ends     []float64 // End of each timed segment in the run
+	ends     []float64 // E of each timed segment in the run
 	minDepth []float64 // the smallest depth of any segment up to it
 	n        []int     // the prefix length that ends with it
 	freed    []int64   // the bytes that prefix frees
@@ -367,16 +369,17 @@ type timedRun struct {
 
 func newTimedRun(segs []cutSeg, ok func(i int) bool, depth func(i int) float64) timedRun {
 	var r timedRun
-	limit := cutPrefix(segs, ok, math.Inf(1), true)
+	limit := cutPrefix(segs, ok, math.Inf(1))
 	var freed int64
-	least := math.Inf(1)
+	least, latest := math.Inf(1), math.Inf(-1)
 	for i, s := range segs[:limit] {
 		if !s.Gone {
 			freed += s.Size
 		}
 		least = min(least, depth(i))
 		if s.Timed {
-			r.ends = append(r.ends, s.End)
+			latest = max(latest, s.End)
+			r.ends = append(r.ends, latest)
 			r.minDepth = append(r.minDepth, least)
 			r.n = append(r.n, i+1)
 			r.freed = append(r.freed, freed)
@@ -387,8 +390,8 @@ func newTimedRun(segs []cutSeg, ok func(i int) bool, depth func(i int) float64) 
 
 // at is the cut at a position whose reference segment ends at tb with
 // depth b: the longest run whose segments are floored, have a depth of at
-// least b, and are timed with End <= tb (or untimed with such a segment
-// after them); and the bytes it frees.
+// least b, and are timed with E <= tb (or untimed with such a segment after
+// them); and the bytes it frees.
 func (r timedRun) at(tb, b float64) (int, int64) {
 	k := sort.Search(len(r.ends), func(j int) bool { return r.ends[j] > tb })
 	k = min(k, sort.Search(len(r.minDepth), func(j int) bool { return r.minDepth[j] < b }))
@@ -402,7 +405,7 @@ func (r timedRun) at(tb, b float64) (int, int64) {
 func (c *cutter) byteCut() ([][]int, bool) {
 	type position struct {
 		p     int
-		tb, b float64 // the reference segment's End and depth
+		tb, b float64 // the reference segment's E and depth
 	}
 	var (
 		last, win *position
@@ -433,11 +436,13 @@ search:
 			depth := func(i int) float64 { return c.carry[p] + c.back[p][x][i] }
 			runs[p][x] = newTimedRun(rep.Segs, floored, depth)
 		}
+		latest := math.Inf(-1)
 		for i, s := range per.Reps[ref].Segs {
 			if !s.Timed {
 				continue
 			}
-			last = &position{p, s.End, c.carry[p] + c.back[p][ref][i]}
+			latest = max(latest, s.End)
+			last = &position{p, latest, c.carry[p] + c.back[p][ref][i]}
 			freed := older
 			for x := range per.Reps {
 				_, f := runs[p][x].at(last.tb, last.b)
