@@ -2,8 +2,23 @@ package mpd
 
 import (
 	"fmt"
+	"path"
 	"testing"
 )
+
+// firstValue is a concrete value of what a addresses: the file name of its
+// first segment, or the range of its index.
+func firstValue(a *Addressing) string {
+	if a.Scheme() == SchemeBase {
+		idx, _ := a.Index()
+		return fmt.Sprintf("index %d-%d", idx.Range.Start, idx.Range.End)
+	}
+	segs, _ := a.Segments(addressingNow)
+	if len(segs) == 0 {
+		return "no segments"
+	}
+	return path.Base(segs[0].Media.URL)
+}
 
 // A level that states addressing of its own overrides the addressing of the
 // levels above it, whatever the kind (ISO/IEC 23009-1): an AdaptationSet's
@@ -20,51 +35,79 @@ func TestOwnAddressingOverridesAnotherKindFromPeriod(t *testing.T) {
 	for _, tc := range []struct {
 		name, period, as string
 		scheme           Scheme
-		segments         int
+		value            string
 	}{
-		{"Period template, AdaptationSet list", tmpl, list, SchemeList, 1},
-		{"Period template, AdaptationSet base", tmpl, base, SchemeBase, 0},
-		{"Period attribute-only template, AdaptationSet list", tmplAttr, list, SchemeList, 1},
-		{"Period attribute-only template, AdaptationSet base", tmplAttr, base, SchemeBase, 0},
-		{"Period list, AdaptationSet template", list, tmpl, SchemeTemplate, 2},
-		{"Period base, AdaptationSet template", base, tmpl, SchemeTemplate, 2},
-		{"Period list, AdaptationSet base", list, base, SchemeBase, 0},
-		{"Period base, AdaptationSet list", base, list, SchemeList, 1},
-		{"Period template, AdaptationSet template", tmpl, `<SegmentTemplate media="as-$Number$.m4s"/>`, SchemeTemplate, 2},
-		{"Period template, AdaptationSet nothing", tmpl, ``, SchemeTemplate, 2},
-		{"Period list, AdaptationSet nothing", list, ``, SchemeList, 1},
-		{"Period base, AdaptationSet nothing", base, ``, SchemeBase, 0},
+		{"Period template, AdaptationSet list", tmpl, list, SchemeList, "l.m4s"},
+		{"Period template, AdaptationSet base", tmpl, base, SchemeBase, "index 200-300"},
+		{"Period list, AdaptationSet template", list, tmpl, SchemeTemplate, "t-1.m4s"},
+		{"Period list, AdaptationSet base", list, base, SchemeBase, "index 200-300"},
+		{"Period base, AdaptationSet template", base, tmpl, SchemeTemplate, "t-1.m4s"},
+		{"Period base, AdaptationSet list", base, list, SchemeList, "l.m4s"},
+		{"Period attribute-only template, AdaptationSet list", tmplAttr, list, SchemeList, "l.m4s"},
+		{"Period attribute-only template, AdaptationSet base", tmplAttr, base, SchemeBase, "index 200-300"},
+		{"Period template, AdaptationSet template", tmpl, `<SegmentTemplate media="as-$Number$.m4s"/>`, SchemeTemplate, "as-1.m4s"},
+		{"Period template, AdaptationSet nothing", tmpl, ``, SchemeTemplate, "t-1.m4s"},
+		{"Period list, AdaptationSet nothing", list, ``, SchemeList, "l.m4s"},
+		{"Period base, AdaptationSet nothing", base, ``, SchemeBase, "index 200-300"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := firstAddressing(t, periodMPD("static", tc.period, tc.as))
-			segs, _ := a.Segments(addressingNow)
-			if a.Scheme() != tc.scheme || len(segs) != tc.segments {
-				t.Errorf("scheme %d with %d segments, want scheme %d with %d", a.Scheme(), len(segs), tc.scheme, tc.segments)
+			if got := firstValue(a); a.Scheme() != tc.scheme || got != tc.value {
+				t.Errorf("scheme %d, %s; want scheme %d, %s", a.Scheme(), got, tc.scheme, tc.value)
 			}
 		})
 	}
 }
 
-// The same holds one level down: a Representation's own element is not
-// displaced by the Period's element of another kind, which its
-// AdaptationSet, stating none, passes down.
+// The same holds one level down, for every pair of different kinds: a
+// Representation's own element is not displaced by the Period's element of
+// another kind, which its AdaptationSet, stating none, passes down; a
+// sibling Representation that states none inherits the Period's.
 func TestRepresentationOwnAddressingOverridesAnotherKindFromPeriod(t *testing.T) {
-	raw := `<?xml version="1.0"?>
+	type kind struct {
+		xml    string
+		scheme Scheme
+		value  string
+	}
+	kinds := map[string]kind{
+		"template": {`<SegmentTemplate timescale="1000" duration="2000" media="%s-$Number$.m4s"/>`, SchemeTemplate, "%s-1.m4s"},
+		"list":     {`<SegmentList timescale="1000" duration="2000"><SegmentURL media="%s.m4s"/></SegmentList>`, SchemeList, "%s.m4s"},
+		"base":     {`<SegmentBase timescale="1000" indexRange="%s"/>`, SchemeBase, "index %s"},
+	}
+	arg := map[string][2]string{"template": {"p", "own"}, "list": {"p", "own"}, "base": {"7-8", "3-4"}}
+	for _, tc := range []struct{ period, rep string }{
+		{"template", "list"}, {"template", "base"},
+		{"list", "template"}, {"list", "base"},
+		{"base", "template"}, {"base", "list"},
+	} {
+		t.Run("Period "+tc.period+", Representation "+tc.rep, func(t *testing.T) {
+			pk, rk := kinds[tc.period], kinds[tc.rep]
+			pArg, rArg := arg[tc.period][0], arg[tc.rep][1]
+			raw := fmt.Sprintf(`<?xml version="1.0"?>
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" minBufferTime="PT2S" mediaPresentationDuration="PT4S">
- <Period id="p0" duration="PT4S">
-  <SegmentTemplate timescale="1000" duration="2000" initialization="i.mp4" media="t-$Number$.m4s"/>
+ <Period id="p0" duration="PT4S">%s
   <AdaptationSet mimeType="video/mp4">
-   <Representation id="v0" bandwidth="1"><SegmentList duration="2"><SegmentURL media="l.m4s"/></SegmentList></Representation>
-   <Representation id="v1" bandwidth="1"/>
+   <Representation id="v0" bandwidth="1"><BaseURL>v0/</BaseURL>%s</Representation>
+   <Representation id="v1" bandwidth="1"><BaseURL>v1/</BaseURL></Representation>
   </AdaptationSet>
  </Period>
-</MPD>`
-	p := parseOrFail(t, raw)
-	period, as := p.Periods[0], p.Periods[0].AdaptationSets[0]
-	for id, want := range map[string]Scheme{"v0": SchemeList, "v1": SchemeTemplate} {
-		if got := p.Addressing(addressingMPDURL, period, as, repByID(t, as, id)).Scheme(); got != want {
-			t.Errorf("%s: scheme %d, want %d", id, got, want)
-		}
+</MPD>`, fmt.Sprintf(pk.xml, pArg), fmt.Sprintf(rk.xml, rArg))
+			p := parseOrFail(t, raw)
+			period, as := p.Periods[0], p.Periods[0].AdaptationSets[0]
+			for _, want := range []struct {
+				id     string
+				scheme Scheme
+				value  string
+			}{
+				{"v0", rk.scheme, fmt.Sprintf(rk.value, rArg)},
+				{"v1", pk.scheme, fmt.Sprintf(pk.value, pArg)},
+			} {
+				a := p.Addressing(addressingMPDURL, period, as, repByID(t, as, want.id))
+				if got := firstValue(a); a.Scheme() != want.scheme || got != want.value {
+					t.Errorf("%s: scheme %d, %s; want scheme %d, %s", want.id, a.Scheme(), got, want.scheme, want.value)
+				}
+			}
+		})
 	}
 }
 
