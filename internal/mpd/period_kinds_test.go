@@ -111,23 +111,94 @@ func TestRepresentationOwnAddressingOverridesAnotherKindFromPeriod(t *testing.T)
 	}
 }
 
-// What the AdaptationSet to Representation step does today with a different
-// kind, characterised and not changed here: a template at the
-// AdaptationSet beats a SegmentList of the Representation.
-func TestAdaptationSetTemplateBeatsRepresentationListToday(t *testing.T) {
+// A Representation that states addressing of its own does not inherit an
+// element of another kind from its AdaptationSet, for each pair of different
+// kinds: a sibling Representation that states none inherits the
+// AdaptationSet's, and neither takes a timescale from an element of
+// another kind.
+func TestRepresentationOwnAddressingOverridesAnotherKindFromAdaptationSet(t *testing.T) {
+	type kind struct {
+		xml    string // with the argument of the level
+		scheme Scheme
+		value  string
+	}
+	// The AdaptationSet's element states timescale 48000; the Representation's
+	// states none.
+	asKinds := map[string]kind{
+		"template": {`<SegmentTemplate timescale="48000" duration="96000" media="%s-$Number$.m4s"/>`, SchemeTemplate, "%s-1.m4s"},
+		"list":     {`<SegmentList timescale="48000" duration="96000"><SegmentURL media="%s.m4s"/></SegmentList>`, SchemeList, "%s.m4s"},
+		"base":     {`<SegmentBase timescale="48000" indexRange="%s"/>`, SchemeBase, "index %s"},
+	}
+	repKinds := map[string]kind{
+		"template": {`<SegmentTemplate duration="2" media="%s-$Number$.m4s"/>`, SchemeTemplate, "%s-1.m4s"},
+		"list":     {`<SegmentList duration="2"><SegmentURL media="%s.m4s"/></SegmentList>`, SchemeList, "%s.m4s"},
+		"base":     {`<SegmentBase indexRange="%s"/>`, SchemeBase, "index %s"},
+	}
+	asArg := map[string]string{"template": "as", "list": "as", "base": "7-8"}
+	repArg := map[string]string{"template": "own", "list": "own", "base": "3-4"}
+	for _, tc := range []struct{ as, rep string }{
+		{"template", "list"}, {"template", "base"},
+		{"list", "template"}, {"list", "base"},
+		{"base", "template"}, {"base", "list"},
+	} {
+		t.Run("AdaptationSet "+tc.as+", Representation "+tc.rep, func(t *testing.T) {
+			ak, rk := asKinds[tc.as], repKinds[tc.rep]
+			raw := fmt.Sprintf(`<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" minBufferTime="PT2S" mediaPresentationDuration="PT4S">
+ <Period id="p0" duration="PT4S">
+  <AdaptationSet mimeType="video/mp4">%s
+   <Representation id="v0" bandwidth="1"><BaseURL>v0/</BaseURL>%s</Representation>
+   <Representation id="v1" bandwidth="1"><BaseURL>v1/</BaseURL></Representation>
+  </AdaptationSet>
+ </Period>
+</MPD>`, fmt.Sprintf(ak.xml, asArg[tc.as]), fmt.Sprintf(rk.xml, repArg[tc.rep]))
+			p := parseOrFail(t, raw)
+			period, as := p.Periods[0], p.Periods[0].AdaptationSets[0]
+			for _, want := range []struct {
+				id        string
+				scheme    Scheme
+				value     string
+				timescale uint64
+			}{
+				{"v0", rk.scheme, fmt.Sprintf(rk.value, repArg[tc.rep]), 1},
+				{"v1", ak.scheme, fmt.Sprintf(ak.value, asArg[tc.as]), 48000},
+			} {
+				a := p.Addressing(addressingMPDURL, period, as, repByID(t, as, want.id))
+				if got := firstValue(a); a.Scheme() != want.scheme || got != want.value || a.Timing().Timescale != want.timescale {
+					t.Errorf("%s: scheme %d, %s, timescale %d; want scheme %d, %s, timescale %d", want.id, a.Scheme(), got, a.Timing().Timescale, want.scheme, want.value, want.timescale)
+				}
+			}
+		})
+	}
+}
+
+// With a Period element too: a Representation's own element of the kind the
+// Period states does not take the Period's attributes past an
+// AdaptationSet that states another kind. Each level inherits from the
+// level directly above it, as before.
+func TestRepresentationTemplateUnderAdaptationSetListTakesNothingFromPeriod(t *testing.T) {
 	raw := `<?xml version="1.0"?>
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" minBufferTime="PT2S" mediaPresentationDuration="PT4S">
  <Period id="p0" duration="PT4S">
-  <AdaptationSet mimeType="video/mp4">
-   <SegmentTemplate timescale="1000" duration="2000" initialization="i.mp4" media="t-$Number$.m4s"/>
-   <Representation id="v0" bandwidth="1"><SegmentList duration="2"><SegmentURL media="l.m4s"/></SegmentList></Representation>
+  <SegmentTemplate timescale="48000" duration="96000" media="p-$Number$.m4s"/>
+  <AdaptationSet mimeType="video/mp4"><SegmentList timescale="1000" duration="2000"><SegmentURL media="l.m4s"/></SegmentList>
+   <Representation id="v0" bandwidth="1"><SegmentTemplate duration="2" media="own-$Number$.m4s"/></Representation>
+   <Representation id="v1" bandwidth="1"/>
   </AdaptationSet>
  </Period>
 </MPD>`
 	p := parseOrFail(t, raw)
 	period, as := p.Periods[0], p.Periods[0].AdaptationSets[0]
-	if got := p.Addressing(addressingMPDURL, period, as, as.Representations[0]).Scheme(); got != SchemeTemplate {
-		t.Errorf("scheme %d, want the AdaptationSet's template (%d)", got, SchemeTemplate)
+	for _, want := range []struct {
+		id        string
+		scheme    Scheme
+		value     string
+		timescale uint64
+	}{{"v0", SchemeTemplate, "own-1.m4s", 1}, {"v1", SchemeList, "l.m4s", 1000}} {
+		a := p.Addressing(addressingMPDURL, period, as, repByID(t, as, want.id))
+		if got := firstValue(a); a.Scheme() != want.scheme || got != want.value || a.Timing().Timescale != want.timescale {
+			t.Errorf("%s: scheme %d, %s, timescale %d; want scheme %d, %s, timescale %d", want.id, a.Scheme(), got, a.Timing().Timescale, want.scheme, want.value, want.timescale)
+		}
 	}
 }
 
