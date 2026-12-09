@@ -3,10 +3,12 @@ package channel
 import (
 	"bytes"
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -373,5 +375,40 @@ func TestHistoryAgeDeletionsInsideEveryWalkLeaveTheByteRuleRunning(t *testing.T)
 	m.usage.Walk("ch")
 	if got := mediaBytes(t, m); got > 150000 {
 		t.Errorf("after a pass on a clean walk %d, over the limit", got)
+	}
+}
+
+// A Representation whose held segments carry no duration (a text track of
+// a DASH template that omits @timescale records Timescale 0) cannot be
+// aged: it keeps everything, and the trimmer says so once per runtime.
+func TestHistoryUntimedRepresentationWarnsOnce(t *testing.T) {
+	var logs lockedBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	gw := trimGateway(t)
+	dir := gw.Store.DataDir
+	reps := []trimRepFixture{dashTrimReps[0], dashTrimReps[1], {index.MediaText, "2", "t0", store.ExtVTT, 0, 50}}
+	for _, r := range reps {
+		writeTrimSegments(t, dir, "ch", "p0", r, 0, 299, 2, trimBase.Add(-time.Hour))
+	}
+	m := newTestManager(t, gw)
+	t.Cleanup(m.StopAll)
+	rt := trimTestChannel(t, m, "ch", limitedDASH("200s", ""))
+	acceptMPD(t, rt, "p0")
+	mustPass(t, rt)
+	mustPass(t, rt)
+	if got := heldNumbers(rt, "p0", "0", "v0"); !slices.Equal(got, span(200, 299)) {
+		t.Errorf("v0 holds %v, want 200..299", short(got))
+	}
+	if got := heldNumbers(rt, "p0", "2", "t0"); !slices.Equal(got, span(0, 299)) {
+		t.Errorf("the untimed t0 holds %v, want all of 0..299", short(got))
+	}
+	out := logs.String()
+	if n := strings.Count(out, "has no segment durations"); n != 1 || !strings.Contains(out, "rep=t0") {
+		t.Errorf("%d untimed warnings, want 1 naming t0:\n%s", n, out)
+	}
+	if strings.Contains(out, "has no segment durations") && strings.Contains(out, "rep=v0 ") {
+		t.Errorf("a timed rep was named:\n%s", out)
 	}
 }

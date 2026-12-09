@@ -100,6 +100,9 @@ type historyTrimmer struct {
 	// was unusable then: a newer figure that is unusable too asks again.
 	walkAsked bool
 	askedOver time.Time
+	// untimedWarned names the Representations already logged as having
+	// no media time to trim by.
+	untimedWarned map[index.RepRef]bool
 
 	mu           sync.Mutex
 	trimmedFiles int64
@@ -273,6 +276,7 @@ func (h *historyTrimmer) pass(ctx context.Context) error {
 		in.Periods[p] = cutPeriod{Listed: tp.listed, Reps: make([]cutRep, len(tp.reps))}
 		for x, r := range tp.reps {
 			in.Periods[p].Reps[x] = r.cut
+			h.warnUntimed(r)
 		}
 	}
 	if err := h.stat(ctx, periods, in, excess > 0); err != nil {
@@ -328,6 +332,31 @@ func planBoth(in cutInput, periods []*trimPeriod, asListed []int) cutPlan {
 		pc.Whole = pc.Whole && other.Periods[k].Whole
 	}
 	return plan
+}
+
+// warnUntimed logs once per runtime a Representation whose held segments
+// count no media time (no duration in the index, e.g. a DASH template that
+// omits @timescale): planCut cannot age it, and in a listed period it is
+// never trimmed.
+func (h *historyTrimmer) warnUntimed(r trimRep) {
+	held := false
+	for _, s := range r.cut.Segs {
+		held = held || s.InIndex
+	}
+	if !held || h.untimedWarned[r.ref] {
+		return
+	}
+	for _, d := range segDurations(r.cut.Segs) {
+		if d > 0 {
+			return
+		}
+	}
+	if h.untimedWarned == nil {
+		h.untimedWarned = make(map[index.RepRef]bool)
+	}
+	h.untimedWarned[r.ref] = true
+	slog.Warn("history trim: representation has no segment durations, so the history limits cannot trim it",
+		"id", h.id, "period", r.ref.PeriodID, "as", r.ref.ASID, "rep", r.ref.RepID)
 }
 
 // planned is how many segments plan deletes.

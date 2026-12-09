@@ -342,7 +342,7 @@ func cutRows() []cutRow {
 				mkRep(cutVideo, rebuilt(jumped())), mkRep(cutAudio, rebuilt(jumped())))),
 			kept:  [][][]uint64{{nums(1, 1100), nums(1, 1100)}},
 			whole: []bool{false}},
-		{name: "rebuilt: a 30-minute gap with continuous numbers counts as one capped segment",
+		{name: "rebuilt: a 30-minute gap with continuous numbers counts nothing",
 			in: input(time.Hour, 60*sec, 0, period(true,
 				mkRep(cutVideo, rebuilt(slices.Concat(segRun(1, 1000, 0, 2), segRun(1001, 100, 3800, 2)))))),
 			kept:  [][][]uint64{{nums(1, 1100)}},
@@ -358,7 +358,56 @@ func cutRows() []cutRow {
 				mkRep(cutAudio, rebuilt(slices.Concat(segRun(1, 3000, 900000, 2), segRun(3001, 10, 0, 2)))))),
 			kept:  [][][]uint64{{nums(1210, 3010), nums(1210, 3010)}},
 			whole: []bool{false}},
+		{name: "rebuilt: one 30-minute gap among 80 min of 2 s segments: the gap's segment counts 0, so one more stays",
+			in: input(time.Hour, 60*sec, 0, period(true,
+				mkRep(cutVideo, rebuilt(slices.Concat(segRun(1, 1200, 0, 2), segRun(1201, 1200, 4200, 2)))))),
+			kept:  [][][]uint64{{nums(600, 2400)}},
+			whole: []bool{false}},
+		{name: "rebuilt: a 100 s jump every 10 segments keeps at least 1 h of real media (3998 s)",
+			in:    input(time.Hour, 60*sec, 0, period(true, mkRep(cutVideo, jumpEveryTenth()))),
+			kept:  [][][]uint64{{nums(402, 2400)}},
+			whole: []bool{false}},
+		{name: "in session: a 2 s segment declaring 10 h among 1200 deletes nothing",
+			in: input(time.Hour, 60*sec, 0, period(true,
+				mkRep(cutVideo, edit(segRun(1, 1200, 0, 2), 600, func(s *cutSeg) { s.End = s.Start + 36000 })))),
+			kept:  [][][]uint64{{nums(1, 1200)}},
+			whole: []bool{false}},
+		{name: "alternating 2 s and 12 s: the 12 s count 0, 7 h stay under a 1 h limit, the oldest still go",
+			in:    input(time.Hour, 60*sec, 0, period(true, mkRep(cutVideo, alternating2and12()))),
+			kept:  [][][]uint64{{nums(401, 4000)}},
+			whole: []bool{false}},
 	}
+}
+
+// jumpEveryTenth is 2400 rebuilt segments of 2 s whose clock jumps 100 s
+// after every tenth: 4800 s of real media.
+func jumpEveryTenth() []cutSeg {
+	var segs []cutSeg
+	clock := 0.0
+	for k := uint64(1); k <= 2400; k++ {
+		segs = append(segs, cutSeg{SegNo: k, Timed: true, Start: clock, End: clock + 2, InIndex: true, Size: 1000, ModTime: cutOld})
+		clock += 2
+		if k%10 == 0 {
+			clock += 100
+		}
+	}
+	return rebuilt(segs)
+}
+
+// alternating2and12 is 4000 segments, 2 s and 12 s in turn: the lower
+// median is 2 s, so the cap is 8 s and every 12 s segment counts 0.
+func alternating2and12() []cutSeg {
+	var segs []cutSeg
+	clock := 0.0
+	for k := uint64(1); k <= 4000; k++ {
+		d := 2.0
+		if k%2 == 0 {
+			d = 12
+		}
+		segs = append(segs, cutSeg{SegNo: k, Timed: true, Start: clock, End: clock + d, InIndex: true, Size: 1000, ModTime: cutOld})
+		clock += d
+	}
+	return segs
 }
 
 // rebuilt is segs in the shape a restart's rebuild gives them: a timed
@@ -461,8 +510,13 @@ func ranges(k [][][]uint64) string {
 
 const cutPropertySeed = 20261209
 
-// genCutInput builds a random input from r.
-func genCutInput(r *rand.Rand) cutInput {
+// genCutInput builds a random input from r, and the real media of each
+// segment (per period, rep, segment): the time its clock advanced, which a
+// rewind, a jump or a bogus declared duration hides from End-Start. Gaps
+// shorter than the cap inside a rebuilt run are never generated: they look
+// exactly like media and are counted as media (ADR-0017, Known limits).
+func genCutInput(r *rand.Rand) (cutInput, [][][]float64) {
+	var real [][][]float64
 	in := cutInput{Now: cutNow}
 	if r.IntN(4) > 0 {
 		in.MaxAge = time.Duration(1+r.IntN(150)) * sec
@@ -473,7 +527,10 @@ func genCutInput(r *rand.Rand) cutInput {
 	var total int64
 	for p := range nPeriods {
 		per := cutPeriod{Listed: p >= unlisted}
+		var perReal [][]float64
 		for range r.IntN(5) {
+			var repReal []float64
+			isRebuilt := r.IntN(3) == 0
 			rep := cutRep{Kind: []cutKind{cutVideo, cutVideo, cutAudio, cutAudio, cutText, cutOther}[r.IntN(6)]}
 			epoch := 0.0
 			switch r.IntN(4) {
@@ -485,13 +542,20 @@ func genCutInput(r *rand.Rand) cutInput {
 			allUntimed := r.IntN(12) == 0
 			no := uint64(r.IntN(5))
 			clock := epoch
+			lastDur := 0.0
 			for range r.IntN(41) {
 				if r.IntN(10) == 0 {
 					no += uint64(1 + r.IntN(5)) // a hole
 				}
 				switch r.IntN(30) {
 				case 0:
-					clock = float64(r.IntN(10)) // rewind
+					to := float64(r.IntN(10)) // rewind
+					if isRebuilt && to >= clock-lastDur {
+						// Rebuilt, it must start before the segment it
+						// follows, or it is a small forward gap.
+						to = clock - lastDur - 1 - float64(r.IntN(10))
+					}
+					clock = to
 				case 1:
 					clock += float64(1000 + r.IntN(40000)) // forward jump
 				}
@@ -499,10 +563,15 @@ func genCutInput(r *rand.Rand) cutInput {
 				s := cutSeg{SegNo: no, Size: int64(r.IntN(5000)), InIndex: true}
 				if !allUntimed && r.IntN(10) > 0 {
 					s.Timed, s.Start, s.End = true, clock, clock+dur
+					if !isRebuilt && r.IntN(30) == 0 {
+						s.End += float64(1000 + r.IntN(40000)) // a bogus declaration
+					}
 				} else {
 					s.InIndex = false
 				}
 				clock += dur
+				lastDur = dur
+				repReal = append(repReal, dur)
 				switch k := r.IntN(30); {
 				case k == 0:
 					// zero ModTime
@@ -516,19 +585,82 @@ func genCutInput(r *rand.Rand) cutInput {
 				rep.Segs = append(rep.Segs, s)
 				no++
 			}
-			if r.IntN(3) == 0 {
+			if isRebuilt {
 				// As a restart rebuilds it: a jump or a rewind becomes the
 				// duration of the segment before it.
 				rep.Segs = rebuilt(rep.Segs)
 			}
 			per.Reps = append(per.Reps, rep)
+			perReal = append(perReal, repReal)
 		}
 		in.Periods = append(in.Periods, per)
+		real = append(real, perReal)
 	}
 	if r.IntN(5) >= 2 && total > 0 {
 		in.Excess = 1 + r.Int64N(total+total/5)
 	}
-	return in
+	return in, real
+}
+
+// overlongMajority is whether at least half of segs' positive timed
+// durations exceed their real media: then the lower median is itself bogus
+// and the cap believes bogus durations. Real media cannot bound such a rep.
+func overlongMajority(segs []cutSeg, real []float64) bool {
+	positive, over := 0, 0
+	for i, s := range segs {
+		if d := s.End - s.Start; s.Timed && d > 0 {
+			positive++
+			if d > real[i] {
+				over++
+			}
+		}
+	}
+	return positive > 0 && 2*over >= positive
+}
+
+// checkRealMediaKept is invariant l: under the age rule alone, the real
+// media a rep keeps plus the real media of newer periods' references is at
+// least min(MaxAge, all its real media plus that), unless the rep or a
+// newer reference has a majority of over-long durations. Over-long
+// durations (jumps past the cap, bogus declarations) never count as more
+// media than is there. It reports how many reps it checked.
+func checkRealMediaKept(in cutInput, real [][][]float64, plan cutPlan) (int, error) {
+	if in.MaxAge <= 0 || in.Excess > 0 {
+		return 0, nil
+	}
+	maxAge := in.MaxAge.Seconds()
+	checked := 0
+	var carry float64
+	carryOK := true
+	for p := len(in.Periods) - 1; p >= 0; p-- {
+		per := in.Periods[p]
+		for x, rep := range per.Reps {
+			if !carryOK || overlongMajority(rep.Segs, real[p][x]) {
+				continue
+			}
+			var kept, all float64
+			for i := range rep.Segs {
+				all += real[p][x][i]
+				if i >= plan.Periods[p].Delete[x] {
+					kept += real[p][x][i]
+				}
+			}
+			if carry+kept < min(maxAge, carry+all) {
+				return checked, fmt.Errorf("l: P%d rep %d keeps %v s of real media with carry %v, want at least min(%v, %v)",
+					p, x, kept, carry, maxAge, carry+all)
+			}
+			checked++
+		}
+		if ref := propRef(per.Reps); ref >= 0 {
+			if overlongMajority(per.Reps[ref].Segs, real[p][ref]) {
+				carryOK = false
+			}
+			for _, d := range real[p][ref] {
+				carry += d
+			}
+		}
+	}
+	return checked, nil
 }
 
 func cloneCutInput(in cutInput) cutInput {
@@ -560,9 +692,9 @@ func propRef(reps []cutRep) int {
 }
 
 // propDur is the media one segment counts for, computed here and not by
-// the code under test: a timed segment's End-Start, at least 0 and at most
-// 4 times the lower median of its rep's positive timed durations (0 when
-// there is none); an untimed segment 0.
+// the code under test: a timed segment's End-Start when it is at least 0
+// and at most 4 times the lower median of its rep's positive timed
+// durations, else 0; an untimed segment 0.
 func propDur(segs []cutSeg, i int) float64 {
 	s := segs[i]
 	if !s.Timed {
@@ -579,10 +711,10 @@ func propDur(segs []cutSeg, i int) float64 {
 	}
 	slices.Sort(pos)
 	d := s.End - s.Start
-	if d < 0 {
+	if d < 0 || d > 4*pos[(len(pos)-1)/2] {
 		return 0
 	}
-	return min(d, 4*pos[(len(pos)-1)/2])
+	return d
 }
 
 // propCarry is each period's carry: the media of newer periods' references.
@@ -782,9 +914,9 @@ func TestPlanCutProperties(t *testing.T) {
 	const inputs = 20000
 	t.Logf("seed %d, %d inputs; replay one with rand.NewPCG(seed, i)", cutPropertySeed, inputs)
 	start := time.Now()
-	var skippedG, deleting, wholes, over, checkedJ int
+	var skippedG, deleting, wholes, over, checkedJ, checkedL int
 	for i := range inputs {
-		in := genCutInput(rand.New(rand.NewPCG(cutPropertySeed, uint64(i))))
+		in, real := genCutInput(rand.New(rand.NewPCG(cutPropertySeed, uint64(i))))
 		fail := func(format string, args ...any) {
 			t.Helper()
 			t.Fatalf("input %d (seed %d): %s\ninput: %+v", i, cutPropertySeed, fmt.Sprintf(format, args...), in)
@@ -800,6 +932,11 @@ func TestPlanCutProperties(t *testing.T) {
 		if err := checkCutInvariants(in, plan); err != nil {
 			fail("%v\nplan: %+v", err, plan)
 		}
+		n, err := checkRealMediaKept(in, real, plan)
+		if err != nil {
+			fail("%v\nplan: %+v", err, plan)
+		}
+		checkedL += n
 		if refMonotone(in) {
 			bare := unguarded(in)
 			if err := checkNoDeeperThanRef(bare, planCut(bare)); err != nil {
@@ -888,8 +1025,8 @@ func TestPlanCutProperties(t *testing.T) {
 		}
 	}
 	t.Logf("%d inputs in %v: %d delete, %d have a whole period, %d over the limit; "+
-		"%d with a rewinding reference skipped for MaxAge monotonicity; j checked on %d",
-		inputs, time.Since(start).Round(time.Millisecond), deleting, wholes, over, skippedG, checkedJ)
+		"%d with a rewinding reference skipped for MaxAge monotonicity; j checked on %d; l checked on %d reps",
+		inputs, time.Since(start).Round(time.Millisecond), deleting, wholes, over, skippedG, checkedJ, checkedL)
 }
 
 // TestPlanCutRewindBreaksMaxAgeMonotonicity pins the counter-example for
@@ -909,9 +1046,9 @@ func TestPlanCutRewindBreaksMaxAgeMonotonicity(t *testing.T) {
 	}
 }
 
-// segDurations clamps each timed duration to [0, 4 x the lower median of
-// the rep's positive durations], for reps of one and two segments, equal
-// durations and genuinely variable ones.
+// segDurations believes a timed duration in [0, 4 x the lower median of the
+// rep's positive durations] and counts any other as 0, for reps of one and
+// two segments, equal durations and genuinely variable ones.
 func TestSegDurations(t *testing.T) {
 	timed := func(durs ...float64) []cutSeg {
 		var segs []cutSeg
@@ -928,11 +1065,12 @@ func TestSegDurations(t *testing.T) {
 		want []float64
 	}{
 		{"one segment", timed(6), []float64{6}},
-		{"two segments, one a 10 h gap", timed(36000, 2), []float64{8, 2}},
+		{"two segments, one a 10 h gap: not believed", timed(36000, 2), []float64{0, 2}},
 		{"two segments, one a rewind", timed(-900000, 2), []float64{0, 2}},
 		{"all equal", timed(2, 2, 2, 2), []float64{2, 2, 2, 2}},
 		{"HLS 2-12 s, kept whole", timed(2, 12, 6, 4, 10, 8, 3, 12), []float64{2, 12, 6, 4, 10, 8, 3, 12}},
-		{"mostly 2 s with one 12 s: the 12 s counts 8 (keeps more)", timed(2, 2, 2, 12, 2), []float64{2, 2, 2, 8, 2}},
+		{"mostly 2 s with one 12 s: the 12 s counts 0 (keeps more)", timed(2, 2, 2, 12, 2), []float64{2, 2, 2, 0, 2}},
+		{"exactly the cap is believed", timed(2, 8, 2), []float64{2, 8, 2}},
 		{"nothing positive counts nothing", timed(0, -5), []float64{0, 0}},
 		{"untimed counts nothing", append(timed(2, 2), cutSeg{SegNo: 9}), []float64{2, 2, 0}},
 	} {

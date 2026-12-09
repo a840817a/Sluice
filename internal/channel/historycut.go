@@ -80,11 +80,12 @@ type cutPlan struct {
 //
 // Terms, for rep x of period p and its segment at index i:
 //
-//	dur(x,i)    End-Start of a timed segment, clamped to [0, 4 x the lower
-//	            median of x's positive timed durations]; 0 if untimed
-//	back(x,i)   summed dur of x's segments after i; holes and untimed
-//	            segments add nothing, a rewind adds 0 and a jump at most the
-//	            clamp (a rebuilt fMP4 segment ends where the next starts)
+//	dur(x,i)    End-Start of a timed segment when it lies in [0, 4 x the
+//	            lower median of x's positive timed durations], else 0; 0 if
+//	            untimed
+//	back(x,i)   summed dur of x's segments after i; holes, untimed
+//	            segments, rewinds and jumps past the cap add nothing (a
+//	            rebuilt fMP4 segment ends where the next starts)
 //	reference   p's first video rep, else first audio; never text. None,
 //	            or one with no segments: p has no reference
 //	D(p)        the reference's summed dur, 0 without one
@@ -124,8 +125,8 @@ type cutPlan struct {
 // operator's two limits, ever raises a prefix; every other term lowers it.
 // An input that defeats the shared time (rewind, jump, lagging rep, other
 // epoch, hole, untimed file) fails End <= T early or adds nothing to back,
-// so it keeps more; only a jump inside a rebuilt run adds to back, and at
-// most one clamp, so it can cost that much media.
+// so it keeps more; only a gap under the cap inside a rebuilt run, which
+// looks like media, adds to back.
 func planCut(in cutInput) cutPlan {
 	plan := cutPlan{Periods: make([]periodCut, len(in.Periods))}
 	for p, per := range in.Periods {
@@ -226,17 +227,19 @@ func newCutter(in cutInput) *cutter {
 	return c
 }
 
-// segDurCapMedians is how many typical segment durations one segment may
-// count for at most.
+// segDurCapMedians is how many typical segment durations a segment's
+// duration may be and still be believed.
 const segDurCapMedians = 4
 
 // segDurations is how much media each of segs counts for: a timed
-// segment's End-Start clamped to [0, cap], an untimed one 0. cap is
-// segDurCapMedians times the lower median of the rep's positive timed
-// durations, 0 when there is none. A rebuilt fMP4 segment ends where the
-// next one starts, so a jump of the clock between them is one huge duration
-// and a rewind a negative one; clamping only ever counts less media, which
-// keeps more.
+// segment's End-Start when it lies in [0, cap], else 0; an untimed one 0.
+// cap is segDurCapMedians times the lower median of the rep's positive timed
+// durations. A rebuilt fMP4 segment ends where the next one starts, so a
+// jump of the clock between them is one huge duration and a rewind a
+// negative one, and an origin can declare a duration its media lacks: a
+// duration outside the believable range is not believed at all. Counting it
+// as 0 rather than as the cap never counts media that is not there; the
+// segment's real media is then not counted either, which keeps more.
 func segDurations(segs []cutSeg) []float64 {
 	dur := make([]float64, len(segs))
 	var positive []float64
@@ -248,16 +251,19 @@ func segDurations(segs []cutSeg) []float64 {
 			}
 		}
 	}
-	// Lower median: robust while under half the segments are gaps, and the
-	// shorter of two; 4x counts 2-12 s HLS segments whole once the median is
-	// 3 s or more, and undercounts (keeps more) when it is less.
+	// Lower median: robust while under half the durations are bogus, and
+	// the shorter of two; 4x believes 2-12 s HLS segments once the median is
+	// 3 s or more. Below that the longer ones count 0 (keeps more), but at
+	// least half the positive durations are at most the median and count.
 	var limit float64
 	if len(positive) > 0 {
 		slices.Sort(positive)
 		limit = segDurCapMedians * positive[(len(positive)-1)/2]
 	}
 	for i := range dur {
-		dur[i] = min(max(dur[i], 0), limit)
+		if dur[i] < 0 || dur[i] > limit {
+			dur[i] = 0
+		}
 	}
 	return dur
 }
