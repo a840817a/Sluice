@@ -108,5 +108,8 @@ func (r *RingBuffer) UpdateWhere(fn func(*SegmentState)) {
 	}
 }
 
+// Full reports whether a fixed-capacity buffer holds as many entries as it can.
+func (r *RingBuffer) Full() bool { return r.cap > 0 && r.size == r.cap }
+
 // Len returns the number of valid entries.
 func (r *RingBuffer) Len() int { return r.size }

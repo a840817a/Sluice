@@ -95,7 +95,7 @@ func (ci *ChannelIndex) retain(ps *PeriodState, evicted *SegmentState) []string 
 	ci.retainMu.Lock()
 	defer ci.retainMu.Unlock()
 
-	var removed []string
+	removed := ci.takeSurplus()
 	if evicted != nil && evicted.Status != StatusExpired && r.DeleteExpired && evicted.Path != "" {
 		removed = append(removed, evicted.Path)
 	}
@@ -129,6 +129,24 @@ func (ci *ChannelIndex) retain(ps *PeriodState, evicted *SegmentState) []string 
 		q.drained = true
 	}
 	return removed
+}
+
+// takeSurplus hands over the files a rebuild let go, once, minus any the
+// ring holds again by now: a segment fetched back into the ring after the
+// rebuild has its file rewritten and must not be deleted. Caller holds
+// retainMu.
+func (ci *ChannelIndex) takeSurplus() []string {
+	if len(ci.surplus) == 0 {
+		return nil
+	}
+	var paths []string
+	for _, f := range ci.surplus {
+		if !f.rep.holdsPath(f.path) {
+			paths = append(paths, f.path)
+		}
+	}
+	ci.surplus = nil
+	return paths
 }
 
 // RetainedSince reports, for period id of a bounded index, the media time
