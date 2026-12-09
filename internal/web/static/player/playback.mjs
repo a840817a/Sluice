@@ -130,11 +130,14 @@ export function createPlayback({ player, video, source, onEvent,
       return null;
     }
   }
-  // Tells Shaka the language and role to start on at the next load.
+  // Tells Shaka the language and role to start on at the next load. Shaka
+  // falls back to the stream's own audio when a role is not on the channel
+  // (an HLS stream has none), so the language alone follows as a second choice.
   function preferAudio() {
     if (!audioPref || audioPref.language.trim().toLowerCase() === 'und') return;
+    const { language, role } = audioPref;
     try {
-      player.configure({ preferredAudio: [{ language: audioPref.language, role: audioPref.role }] });
+      player.configure({ preferredAudio: role ? [{ language, role }, { language }] : [{ language }] });
     } catch (err) {
       console.warn('[audio preference failed]', err);
     }

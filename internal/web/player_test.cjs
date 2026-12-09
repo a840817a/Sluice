@@ -135,10 +135,14 @@ class Player extends Events {
     if (this.av) this.audioTracks.forEach((a, i) => { a.active = i === variant.audio; });
   }
   startVariants() {
-    const wanted = this.ignoresPreferredAudio ? null : this.preferredAudio?.[0];
-    const inLanguage = wanted ? this.audioTracks.filter(a => (a.language || '').toLowerCase().split('-')[0] === wanted.language.toLowerCase().split('-')[0]) : [];
-    const inRole = inLanguage.filter(a => a.roles.includes(wanted.role));
-    const audio = this.audioTracks.indexOf((inRole.length ? inRole : inLanguage)[0] || this.audioTracks[0]);
+    // Shaka takes the first preference that some track meets: its language and, when it names one, its role.
+    let found = null;
+    for (const want of this.ignoresPreferredAudio ? [] : this.preferredAudio || []) {
+      found = this.audioTracks.find(a => (a.language || '').toLowerCase().split('-')[0] === want.language.toLowerCase().split('-')[0]
+        && (!want.role || a.roles.includes(want.role)));
+      if (found) break;
+    }
+    const audio = this.audioTracks.indexOf(found || this.audioTracks[0]);
     this.activate(this.tracks.find(v => v.audio === audio && v.height === Math.max(...this.tracks.map(x => x.height))));
   }
   isLive() { return this.live; }
@@ -2996,7 +3000,7 @@ test('choosing an audio row selects the track and remembers its language and rol
   h.playback.chooseAudio(idOf(h, '日文'));
   assert.deepEqual([playing(h), h.player.audioSelections, storedTracks(h.storage)], [[1, 90], [1], { audio: JA_AUDIO }]);
   assert.deepEqual(audioView(h).items.map(i => i.checked), [false, true, false]);
-  assert.deepEqual(preferred(h), [[{ language: 'ja', role: 'alternate' }]], 'the next load starts on it');
+  assert.deepEqual(preferred(h), [[{ language: 'ja', role: 'alternate' }, { language: 'ja' }]], 'the next load starts on it');
   h.playback.chooseAudio(idOf(h, '英文（解說）'));
   assert.deepEqual([playing(h), storedTracks(h.storage)], [[2, 90], { audio: { language: 'en', role: 'commentary' } }]);
   // The track that plays is not selected again; one that is gone is not chosen.
@@ -3028,7 +3032,7 @@ test('a remembered audio choice is told to Shaka before the first load and plays
   const seen = [];
   h.player.loadHandler = async () => { seen.push(preferred(h)); };
   await h.playback.start();
-  assert.deepEqual(seen, [[[{ language: 'ja', role: 'alternate' }]]], 'configured before load');
+  assert.deepEqual(seen, [[[{ language: 'ja', role: 'alternate' }, { language: 'ja' }]]], 'configured before load');
   assert.deepEqual([playing(h), h.player.audioSelections], [[1, 90], []], 'Shaka started on it: nothing to correct');
   assert.deepEqual(audioView(h).items.map(i => i.checked), [false, true, false]);
   // Shaka that does not honour the preference: corrected once, after the load.
@@ -3038,6 +3042,13 @@ test('a remembered audio choice is told to Shaka before the first load and plays
   await late.playback.start();
   assert.deepEqual([during, late.player.audioSelections, playing(late)], [[0], [2], [2, 90]]);
   assert.equal(audioView(late).items[2].checked, true);
+  // A stream without roles (HLS) starts on the language, the role being only the first choice.
+  const hls = await audioHarness(t, { stored: JSON.stringify({ audio: JA_AUDIO }), audio: [audioTrack('en'), audioTrack('ja')] });
+  await hls.playback.start();
+  assert.deepEqual([playing(hls), hls.player.audioSelections], [[1, 90], []]);
+  const bare = await audioHarness(t, { stored: JSON.stringify({ audio: { language: 'ja', role: '' } }) });
+  await bare.playback.start();
+  assert.deepEqual(preferred(bare), [[{ language: 'ja' }]]);
   // 'und' is no language to tell Shaka.
   const und = await audioHarness(t, { stored: JSON.stringify({ audio: { language: 'und', role: '' } }) });
   await und.playback.start();
