@@ -12,7 +12,8 @@ nothing a test plays is audible. The whole directory is about 450 KB.
 Every text track has one cue per second, k = 1 to 9: cue k is on screen from
 k s to k + 0.8 s and reads `<LANG> <k>` (`EN 3`, `JA 3`, `ZH 3`). At 3.5 s the
 text on screen is therefore `<LANG> 3`, and the clock in the picture shows 3.
-Segments are 2 s: segment n holds cues 2n-1 and 2n (the first one only cue 1).
+Segments are 2 s: the nth segment holds cues 2n-2 and 2n-1 (the first one
+only cue 1), so DASH `seg-5-3.m4s` and HLS `sub-en-2.vtt` hold cues 4 and 5.
 A cue never crosses a segment boundary. The 0.2 s between cues is an empty
 `vtte` sample in `wvtt`.
 
