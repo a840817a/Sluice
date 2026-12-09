@@ -832,6 +832,23 @@ test('a DASH source submits every licence field and header', () => {
   }
 });
 
+// A new channel signals no DRM system unless the operator ticks it, and the
+// request says so rather than leaving the switches to the server's default.
+test('the DRM boxes start unticked, and an unticked box is sent as false', () => {
+  const html = fs.readFileSync(`${__dirname}/static/admin/index.html`, 'utf8');
+  for (const name of ['enable_playready', 'enable_widevine']) {
+    const input = html.match(new RegExp(`<input[^>]*name="${name}"[^>]*>`));
+    assert.ok(input, `index.html has no ${name} box`);
+    assert.doesNotMatch(input[0], /\bchecked\b/, `${name} starts ticked`);
+  }
+  for (const prefix of ['add', 'edit']) {
+    const body = channelForm.channelBody({ source_type: 'dash', source_url: 'https://origin.example/x',
+      enable_playready: false, enable_widevine: false, forward_client_ip: false, fetch_headers: [], license_headers: [] },
+    { keepEmptyHeaders: prefix === 'edit' });
+    assert.deepEqual([body.enable_playready, body.enable_widevine], [false, false], `${prefix}: unticked boxes not sent as false`);
+  }
+});
+
 test('create form sends content keys as a list, only for dash decrypt', () => {
   const submit = (type, mode, text) => channelForm.channelBody(
     { source_type: type, key_mode: mode, content_keys: text, fetch_headers: [], license_headers: [] },
