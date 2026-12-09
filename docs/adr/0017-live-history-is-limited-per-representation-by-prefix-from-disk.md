@@ -42,3 +42,10 @@ A `window` channel under `store.cleanup: on_expire` rebuilds into a ring of 120 
 - A step deletes at most 2000 files on the processor's goroutine, so ingest pauses for each step. A switch from `all` to `limited` on a large store is many steps.
 - A trimmed segment does not come back: a restart does not fetch it again, and raising a limit restores nothing. A VOD made from a limited channel starts where the trim left it.
 - `data_bytes` counts every file in the channel directory except Exports, so a channel can sit over a byte limit by what is not segments.
+
+## Known limits
+
+- A whole period's `init.mp4` goes in a step, but init preparation runs outside the processor's exclusive section, so a task in flight for a just-removed unlisted period can recreate its Representation directory; at worst a stray one-segment period that a later pass removes.
+- A whole period whose steps were cut short (Stop between steps), or that the origin lists again mid-pass, can leave Representations with no segment; a restart's rebuild skips them, so their `init.mp4`, `segments.jsonl` and directories stay (a small leak), and `wants` fetches a re-listed one whole.
+- HLS's lowest written period keeps entries for variants that ended or were dropped, so older periods stay listed for the rest of the run: they keep their init and newest segment.
+- The trim cutoff of withheld records is not persisted: a crash between a trim and the registry's next write brings withheld records back with no cutoff until the next trim, so a VOD made before then fetches withheld segments before its start.
