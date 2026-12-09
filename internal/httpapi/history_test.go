@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	ch "github.com/a840817a/sluice/internal/channel"
+	"github.com/a840817a/sluice/internal/config"
 )
 
 // The history fields over the wire: a bad one names the field and code, a good
@@ -58,4 +59,73 @@ func TestChannelHistoryOverHTTP(t *testing.T) {
 type reply struct {
 	status      int
 	code, field string
+}
+
+// The admin form has no inherit choice: it sends the gateway default's own
+// mode and limits, as /admin/api/disk spells them. That body must run the
+// channel under exactly what a create without history does, to the second and
+// the byte.
+func TestFormHistoryBodyMatchesInheriting(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		def  config.HistoryConfig
+		want string
+	}{
+		{"all", config.HistoryConfig{History: config.HistoryAll}, `{"mode":"all"}`},
+		{"limited both", config.HistoryConfig{History: config.HistoryLimited, MaxAge: "168h", MaxBytes: "500GiB"},
+			`{"mode":"limited","max_age_seconds":604800,"max_bytes":536870912000}`},
+		{"limited age only", config.HistoryConfig{History: config.HistoryLimited, MaxAge: "90m"}, `{"mode":"limited","max_age_seconds":5400}`},
+		{"limited bytes only", config.HistoryConfig{History: config.HistoryLimited, MaxBytes: "1536MiB"}, `{"mode":"limited","max_bytes":1610612736}`},
+		{"window", config.HistoryConfig{History: config.HistoryWindow}, `{"mode":"window"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			def, err := config.ParseHistory("store.", tc.def)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := newFixture(t, withConfig(func(c *config.Config) { c.Store.HistoryConfig = def }))
+			// What the form reads, and sends: history_default of the disk answer.
+			var disk struct {
+				Default struct {
+					History string `json:"history"`
+					Age     string `json:"history_max_age"`
+					Bytes   string `json:"history_max_bytes"`
+				} `json:"history_default"`
+			}
+			if err := json.Unmarshal(f.admin(http.MethodGet, "/admin/api/disk", nil).Body.Bytes(), &disk); err != nil {
+				t.Fatal(err)
+			}
+			form := map[string]string{"id": "explicit", "source_url": "http://127.0.0.1:1/a.mpd", "history": disk.Default.History}
+			if disk.Default.History == "limited" {
+				if disk.Default.Age != "" {
+					form["history_max_age"] = disk.Default.Age
+				}
+				if disk.Default.Bytes != "" {
+					form["history_max_bytes"] = disk.Default.Bytes
+				}
+			}
+			for _, body := range []map[string]string{
+				{"id": "inherit", "source_url": "http://127.0.0.1:1/a.mpd"},
+				form,
+			} {
+				if w := f.admin(http.MethodPost, "/admin/api/channels", body); w.Code != http.StatusCreated {
+					t.Fatalf("create %s: %d %s", body["id"], w.Code, w.Body)
+				}
+			}
+			infos := decode[map[string]ch.ChannelInfo](t, f.admin(http.MethodGet, "/admin/api/channels", nil))
+			effective := func(id string) string {
+				raw, _ := json.Marshal(infos[id].Status.History)
+				return string(raw)
+			}
+			if got := effective("inherit"); got != tc.want {
+				t.Errorf("inheriting channel runs under %s, want %s", got, tc.want)
+			}
+			if got := effective("explicit"); got != tc.want {
+				t.Errorf("the form's body runs under %s, want %s", got, tc.want)
+			}
+			if infos["inherit"].Config.History != "" || infos["explicit"].Config.History != string(tc.def.History) {
+				t.Errorf("stored: inherit %q, explicit %q", infos["inherit"].Config.History, infos["explicit"].Config.History)
+			}
+		})
+	}
 }

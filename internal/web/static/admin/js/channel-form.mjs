@@ -68,18 +68,22 @@ export function sourceURLPlaceholder(sourceType) {
 }
 
 /**
- * The text of the form's first history option, 「依 gateway 預設」, with what
- * the default is when /admin/api/disk said (history_default, as written in the
- * gateway's config: duration and size are spelled, not parsed).
+ * The history option and limits a form shows, as {history, history_max_age,
+ * history_max_bytes} strings. cfg is the channel's config (null for a new
+ * channel): its own setting if it has a mode, else the gateway default def
+ * (history_default of /admin/api/disk, as written in the config) that an
+ * inheriting channel runs under, limits copied as spelled so the server parses
+ * them exactly as it does for inheriting. A default that is not known yet
+ * shows the empty choice, which sends nothing.
  */
-export function historyDefaultLabel(def) {
-  if (!def || !def.history) return '依 gateway 預設';
-  const mode = def.history;
-  const limits = [def.history_max_age, def.history_max_bytes].filter(v => v && v !== '0');
-  const what = mode === 'window' ? '只保留滑動視窗'
-    : mode === 'limited' ? `上限 ${limits.join('・')}`
-      : '全部保留';
-  return `依 gateway 預設（${what}）`;
+export function shownHistory(cfg, def) {
+  const from = cfg && cfg.history ? cfg : def && def.history ? def : {};
+  const limited = from.history === 'limited' || from === cfg;
+  return {
+    history: from.history || '',
+    history_max_age: (limited && from.history_max_age) || '',
+    history_max_bytes: (limited && from.history_max_bytes) || '',
+  };
 }
 
 /** Splits a textarea of one key per line into a list, dropping blank lines. */

@@ -311,9 +311,14 @@ function formsDom({ FormData, config = {}, restartFields = [], history = null, p
     ['SourceType', 'KeyMode', 'SourceURL', 'DrmSection', 'KeyModeDesc', 'FetchHeaders', 'LicenseHeaders']
       .forEach(name => add(`${prefix}${name}`));
     ['PlayReadyHint', 'WidevineHint'].forEach(name => add(`${prefix}${name}`, { hidden: true }));
-    // The history select, whose first option is the gateway default's label,
-    // and the block of limit inputs that only history limited shows.
-    add(`${prefix}History`, { options: [{ textContent: '依 gateway 預設' }] });
+    // The history select with the three explicit options the template has
+    // (the fallback option is the page's to add), and the block of limit
+    // inputs that only history limited shows.
+    const select = add(`${prefix}History`, { prepend(o) { o.parent = select; select.children.unshift(o); } });
+    for (const [value, textContent] of [['all', '全部保留'], ['limited', '有上限'], ['window', '只保留滑動視窗']]) {
+      select.appendChild(Object.assign(fakeEl('option'), { value, textContent }));
+    }
+    Object.defineProperty(select, 'options', { get: () => select.children });
     const limits = [nodes.get(`${prefix}Form`).elements.history_max_age, nodes.get(`${prefix}Form`).elements.history_max_bytes];
     add(`${prefix}HistoryLimits`, { hidden: true, querySelectorAll: () => limits });
   }
@@ -2178,14 +2183,14 @@ test('confirmations name the channel by title, and a restore says what its resol
 
 // ── History ─────────────────────────────────────────────────────────────────
 
-test('the form offers inherit, all, limited and window, with the limits under limited alone', () => {
+test('the form offers all, limited and window, with the limits under limited alone', () => {
   const html = fs.readFileSync(`${__dirname}/static/admin/index.html`, 'utf8');
   const fields = templateHTML(html, 'channelFieldsTpl');
   assert.equal(/name="keep_all_segments"/.test(html), false, 'the retired checkbox is gone');
   const select = fields.match(/<select name="history"[^>]*>([\s\S]*?)<\/select>/);
   assert.ok(select, 'a history select');
   const options = [...select[1].matchAll(/<option value="([^"]*)">([^<]*)<\/option>/g)].map(m => [m[1], m[2]]);
-  assert.deepEqual(options, [['', '依 gateway 預設'], ['all', '全部保留'], ['limited', '有上限'], ['window', '只保留滑動視窗']]);
+  assert.deepEqual(options, [['all', '全部保留'], ['limited', '有上限'], ['window', '只保留滑動視窗']], 'no inherit option in the template');
   const limits = fields.match(/data-role="history-limits"[^>]*>([\s\S]*?)<span class="hint">([^<]*)<\/span>/);
   assert.ok(limits, 'a limits block');
   assert.match(limits[1], /<label>最長保存時間<[\s\S]*name="history_max_age"[^>]*placeholder="例如 168h"/);
@@ -2243,19 +2248,25 @@ test('the edit form fills and shows the history fields, and only a changed histo
   assert.equal(inherits.node('editRestartNote').hidden, true, 'no history in the config is the empty choice');
 });
 
-test('the first history option names the gateway default, once the disk answer has it', () => {
-  const label = def => channelForm.historyDefaultLabel(def);
-  assert.equal(label(null), '依 gateway 預設', 'before the answer, or when it failed');
-  assert.equal(label({ history: 'all', history_max_age: '', history_max_bytes: '' }), '依 gateway 預設（全部保留）');
-  assert.equal(label({ history: 'window' }), '依 gateway 預設（只保留滑動視窗）');
-  assert.equal(label({ history: 'limited', history_max_age: '168h', history_max_bytes: '500GiB' }), '依 gateway 預設（上限 168h・500GiB）');
-  assert.equal(label({ history: 'limited', history_max_age: '', history_max_bytes: '1GiB' }), '依 gateway 預設（上限 1GiB）');
-
-  const h = formsDom();
-  h.ctx.setHistoryDefault(named('historyDefault', { history: 'window', history_max_age: '', history_max_bytes: '' }));
-  for (const prefix of ['add', 'edit']) {
-    assert.equal(h.node(`${prefix}History`).options[0].textContent, '依 gateway 預設（只保留滑動視窗）');
-  }
+test('shownHistory: the option and limits a form shows, the default spelled as the config has it', () => {
+  const show = (cfg, def) => plain(channelForm.shownHistory(cfg, def));
+  const none = { history: '', history_max_age: '', history_max_bytes: '' };
+  assert.deepEqual(show(null, null), none, 'a default not known: the fallback, which sends nothing');
+  assert.deepEqual(show(null, { history: '' }), none, 'a default with no mode is not known either');
+  assert.deepEqual(show(null, { history: 'all', history_max_age: '', history_max_bytes: '' }), { ...none, history: 'all' });
+  assert.deepEqual(show(null, { history: 'window' }), { ...none, history: 'window' });
+  assert.deepEqual(show(null, { history: 'limited', history_max_age: '168h', history_max_bytes: '500GiB' }),
+    { history: 'limited', history_max_age: '168h', history_max_bytes: '500GiB' });
+  assert.deepEqual(show(null, { history: 'limited', history_max_age: '90m', history_max_bytes: '' }),
+    { history: 'limited', history_max_age: '90m', history_max_bytes: '' });
+  assert.deepEqual(show(null, { history: 'limited', history_max_age: '', history_max_bytes: '1536MiB' }),
+    { history: 'limited', history_max_age: '', history_max_bytes: '1536MiB' });
+  // An inheriting channel shows the default; a channel with its own setting shows that, whatever the default is.
+  const own = { history: 'limited', history_max_age: '2h' };
+  assert.deepEqual(show({ title: 'T' }, { history: 'window' }), { ...none, history: 'window' });
+  assert.deepEqual(show({ title: 'T' }, null), none);
+  assert.deepEqual(show(own, { history: 'window' }), { history: 'limited', history_max_age: '2h', history_max_bytes: '' });
+  assert.deepEqual(show({ history: 'all' }, { history: 'limited', history_max_age: '1h' }), { ...none, history: 'all' }, 'an own mode owns its limits: none of the default\'s');
 });
 
 test('the card says what history the channel runs under, one limit alone shown alone', () => {
@@ -2514,6 +2525,187 @@ test('the card says what a limited channel has trimmed, and when it is over its 
 
   const html = fs.readFileSync(`${__dirname}/static/admin/index.html`, 'utf8');
   assert.match(templateHTML(html, 'channelCardTpl'), /data-f="historyTrimmed"[^>]*>.*\n\s*<\/div>\s*<p class="note warn" data-f="historyOver"/);
+});
+
+// What the forms submit: every enabled text control, as FormData gives them.
+const ELEMENT_FORM_DATA = class {
+  constructor(f) { this.f = f; }
+  entries() { return Object.entries(this.f.elements).filter(([, e]) => !e.disabled && typeof e.value === 'string').map(([k, e]) => [k, e.value]); }
+};
+const historyOfForm = (h, prefix) => {
+  const el = h.node(`${prefix}Form`).elements;
+  return [el.history.value, el.history_max_age.value, el.history_max_bytes.value];
+};
+const optionValues = (h, prefix) => h.node(`${prefix}History`).options.map(o => o.value);
+// An add form for a gateway whose default is def (null: the disk answer is not in), opened.
+function addHistory(def) {
+  const h = formsDom({ FormData: ELEMENT_FORM_DATA });
+  if (def) h.ctx.setHistoryDefault(named('historyDefault', def), 'disabled');
+  h.ctx.openAdd();
+  h.node('addForm').elements.title.value = 'T';
+  const choose = (name, value) => {
+    h.node('addForm').elements[name].value = value;
+    if (name === 'history') h.node('addHistory').listeners.change();
+    else h.node('addHistoryLimits').listeners.input();
+  };
+  return { h, choose, body: () => plain(h.calls.at(-1).args[0]) };
+}
+
+test('the add form starts on the explicit option the gateway default amounts to, and sends it', () => {
+  const cases = [
+    [DEF_ALL, ['all', '', ''], true],
+    [DEF_LIMITED, ['limited', '168h', '500GiB'], false],
+    [H('limited', '90m'), ['limited', '90m', ''], false],
+    [H('limited', '', '1536MiB'), ['limited', '', '1536MiB'], false],
+    [H('window'), ['window', '', ''], true],
+  ];
+  for (const [def, want, hidden] of cases) {
+    const { h, body } = addHistory(def);
+    const name = JSON.stringify(def);
+    assert.deepEqual(historyOfForm(h, 'add'), want, name);
+    assert.equal(h.node('addHistoryLimits').hidden, hidden, `${name}: limits shown for limited alone`);
+    assert.deepEqual(optionValues(h, 'add'), ['all', 'limited', 'window'], `${name}: no inherit option once the default is known`);
+    h.submit('addForm');
+    const sent = body();
+    assert.deepEqual([sent.history, sent.history_max_age, sent.history_max_bytes], want.map(v => v || undefined), `${name}: the body names the choice`);
+  }
+});
+
+test('an add form opened before the gateway default is known offers the fallback, then follows the default until the operator chooses', () => {
+  const { h, choose, body } = addHistory(null);
+  assert.deepEqual(optionValues(h, 'add'), ['', 'all', 'limited', 'window']);
+  assert.equal(h.node('addHistory').options[0].textContent, '依 gateway 預設');
+  assert.deepEqual(historyOfForm(h, 'add'), ['', '', ''], 'it claims no mode');
+  h.submit('addForm');
+  assert.equal('history' in body(), false, 'and sends none');
+  h.calls[0].reject(new Error('offline'));
+
+  h.ctx.setHistoryDefault(named('historyDefault', DEF_LIMITED), 'disabled');
+  assert.deepEqual(historyOfForm(h, 'add'), ['limited', '168h', '500GiB'], 'untouched: the default arrives into the form');
+  assert.deepEqual(optionValues(h, 'add'), ['all', 'limited', 'window'], 'and the fallback goes');
+  assert.equal(h.node('addHistoryLimits').hidden, false);
+
+  // An operator who chose keeps the choice; only the fallback goes.
+  const chosen = addHistory(null);
+  chosen.choose('history', 'window');
+  chosen.h.ctx.setHistoryDefault(named('historyDefault', DEF_LIMITED), 'disabled');
+  assert.deepEqual(historyOfForm(chosen.h, 'add'), ['window', '', '']);
+  assert.deepEqual(optionValues(chosen.h, 'add'), ['all', 'limited', 'window']);
+  // One who went back to the fallback has chosen nothing.
+  const back = addHistory(null);
+  back.choose('history', 'window'); back.choose('history', '');
+  back.h.ctx.setHistoryDefault(named('historyDefault', DEF_ALL), 'disabled');
+  assert.deepEqual(historyOfForm(back.h, 'add'), ['all', '', '']);
+  const typed = addHistory(null);
+  typed.choose('history', 'limited'); typed.choose('history_max_age', '2h');
+  typed.h.ctx.setHistoryDefault(named('historyDefault', DEF_ALL), 'disabled');
+  assert.deepEqual(historyOfForm(typed.h, 'add'), ['limited', '2h', '']);
+  // Same mode as the default, limits typed over its: the typing stays.
+  const retyped = addHistory(DEF_LIMITED);
+  retyped.choose('history_max_age', '3h');
+  retyped.h.ctx.setHistoryDefault(named('historyDefault', DEF_LIMITED), 'disabled');
+  assert.deepEqual(historyOfForm(retyped.h, 'add'), ['limited', '3h', '500GiB'], 'a limit typed counts as choosing');
+});
+
+test('a kept add draft keeps its choice across a refresh of the default; a created channel starts the next form from the default', async () => {
+  const { h, choose } = addHistory(DEF_ALL);
+  choose('history', 'limited'); choose('history_max_age', '2h');
+  h.ctx.closeAdd();
+  h.ctx.openAdd();
+  assert.deepEqual(historyOfForm(h, 'add'), ['limited', '2h', ''], 'the draft');
+  h.ctx.setHistoryDefault(named('historyDefault', H('window')), 'disabled');
+  assert.deepEqual(historyOfForm(h, 'add'), ['limited', '2h', ''], 'a refresh of the default does not overwrite it');
+  assert.equal(h.node('addHistoryLimits').hidden, false);
+
+  const p = h.submit('addForm');
+  h.calls[0].resolve({ id: 'n', title: 'T' }); await p;
+  assert.deepEqual(historyOfForm(h, 'add'), ['window', '', ''], 'after a create the next form starts from the default');
+  assert.equal(h.node('addHistoryLimits').hidden, true);
+  assert.deepEqual([h.node('addForm').elements.history_max_age.disabled, h.node('addForm').elements.history_max_bytes.disabled], [true, true]);
+});
+
+test('the edit form of an inheriting channel shows what is in effect, and an untouched save asks nothing and sends it explicitly', async () => {
+  for (const [def, want] of [[DEF_ALL, ['all', '', '']], [DEF_LIMITED, ['limited', '168h', '500GiB']], [H('limited', '90m'), ['limited', '90m', '']], [H('window'), ['window', '', '']]]) {
+    const t = editHistory({ cfg: {}, def });
+    const name = JSON.stringify(def);
+    assert.deepEqual(historyOfForm(t.h, 'edit'), want, name);
+    assert.equal(t.h.node('editHistoryLimits').hidden, want[0] !== 'limited', name);
+    assert.equal(t.h.node('editRestartNote').hidden, true, `${name}: no restart for what is in effect already`);
+    assert.deepEqual(optionValues(t.h, 'edit'), ['all', 'limited', 'window'], name);
+    const p = t.save();
+    assert.equal(t.asked.length, 0, `${name}: no confirmation`);
+    assert.equal(t.h.calls.length, 1, 'the request goes at once');
+    const sent = plain(t.h.calls[0].args[1]);
+    assert.deepEqual([sent.history, sent.history_max_age || '', sent.history_max_bytes || ''], want, `${name}: saved explicitly`);
+    t.h.calls[0].resolve({}); await p;
+  }
+  // Changing the mode still asks, as for an explicit channel.
+  const t = editHistory({ cfg: {}, def: DEF_ALL, answer: false });
+  t.set('history', 'limited'); t.set('history_max_age', '1h');
+  await t.save();
+  assert.equal(t.asked.length, 1);
+  assert.equal(t.asked[0].title, '儲存「體育台」並刪除舊片段？');
+  // A channel with its own setting shows it, whatever the default is.
+  const own = editHistory({ cfg: { history: 'window' }, def: DEF_LIMITED });
+  assert.deepEqual(historyOfForm(own.h, 'edit'), ['window', '', '']);
+  const lim = editHistory({ cfg: { history: 'limited', history_max_bytes: '1GiB' }, def: DEF_ALL });
+  assert.deepEqual(historyOfForm(lim.h, 'edit'), ['limited', '', '1GiB']);
+});
+
+test('an edit form opened before the default is known keeps the fallback and sends no mode, then shows the default once it arrives', async () => {
+  const h = formsDom({ config: { title: 'T' }, FormData: ELEMENT_FORM_DATA });
+  h.ctx.openEdit('a');
+  assert.deepEqual(optionValues(h, 'edit'), ['', 'all', 'limited', 'window']);
+  assert.deepEqual(historyOfForm(h, 'edit'), ['', '', '']);
+  h.ctx.setHistoryDefault(named('historyDefault', DEF_LIMITED), 'disabled');
+  assert.deepEqual(historyOfForm(h, 'edit'), ['limited', '168h', '500GiB']);
+  assert.equal(h.node('editHistoryLimits').hidden, false);
+  assert.deepEqual(optionValues(h, 'edit'), ['all', 'limited', 'window']);
+  assert.equal(h.node('editRestartNote').hidden, true);
+  h.ctx.closeEdit();
+
+  // Chosen before the answer: the choice stays.
+  const c = formsDom({ config: { title: 'T' }, FormData: ELEMENT_FORM_DATA });
+  c.ctx.openEdit('a');
+  c.node('editForm').elements.history.value = 'window';
+  c.node('editHistory').listeners.change();
+  c.ctx.setHistoryDefault(named('historyDefault', DEF_LIMITED), 'disabled');
+  assert.deepEqual(historyOfForm(c, 'edit'), ['window', '', '']);
+  assert.deepEqual(optionValues(c, 'edit'), ['all', 'limited', 'window']);
+
+  // Saved before the answer: nothing is claimed.
+  const s = formsDom({ config: { title: 'T' }, FormData: ELEMENT_FORM_DATA });
+  s.ctx.openEdit('a');
+  const p = s.submit('editForm');
+  assert.equal(plain(s.calls[0].args[1]).history, '', 'inherit, as before');
+  s.calls[0].resolve({}); await p;
+});
+
+test('the touched flag is cleared when the next edit form opens and after a create, so a changed default reaches them', async () => {
+  // With the default unknown the select reads empty and a late default fills it
+  // whatever the flag says, so the flag shows only when the default changes
+  // under a form that holds a value.
+  const all = named('historyDefault', DEF_ALL), limited = named('historyDefault', DEF_LIMITED);
+  const h = formsDom({ config: { title: 'T' }, FormData: ELEMENT_FORM_DATA });
+  h.ctx.setHistoryDefault(all, 'disabled');
+  h.ctx.openEdit('a');
+  h.node('editForm').elements.history.value = 'window';
+  h.node('editHistory').listeners.change(); // A is touched
+  h.ctx.closeEdit();
+  h.ctx.openEdit('b'); // inheriting too, nothing touched
+  assert.deepEqual(historyOfForm(h, 'edit'), ['all', '', '']);
+  h.ctx.setHistoryDefault(limited, 'disabled');
+  assert.deepEqual(historyOfForm(h, 'edit'), ['limited', '168h', '500GiB'], 'B is not treated as touched');
+  h.ctx.closeEdit();
+
+  // The add form: chosen and created, then the default changes under the fresh form.
+  const a = addHistory(DEF_ALL);
+  a.choose('history', 'window');
+  const p = a.h.submit('addForm');
+  a.h.calls[0].resolve({ id: 'n', title: 'T' }); await p;
+  assert.deepEqual(historyOfForm(a.h, 'add'), ['all', '', '']);
+  a.h.ctx.setHistoryDefault(limited, 'disabled');
+  assert.deepEqual(historyOfForm(a.h, 'add'), ['limited', '168h', '500GiB'], 'the new add form is untouched');
 });
 
 test('the restart note compares the history as the server does: parsed, and against the default', () => {
