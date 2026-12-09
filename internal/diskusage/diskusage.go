@@ -52,9 +52,15 @@ type Measured struct {
 	// segments written and removed since.
 	Figures
 	// WalkStart is when the walk that set Data began, taken before it
-	// measured anything. A change made before it is in Data (a Lost
-	// reported during the walk is overwritten by the walk's own count).
+	// measured anything. A change made before it is in Data.
 	WalkStart time.Time
+	// Overlapped is whether Data may count bytes already deleted: a Lost
+	// was reported while the walk that set it was measuring (the walk may
+	// have counted the file, and then overwrote the decrement), or a
+	// Request came after that walk began. A Lost reported once the walk
+	// stored its figure is subtracted from it and keeps it exact. The next
+	// walk that nothing overlaps clears it.
+	Overlapped bool
 	// Staging is the part of Data the same walk found under the staging
 	// directory (store.StagingDirName) of the directory. It is not media
 	// and goes without a Lost report, so a byte limit must not count it.
@@ -112,6 +118,11 @@ type entry struct {
 	// bytes of Data it found in the staging directory.
 	walkStart time.Time
 	staging   int64
+	// changes counts the Lost reports and Requests for the directory; a
+	// walk compares it before and after it measures. overlapped is the
+	// last walk's verdict, or set by a Request since.
+	changes    uint64
+	overlapped bool
 	// channel is whether the last walk found the directory to be a
 	// configured channel's. A segment's bytes go by it rather than asking
 	// again, so that storing a segment never waits on the channel store.
@@ -274,6 +285,14 @@ func (t *Tracker) Walk(name string) { t.walk(context.Background(), name) }
 // walk is Walk, abandoned when ctx ends: half a sum is not a measurement, so
 // the figures stay as they were and walk reports false.
 func (t *Tracker) walk(ctx context.Context, name string) bool {
+	// Read before anything is measured: a Lost or Request after it, up to
+	// the store below under the same lock, overlaps this walk.
+	t.mu.Lock()
+	var before uint64
+	if e := t.dirs[name]; e != nil {
+		before = e.changes
+	}
+	t.mu.Unlock()
 	// Taken before anything is measured: a step that ended before this
 	// instant is in the figure the walk sets.
 	start := t.now()
@@ -290,16 +309,22 @@ func (t *Tracker) walk(ctx context.Context, name string) bool {
 		e := t.entryLocked(name)
 		e.figures, e.walked, e.channel = fig, true, channel
 		e.walkStart, e.staging = start, staging
+		e.overlapped = e.changes != before
 	}
 	t.publishLocked(name)
 	return true
 }
 
 // Request asks for a walk of one directory on the background goroutine. Asks
-// that arrive before it gets there are served by one walk.
+// that arrive before it gets there are served by one walk. Until a walk that
+// begins after it stores its figure, Measured reports the figure Overlapped:
+// a caller asks because the directory changed behind the meters.
 func (t *Tracker) Request(name string) {
 	t.mu.Lock()
 	t.pending[name] = struct{}{}
+	e := t.entryLocked(name)
+	e.changes++
+	e.overlapped = true
 	t.mu.Unlock()
 	select {
 	case t.wake <- struct{}{}:
@@ -341,6 +366,9 @@ func (t *Tracker) adjust(name string, delta int64) {
 	defer t.mu.Unlock()
 	e := t.entryLocked(name)
 	e.figures.Data = max(0, e.figures.Data+delta)
+	if delta < 0 {
+		e.changes++
+	}
 	t.publishLocked(name)
 }
 
@@ -365,7 +393,7 @@ func (t *Tracker) Measured(name string) (Measured, bool) {
 	if e == nil || !e.walked {
 		return Measured{}, false
 	}
-	return Measured{Figures: e.figures, WalkStart: e.walkStart, Staging: e.staging}, true
+	return Measured{Figures: e.figures, WalkStart: e.walkStart, Staging: e.staging, Overlapped: e.overlapped}, true
 }
 
 // Report returns the gateway's disk use. The filesystem's space is read now.
