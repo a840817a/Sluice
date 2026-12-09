@@ -436,21 +436,24 @@ func warnedReps(out, msg string) []string {
 	return reps
 }
 
-// A rep whose timestamps run 10 h ahead of the reference's keeps segments
-// past the age limit; the trimmer says so once per runtime, naming it. A
-// well-behaved channel, one inside its mtime guard and one with nothing
-// aged never warn.
+// A rep whose timestamps run ahead of the reference's by more than the
+// slack between two tracks' segment boundaries keeps segments past the age
+// limit; the trimmer says so once per runtime, naming it. A well-behaved
+// channel, one whose audio boundaries merely sit off the video's, one inside
+// its mtime guard and one with nothing aged never warn.
 func TestHistoryAheadRepresentationWarnsOnce(t *testing.T) {
-	ahead := func(t *testing.T, dir string, from, to uint64, mtime time.Time) {
+	// shifted writes audio segments 0..to of dur seconds, their sidecar
+	// timestamps shift seconds after the segment numbers' own.
+	shifted := func(t *testing.T, dir string, to uint64, dur, shift float64, mtime time.Time) {
 		r := dashTrimReps[1]
 		loc := r.loc(dir, "ch", "p0")
-		writeTrimSegments(t, dir, "ch", "p0", r, from, to, 2, mtime)
-		// Rewrite the sidecar 10 h ahead.
+		writeTrimSegments(t, dir, "ch", "p0", r, 0, to, dur, mtime)
 		var sidecar []byte
-		ticks := int64(2 * r.scale)
-		for n := from; n <= to; n++ {
-			line, err := json.Marshal(store.SegmentMeta{SegNo: n, StartPTS: int64(n)*ticks + 36000*int64(r.scale),
-				EndPTS: int64(n+1)*ticks + 36000*int64(r.scale), Timescale: r.scale})
+		ticks := int64(dur * float64(r.scale))
+		off := int64(shift * float64(r.scale))
+		for n := uint64(0); n <= to; n++ {
+			line, err := json.Marshal(store.SegmentMeta{SegNo: n, StartPTS: int64(n)*ticks + off,
+				EndPTS: int64(n+1)*ticks + off, Timescale: r.scale})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -464,13 +467,26 @@ func TestHistoryAheadRepresentationWarnsOnce(t *testing.T) {
 		name  string
 		age   string
 		mtime time.Duration // before trimBase
-		ahead bool
+		vDur  float64       // video segment seconds; 600 s of it
+		aDur  float64       // audio segment seconds; 600 s of it
+		shift float64       // audio timestamps' lead over the video's, s
 		warn  []string
+		held  string // the held_back the warning gives
 	}{
-		{"audio 10 h ahead", "200s", time.Hour, true, []string{"a0"}},
-		{"well-behaved", "200s", time.Hour, false, nil},
-		{"ahead, inside the mtime guard", "200s", 100 * time.Second, true, nil},
-		{"ahead, nothing aged", "1000s", time.Hour, true, nil},
+		{"audio 10 h ahead", "200s", time.Hour, 2, 2, 36000, []string{"a0"}, "held_back=200"},
+		{"audio 6 s ahead", "200s", time.Hour, 2, 2, 6, []string{"a0"}, "held_back=3"},
+		{"well-behaved", "200s", time.Hour, 2, 2, 0, nil, ""},
+		// One audio segment straddles the video's cut time: held back by
+		// one, as on every ordinary pass of an ffmpeg stream.
+		{"audio boundaries 20 ms off", "200s", time.Hour, 2, 2, 0.02, nil, ""},
+		// Audio of 1 s against video of 4 s holds back three segments, all
+		// of them before the video's next boundary.
+		{"1 s audio against 4 s video", "201s", time.Hour, 4, 1, 0, nil, ""},
+		// One audio segment of 6 s straddles it: held back by one, 6 s of
+		// media against a video segment of 2 s.
+		{"6 s audio against 2 s video", "198s", time.Hour, 2, 6, 1, nil, ""},
+		{"ahead, inside the mtime guard", "200s", 100 * time.Second, 2, 2, 36000, nil, ""},
+		{"ahead, nothing aged", "1000s", time.Hour, 2, 2, 36000, nil, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var logs lockedBuffer
@@ -480,12 +496,8 @@ func TestHistoryAheadRepresentationWarnsOnce(t *testing.T) {
 			gw := trimGateway(t)
 			dir := gw.Store.DataDir
 			mtime := trimBase.Add(-c.mtime)
-			writeTrimSegments(t, dir, "ch", "p0", dashTrimReps[0], 0, 299, 2, mtime)
-			if c.ahead {
-				ahead(t, dir, 0, 299, mtime)
-			} else {
-				writeTrimSegments(t, dir, "ch", "p0", dashTrimReps[1], 0, 299, 2, mtime)
-			}
+			writeTrimSegments(t, dir, "ch", "p0", dashTrimReps[0], 0, uint64(600/c.vDur)-1, c.vDur, mtime)
+			shifted(t, dir, uint64(600/c.aDur)-1, c.aDur, c.shift, mtime)
 			m := newTestManager(t, gw)
 			t.Cleanup(m.StopAll)
 			rt := trimTestChannel(t, m, "ch", limitedDASH(c.age, ""))
@@ -493,7 +505,7 @@ func TestHistoryAheadRepresentationWarnsOnce(t *testing.T) {
 			for range 3 {
 				mustPass(t, rt)
 			}
-			if c.ahead && c.warn != nil {
+			if c.shift == 36000 && c.warn != nil {
 				if got := heldNumbers(rt, "p0", "1", "a0"); !slices.Equal(got, span(0, 299)) {
 					t.Errorf("a0 holds %v, want all of 0..299", short(got))
 				}
@@ -502,8 +514,8 @@ func TestHistoryAheadRepresentationWarnsOnce(t *testing.T) {
 			if got := warnedReps(out, "is ahead of the reference track's timestamps"); !slices.Equal(got, c.warn) {
 				t.Errorf("held-back warnings name %v, want %v:\n%s", got, c.warn, out)
 			}
-			if c.warn != nil && !strings.Contains(out, "held_back=200") {
-				t.Errorf("the warning does not give held_back=200:\n%s", out)
+			if c.held != "" && strings.Count(out, c.held) != 1 {
+				t.Errorf("the warning does not give %s once:\n%s", c.held, out)
 			}
 		})
 	}
