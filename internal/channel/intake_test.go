@@ -62,6 +62,15 @@ func TestIntake(t *testing.T) {
 				c.SourceType, c.History, c.EnableWidevine = SourceHLS, "window", BoolPtr(true)
 				return c
 			}()},
+		// Each switch left out takes the default on its own: naming one does
+		// not turn the other on with it.
+		{name: "create with PlayReady alone leaves Widevine off",
+			run: create(Config{SourceURL: url, EnablePlayReady: BoolPtr(true)}),
+			want: func() Config {
+				c := defaults(Config{SourceURL: url})
+				c.EnablePlayReady = BoolPtr(true)
+				return c
+			}()},
 		{name: "create keeps a decrypt channel's keys",
 			run: create(Config{SourceURL: url, KeyMode: KeyModeDecrypt, ContentKeys: []string{testKeyA}}),
 			want: func() Config {
