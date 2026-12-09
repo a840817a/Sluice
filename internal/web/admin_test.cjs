@@ -2681,6 +2681,33 @@ test('an edit form opened before the default is known keeps the fallback and sen
   s.calls[0].resolve({}); await p;
 });
 
+test('the touched flag is cleared when the next edit form opens and after a create, so a changed default reaches them', async () => {
+  // With the default unknown the select reads empty and a late default fills it
+  // whatever the flag says, so the flag shows only when the default changes
+  // under a form that holds a value.
+  const all = named('historyDefault', DEF_ALL), limited = named('historyDefault', DEF_LIMITED);
+  const h = formsDom({ config: { title: 'T' }, FormData: ELEMENT_FORM_DATA });
+  h.ctx.setHistoryDefault(all, 'disabled');
+  h.ctx.openEdit('a');
+  h.node('editForm').elements.history.value = 'window';
+  h.node('editHistory').listeners.change(); // A is touched
+  h.ctx.closeEdit();
+  h.ctx.openEdit('b'); // inheriting too, nothing touched
+  assert.deepEqual(historyOfForm(h, 'edit'), ['all', '', '']);
+  h.ctx.setHistoryDefault(limited, 'disabled');
+  assert.deepEqual(historyOfForm(h, 'edit'), ['limited', '168h', '500GiB'], 'B is not treated as touched');
+  h.ctx.closeEdit();
+
+  // The add form: chosen and created, then the default changes under the fresh form.
+  const a = addHistory(DEF_ALL);
+  a.choose('history', 'window');
+  const p = a.h.submit('addForm');
+  a.h.calls[0].resolve({ id: 'n', title: 'T' }); await p;
+  assert.deepEqual(historyOfForm(a.h, 'add'), ['all', '', '']);
+  a.h.ctx.setHistoryDefault(limited, 'disabled');
+  assert.deepEqual(historyOfForm(a.h, 'add'), ['limited', '168h', '500GiB'], 'the new add form is untouched');
+});
+
 test('the restart note compares the history as the server does: parsed, and against the default', () => {
   const note = (cfg, edit, def = DEF_ALL) => {
     const h = formsDom({
