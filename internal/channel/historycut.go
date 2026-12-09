@@ -96,16 +96,19 @@ type cutPlan struct {
 //	            timed segment after it in the run, or untimed with T = +Inf;
 //	            for the byte rule with a finite T the run also stops at a
 //	            timed segment whose End is below an earlier one (a rewind)
+//	depth(x,i)  carry(p)+back(x,i): how much newer media rep x holds
 //
 // Per rep x of period p:
 //
 //  1. nAge = prefix(x, aged, T(p)).
 //  2. nByte, only if Excess > 0: positions run oldest period first, one
 //     "whole period" for a period with no reference, else one per timed
-//     reference segment at its End Tb. At a position older periods' reps
-//     cut prefix(floored, +Inf) and its own reps prefix(floored, Tb). The
-//     first position whose freed Size (Gone frees nothing) reaches Excess
-//     wins; none does: the last position, and OverLimit.
+//     reference segment i at its End Tb and depth b = depth(ref,i). At a
+//     position older periods' reps cut prefix(floored, +Inf) and its own
+//     reps prefix(floored and depth >= b, Tb): no rep is cut deeper, in its
+//     own summed media time, than the reference. The first position whose
+//     freed Size (Gone frees nothing) reaches Excess wins; none does: the
+//     last position, and OverLimit.
 //  3. n = min(max(nAge, nByte), prefix(x, floored, +Inf)).
 //  4. n stops at the first segment, not Gone, modified less than Floor ago
 //     (inside nByte) or max(MaxAge, Floor) ago (otherwise); a zero ModTime
@@ -306,24 +309,29 @@ func freedBytes(segs []cutSeg, n int) int64 {
 }
 
 // timedRun is one rep's byte-rule run within its own period: the timed
-// segments of the run prefix(floored, +Inf) up to the first rewind, whose
-// Ends therefore never fall, so prefix(floored, Tb) is a binary search.
+// segments of the run prefix(floored, +Inf) up to the first rewind. Their
+// Ends never fall, and the smallest depth (carry + back) met so far never
+// rises, so the cut at a position (Tb, b) is two binary searches.
 type timedRun struct {
-	ends  []float64 // End of each timed segment in the run
-	n     []int     // the prefix length that ends with it
-	freed []int64   // the bytes that prefix frees
+	ends     []float64 // End of each timed segment in the run
+	minDepth []float64 // the smallest depth of any segment up to it
+	n        []int     // the prefix length that ends with it
+	freed    []int64   // the bytes that prefix frees
 }
 
-func newTimedRun(segs []cutSeg, ok func(i int) bool) timedRun {
+func newTimedRun(segs []cutSeg, ok func(i int) bool, depth func(i int) float64) timedRun {
 	var r timedRun
 	limit := cutPrefix(segs, ok, math.Inf(1), true)
 	var freed int64
+	least := math.Inf(1)
 	for i, s := range segs[:limit] {
 		if !s.Gone {
 			freed += s.Size
 		}
+		least = min(least, depth(i))
 		if s.Timed {
 			r.ends = append(r.ends, s.End)
+			r.minDepth = append(r.minDepth, least)
 			r.n = append(r.n, i+1)
 			r.freed = append(r.freed, freed)
 		}
@@ -331,9 +339,13 @@ func newTimedRun(segs []cutSeg, ok func(i int) bool) timedRun {
 	return r
 }
 
-// at is prefix(floored, tb) and the bytes it frees.
-func (r timedRun) at(tb float64) (int, int64) {
+// at is the cut at a position whose reference segment ends at tb with
+// depth b: the longest run whose segments are floored, have a depth of at
+// least b, and are timed with End <= tb (or untimed with such a segment
+// after them); and the bytes it frees.
+func (r timedRun) at(tb, b float64) (int, int64) {
 	k := sort.Search(len(r.ends), func(j int) bool { return r.ends[j] > tb })
+	k = min(k, sort.Search(len(r.minDepth), func(j int) bool { return r.minDepth[j] < b }))
 	if k == 0 {
 		return 0, 0
 	}
@@ -343,8 +355,8 @@ func (r timedRun) at(tb float64) (int, int64) {
 // byteCut is step 2: each rep's nByte, and whether no position freed Excess.
 func (c *cutter) byteCut() ([][]int, bool) {
 	type position struct {
-		p  int
-		tb float64
+		p     int
+		tb, b float64 // the reference segment's End and depth
 	}
 	var (
 		last, win *position
@@ -361,7 +373,7 @@ search:
 	for p, per := range c.in.Periods {
 		ref := c.refs[p]
 		if ref < 0 {
-			last = &position{p, math.Inf(1)}
+			last = &position{p, math.Inf(1), 0}
 			if older+fullFree[p] >= c.in.Excess {
 				win = last
 				break search
@@ -372,16 +384,17 @@ search:
 		runs[p] = make([]timedRun, len(per.Reps))
 		for x, rep := range per.Reps {
 			floored := func(i int) bool { return c.floored(p, x, i) }
-			runs[p][x] = newTimedRun(rep.Segs, floored)
+			depth := func(i int) float64 { return c.carry[p] + c.back[p][x][i] }
+			runs[p][x] = newTimedRun(rep.Segs, floored, depth)
 		}
-		for _, s := range per.Reps[ref].Segs {
+		for i, s := range per.Reps[ref].Segs {
 			if !s.Timed {
 				continue
 			}
-			last = &position{p, s.End}
+			last = &position{p, s.End, c.carry[p] + c.back[p][ref][i]}
 			freed := older
 			for x := range per.Reps {
-				_, f := runs[p][x].at(s.End)
+				_, f := runs[p][x].at(last.tb, last.b)
 				freed += f
 			}
 			if freed >= c.in.Excess {
@@ -405,7 +418,7 @@ search:
 			if p < win.p || math.IsInf(win.tb, 1) {
 				nByte[p][x] = c.full[p][x]
 			} else {
-				nByte[p][x], _ = runs[p][x].at(win.tb)
+				nByte[p][x], _ = runs[p][x].at(win.tb, win.b)
 			}
 		}
 	}
