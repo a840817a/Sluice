@@ -301,7 +301,11 @@ func TestDASHDecryptMissingKeyKeepsAdaptationSetEncrypted(t *testing.T) {
 	}
 	o := startCENCOrigin(t, "cenc", addPlayReady)
 	f := newFixture(t)
-	f.createChannel("c", cencChannelConfig(o, cencVideoKey))
+	// Both DRM switches on, so the encrypted AdaptationSet keeps its
+	// ContentProtection.
+	cfg := cencChannelConfig(o, cencVideoKey)
+	cfg.EnablePlayReady, cfg.EnableWidevine = ch.BoolPtr(true), ch.BoolPtr(true)
+	f.createChannel("c", cfg)
 	f.waitMode("c", ch.ModeVOD.String())
 
 	video, audio := cencReps[0], cencReps[1]

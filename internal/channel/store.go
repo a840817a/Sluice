@@ -64,6 +64,7 @@ func (s *Store) Put(id string, cfg Config) error {
 	defer s.mu.Unlock()
 	next := maps.Clone(s.channels)
 	cfg = cloneConfig(cfg)
+	cfg.fillDRMSwitches(defaultDRMSwitch)
 	next[id] = &cfg
 	return s.commitLoggingSync(next)
 }
@@ -95,6 +96,7 @@ func (s *Store) update(id string, fn func(*Config)) (merged Config, syncErr, err
 	fn(&updated)
 	next := maps.Clone(s.channels)
 	// The callback may retain its argument or assign caller-owned slices.
+	updated.fillDRMSwitches(defaultDRMSwitch)
 	stored := cloneConfig(updated)
 	next[id] = &stored
 	syncErr, err = s.commit(next)
@@ -141,6 +143,14 @@ func (s *Store) load() error {
 	}
 	if err := json.Unmarshal(data, &s.channels); err != nil {
 		return err
+	}
+	// A channel stored before the DRM switches existed names neither, and
+	// had both systems on. It keeps them: the default (defaultDRMSwitch)
+	// must not reach a channel that already exists.
+	for _, cfg := range s.channels {
+		if cfg != nil {
+			cfg.fillDRMSwitches(true)
+		}
 	}
 	return nil
 }

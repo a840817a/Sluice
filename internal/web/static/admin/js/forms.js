@@ -368,7 +368,7 @@ function initEditModal() {
     if (!editingID || editSession.busy) return;
     const id = editingID;
     const values = formValues(form, 'edit');
-    const body = channelBody(values, { keepEmptyHeaders: true });
+    const body = channelBody(values, { keepEmptyHeaders: true, stored: editingCfg });
     // A save that deletes more than the channel's history does today asks
     // first; declining leaves the form as it is and sends nothing.
     const ask = historyConfirm(historyOf(editingCfg), historyOf(values), historyDef, gwCleanup, {

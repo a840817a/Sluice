@@ -570,6 +570,9 @@ async function pageHarness(t, {
   };
 
   const health$ = deferred(), fetched = [];
+  // A later health request gets what answerHealth last set: null fails it.
+  let laterHealth;
+  const answerHealth = h => { laterHealth = h; };
   const shaka = { polyfill: { installAll() {} },
     Player: class extends Player { static isBrowserSupported() { return supported; } constructor() { super(); players.push(this); } } };
   const navigator = { mediaSession: { handlers: {}, setActionHandler(action, fn) { this.handlers[action] = fn; } } };
@@ -577,7 +580,11 @@ async function pageHarness(t, {
   domHarness('player/page.js', {
     document, window, location, navigator, shaka,
     imports: { './playback.mjs': real ? await playbackModule : playbackFake, './taps.mjs': { createSurfaceTaps }, './keys.mjs': { createShortcuts }, './timeline.mjs': timeline },
-    fetch: url => { fetched.push(url); return health$.promise; },
+    fetch: url => {
+      fetched.push(url);
+      if (fetched.length === 1 || laterHealth === undefined) return health$.promise;
+      return laterHealth === null ? Promise.reject(new Error('offline')) : Promise.resolve({ json: async () => laterHealth });
+    },
     localStorage: storage, performance: { now: () => clock.now() },
     setTimeout: (fn, delay) => clock.setTimeout(fn, delay), clearTimeout: id => clock.clearTimeout(id),
     requestAnimationFrame: fn => frames.push(fn),
@@ -585,7 +592,7 @@ async function pageHarness(t, {
     HTMLElement: { [Symbol.hasInstance]: x => !!x?.isFakeEl }, Element: { [Symbol.hasInstance]: x => !!x?.isFakeEl },
   });
   const pg = {
-    el, fire, clock, document, window, location, navigator, video, storage, playback, fetched, warnings,
+    el, fire, clock, document, window, location, navigator, video, storage, playback, fetched, warnings, answerHealth,
     get shakaPlayer() { return players[0]; },
     runFrames() { frames.splice(0).forEach(fn => fn(clock.now())); },
     async settle() { await settle(); if (real) for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r)); await settle(); },
@@ -2101,6 +2108,85 @@ test("the source's DRM servers reach the player's configuration before it loads"
   await h.playback.start();
   assert.equal(h.player.loads.length, 1);
   assert.deepEqual(configuredAtLoad?.drm.servers, drmServers);
+});
+
+// A live channel can start clear and become protected: health then reports
+// the system it serves, and a recovery reload must configure its server.
+test('a recovery reload reads the source again and configures its DRM servers before loading', async t => {
+  const answers = [
+    { manifestURL: '/channel/manifest.mpd', drmServers: {} },
+    { manifestURL: '/channel/manifest.mpd', drmServers: { 'com.widevine.alpha': '/lic/widevine' } },
+  ];
+  let reads = 0;
+  const h = await harness(t, { live: true, source: async () => answers[Math.min(reads++, answers.length - 1)] });
+  const atLoad = [];
+  h.player.loadHandler = async () => { atLoad.push(h.player.configs.findLast(c => c.drm)?.drm.servers); };
+  await h.playback.start();
+  h.player.emit('error', { severity: 2 });
+  await h.clock.advance(1000);
+  assert.equal(reads, 2);
+  assert.equal(h.player.loads.length, 2);
+  assert.deepEqual(atLoad, [{}, { 'com.widevine.alpha': '/lic/widevine' }]);
+});
+
+test('the page asks for health again for each source it hands playback, and keeps the last answer if that fails', async t => {
+  const pg = await pageHarness(t, { health: { running: true, manifest_url: '/m.mpd', drm: { playready: false, widevine: false } } });
+  const first = await pg.playback.options.source();
+  assert.equal(JSON.stringify(first.drmServers), '{}');
+  pg.answerHealth({ running: true, manifest_url: '/m.mpd', drm: { playready: true, widevine: false } });
+  const second = await pg.playback.options.source();
+  assert.equal(JSON.stringify(second.drmServers), JSON.stringify({ 'com.microsoft.playready': '/v1/channels/c1/license/playready' }));
+  pg.answerHealth(null);
+  const third = await pg.playback.options.source();
+  assert.equal(JSON.stringify(third.drmServers), JSON.stringify(second.drmServers));
+  assert.deepEqual(pg.fetched, ['/v1/channels/c1/health', '/v1/channels/c1/health', '/v1/channels/c1/health']);
+});
+
+// An outage: from a critical error on, the channel answers health with
+// running:false and no manifest, and every load fails, for ms (Infinity:
+// it never comes back). What is returned is when, after the error, each
+// load was tried, and when the page gave up (null: it did not).
+async function outage(t, ms, { watchFor = 400000 } = {}) {
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'error', () => {});
+  // The real playback keeps time with the global clock: mocked here.
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 0 });
+  const pg = await pageHarness(t, { real: true });
+  const now = () => Date.now();
+  const p = pg.shakaPlayer, t0 = now(), up = () => now() - t0 >= ms;
+  const loads = [];
+  p.loadHandler = async () => { loads.push(now() - t0); if (!up()) throw new Error('offline'); };
+  if (pg.answerHealth) pg.answerHealth({ title: 'Channel One', get running() { return up(); },
+    get manifest_url() { return up() ? '/v1/channels/c1/manifest.m3u8' : undefined; },
+    get drm() { return up() ? { playready: false, widevine: false } : undefined; } });
+  p.emit('error', { severity: 2 });
+  let gaveUpAt = null;
+  for (let at = 0; at < watchFor && gaveUpAt === null; at += 250) {
+    t.mock.timers.tick(250); await pg.clock.advance(250); await pg.settle();
+    if (pg.el('error-box').classList.contains('show')) gaveUpAt = now() - t0;
+  }
+  return { loads, gaveUpAt, playing: !pg.video.paused && gaveUpAt === null };
+}
+
+// What recovery does through an outage is what it did before the page asked
+// for health again on each reload (6718f9a, which reused its first answer):
+// a running:false answer must not end an attempt before its loads are tried.
+// The times are those that commit's page and playback give for the same
+// outage, in milliseconds after the error.
+const BASE_LOADS = [1000, 2000, 4000, 8000, 16000, 18000, 19000, 21000, 25000, 33000, 37000, 38000, 40000, 44000,
+  52000, 60000, 61000, 63000, 67000, 75000, 91000, 92000, 94000, 98000, 106000, 136000, 137000, 139000, 143000, 151000];
+const baseLoadsUntil = ms => [...BASE_LOADS.filter(at => at < ms), BASE_LOADS.find(at => at >= ms)];
+
+test('through a 5 s outage recovery loads the manifest at the times it did before', async t => {
+  assert.deepEqual(await outage(t, 5000), { loads: baseLoadsUntil(5000), gaveUpAt: null, playing: true });
+});
+
+test('a 90 s outage, longer than six quick recovery attempts, still recovers', async t => {
+  assert.deepEqual(await outage(t, 90000), { loads: baseLoadsUntil(90000), gaveUpAt: null, playing: true });
+});
+
+test('a channel that never comes back is given up on when it was before', async t => {
+  assert.deepEqual(await outage(t, Infinity), { loads: BASE_LOADS, gaveUpAt: 151000, playing: false });
 });
 
 test('the fullscreen button leaves picture-in-picture and asks for fullscreen in one click; in fullscreen it leaves', async t => {

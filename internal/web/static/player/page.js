@@ -63,10 +63,11 @@ let pipReady = false;           // true once a manifest has loaded
 
 // ── Channel info ──────────────────────────────────────────────────────────
 let channelInfo = {};
-const channelInfoPromise = fetch(`/v1/channels/${channelID}/health`)
+const fetchHealth = () => fetch(`/v1/channels/${channelID}/health`)
   .then(r => r.json())
+  .then(d => { channelInfo = d; return d; });
+const channelInfoPromise = fetchHealth()
   .then(d => {
-    channelInfo = d;
     const t = d.title || channelID;
     chanTitle.textContent = t;
     document.title = `${t} — Sluice`;
@@ -79,8 +80,14 @@ const channelInfoPromise = fetch(`/v1/channels/${channelID}/health`)
   });
 
 // The health response selects the Source's output protocol and DRM endpoints.
-async function playbackSource() {
-  const info = await channelInfoPromise;
+// The first load reads the response the page fetched for its title; a reload
+// asks again, since the DRM systems a live channel serves can change. A reload
+// whose answer gives no source (the request failed, or the channel is not
+// running, as while it restarts) loads the last source instead: recovery then
+// retries the manifest itself, and its attempts last as long as before.
+let healthRead = false;
+let lastSource = null;
+function sourceOf(info) {
   // The gateway answers for any id, and says where it would play: one it is
   // not running has no manifest behind that URL.
   if (info.running === false) throw new SourceUnavailable('找不到這個頻道，或頻道已停止。');
@@ -89,6 +96,19 @@ async function playbackSource() {
   if (info.drm.widevine) drmServers['com.widevine.alpha'] = wvLicURL;
   if (info.drm.playready) drmServers['com.microsoft.playready'] = prLicURL;
   return { manifestURL: info.manifest_url, drmServers };
+}
+async function playbackSource() {
+  if (!healthRead) {
+    healthRead = true;
+    lastSource = sourceOf(await channelInfoPromise);
+    return lastSource;
+  }
+  try {
+    lastSource = sourceOf(await fetchHealth());
+  } catch (err) {
+    if (!lastSource) throw err;
+  }
+  return lastSource;
 }
 
 let playback = null;

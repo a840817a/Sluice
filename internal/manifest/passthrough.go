@@ -68,7 +68,7 @@ type sourceDescriptors struct {
 func descriptorsOf(cps []imdp.ParsedContentProtection, accessibility []imdp.Accessibility, roles []*gompeg.Descriptor, cfg GeneratorConfig, rewriteLAURL bool) sourceDescriptors {
 	var d sourceDescriptors
 	for _, cp := range cps {
-		if cp.SchemeIDURI == "" || !contentProtectionAllowed(cp.SchemeIDURI, cfg) {
+		if !servesContentProtection(cp, cfg) {
 			continue
 		}
 		raw := cp.RawXML

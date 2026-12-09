@@ -82,19 +82,21 @@ func TestRestartRequiredNoChange(t *testing.T) {
 	}
 }
 
-// A nil *bool means "enabled", so filling it in explicitly is not a change and
-// must not cost the operator a restart or a needless config swap.
-func TestRestartRequiredTreatsNilBoolAsEnabled(t *testing.T) {
+// A nil *bool means the default, disabled, so filling it in explicitly is
+// not a change and must not cost the operator a restart or a needless config
+// swap.
+func TestRestartRequiredTreatsNilBoolAsDefault(t *testing.T) {
 	old := base()
 	old.EnablePlayReady = nil
 	old.EnableWidevine = nil
-	next := base() // BoolPtr(true) for both
+	next := base()
+	next.EnablePlayReady, next.EnableWidevine = BoolPtr(false), BoolPtr(false)
 
 	if got := restartRequired(old, next, ModeLive); len(got) != 0 {
-		t.Errorf("nil→true reported %v, want no restart", got)
+		t.Errorf("nil→false reported %v, want no restart", got)
 	}
-	if !old.PlayReadyEnabled() || !next.PlayReadyEnabled() {
-		t.Error("nil and BoolPtr(true) should both read as enabled")
+	if old.PlayReadyEnabled() || next.PlayReadyEnabled() || old.WidevineEnabled() || next.WidevineEnabled() {
+		t.Error("nil and BoolPtr(false) should both read as disabled")
 	}
 }
 
