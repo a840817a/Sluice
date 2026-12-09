@@ -10,7 +10,6 @@ import { failureText } from './format.mjs';
 export const CHECKBOXES = [
   'enable_playready',
   'enable_widevine',
-  'keep_all_segments',
   'forward_client_ip',
 ];
 
@@ -33,7 +32,9 @@ const FIELD_LABELS = {
   source_type: '來源類型',
   key_mode: '加密內容處理',
   content_keys: 'Content keys',
-  keep_all_segments: '保留所有片段',
+  history: '片段保留',
+  history_max_age: '最長保存時間',
+  history_max_bytes: '容量上限',
 };
 
 /** A field as the form labels it, or its name when it has no label here. */
@@ -60,6 +61,21 @@ export function sourceURLPlaceholder(sourceType) {
     : 'https://cdn.example.com/stream.mpd';
 }
 
+/**
+ * The text of the form's first history option, 「依 gateway 預設」, with what
+ * the default is when /admin/api/disk said (history_default, as written in the
+ * gateway's config: duration and size are spelled, not parsed).
+ */
+export function historyDefaultLabel(def) {
+  if (!def || !def.history) return '依 gateway 預設';
+  const mode = def.history;
+  const limits = [def.history_max_age, def.history_max_bytes].filter(v => v && v !== '0');
+  const what = mode === 'window' ? '只保留滑動視窗'
+    : mode === 'limited' ? `上限 ${limits.join('・')}`
+      : '全部保留';
+  return `依 gateway 預設（${what}）`;
+}
+
 /** Splits a textarea of one key per line into a list, dropping blank lines. */
 export function parseKeyLines(text) {
   return String(text || '').split('\n').map(l => l.trim()).filter(Boolean);
@@ -70,12 +86,18 @@ export function parseKeyLines(text) {
  * data-role: DRM licence servers are meaningless for HLS, and content keys
  * exist only for DASH that decrypts.
  */
-export function fieldVisibility({ source_type, key_mode }) {
+export function fieldVisibility({ source_type, key_mode, history }) {
   return {
     'drm-section': source_type !== 'hls',
     'keys-field': source_type === 'dash' && key_mode === 'decrypt',
+    // The limits belong to history limited alone; under any other choice the
+    // server rejects them, so they are neither shown nor sent.
+    'history-limits': history === 'limited',
   };
 }
+
+// The fields of the history-limits block.
+const HISTORY_LIMITS = ['history_max_age', 'history_max_bytes'];
 
 /**
  * The request body shared by the add and edit forms.
@@ -89,7 +111,8 @@ export function fieldVisibility({ source_type, key_mode }) {
  */
 export function channelBody(values, { keepEmptyHeaders }) {
   const show = fieldVisibility(values);
-  const applies = name => show['drm-section'] || !DRM_FIELDS.includes(name);
+  const applies = name => (show['drm-section'] || !DRM_FIELDS.includes(name))
+    && (show['history-limits'] || !HISTORY_LIMITS.includes(name));
   const body = {};
   Object.entries(values).forEach(([k, v]) => {
     if (LISTS.includes(k) || CHECKBOXES.includes(k) || !applies(k)) return;
@@ -120,7 +143,9 @@ export function channelBody(values, { keepEmptyHeaders }) {
  * a preview.
  */
 export function restartFields(fields, cfg, values) {
-  return (fields || []).filter(k => values[k] !== cfg[k]);
+  // A field the config leaves out (history is omitted when empty) is the
+  // form's empty string.
+  return (fields || []).filter(k => (values[k] ?? '') !== (cfg[k] ?? ''));
 }
 
 /**

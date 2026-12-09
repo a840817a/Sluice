@@ -284,7 +284,8 @@ function overlayPage() {
 
 // forms.js, initialised, on a fake document that holds just the elements it
 // looks up by id; channel-form.mjs and format.mjs are the real modules.
-function formsDom({ FormData, config = {}, restartFields = [], page = overlayPage() } = {}) {
+function formsDom({ FormData, config = {}, restartFields = [], history = null, page = overlayPage() } = {}) {
+  let historyNow = history;
   const nodes = new Map(), calls = [], messages = [];
   const add = (id, props = {}) => {
     const el = Object.assign(fakeEl(), { id, querySelector: () => null }, props);
@@ -292,7 +293,7 @@ function formsDom({ FormData, config = {}, restartFields = [], page = overlayPag
     return el;
   };
   const fields = ['title', 'source_type', 'key_mode', 'source_url', 'enable_playready', 'playready_license_url',
-    'enable_widevine', 'widevine_license_url', 'forward_client_ip', 'keep_all_segments'];
+    'enable_widevine', 'widevine_license_url', 'forward_client_ip', 'history', 'history_max_age', 'history_max_bytes'];
   const form = (id, extra = []) => {
     const f = add(id, { button: { disabled: false }, resets: 0, querySelectorAll: () => [], removeAttribute() {} });
     f.elements = Object.fromEntries([...fields, ...extra].map(name => [name, { value: '', checked: false, disabled: false }]));
@@ -309,6 +310,11 @@ function formsDom({ FormData, config = {}, restartFields = [], page = overlayPag
   for (const prefix of ['add', 'edit']) {
     ['SourceType', 'KeyMode', 'SourceURL', 'DrmSection', 'KeyModeDesc', 'FetchHeaders', 'LicenseHeaders']
       .forEach(name => add(`${prefix}${name}`));
+    // The history select, whose first option is the gateway default's label,
+    // and the block of limit inputs that only history limited shows.
+    add(`${prefix}History`, { options: [{ textContent: '依 gateway 預設' }] });
+    const limits = [nodes.get(`${prefix}Form`).elements.history_max_age, nodes.get(`${prefix}Form`).elements.history_max_bytes];
+    add(`${prefix}HistoryLimits`, { hidden: true, querySelectorAll: () => limits });
   }
   const fragment = { querySelectorAll: () => [], querySelector: () => ({ hidden: true, remove() {} }) };
   add('channelFieldsTpl', { content: { cloneNode: () => fragment } });
@@ -328,7 +334,7 @@ function formsDom({ FormData, config = {}, restartFields = [], page = overlayPag
     FormData: FormData || class { entries() { return [['title', 'draft']]; } },
     imports: {
       './api.js': { createChannel: request(CREATE, 0), updateChannel: request(UPDATE, 1), addKeys: request(KEYS) },
-      './cards.js': { configFor: () => named('PublicConfig', config), restartFieldsFor: () => restartFields, fillError: cards.fillError },
+      './cards.js': { configFor: () => named('PublicConfig', config), restartFieldsFor: () => restartFields, historyFor: () => (historyNow && named('HistoryStatus', historyNow)), fillError: cards.fillError },
       './channel-form.mjs': channelForm,
       './dialog.js': { confirmAction: async () => true },
       './format.mjs': fmt,
@@ -340,7 +346,7 @@ function formsDom({ FormData, config = {}, restartFields = [], page = overlayPag
   Object.defineProperty(ctx, 'configFor', { get: () => id => named('PublicConfig', configFor(id)), set: fn => { configFor = fn; }, configurable: true });
   ctx.configure({ message: (...args) => messages.push(args), changed() {} });
   ctx.initForms();
-  return { ctx, page, node: id => nodes.get(id), calls, messages, submit: id => nodes.get(id).listeners.submit({ preventDefault() {} }) };
+  return { ctx, page, node: id => nodes.get(id), setHistory: v => { historyNow = v; }, calls, messages, submit: id => nodes.get(id).listeners.submit({ preventDefault() {} }) };
 }
 
 test('busy while in flight', async () => {
@@ -796,7 +802,7 @@ function licenceBody(prefix, type) {
   return channelForm.channelBody({
     source_type: type, source_url: 'https://origin.example/x',
     playready_license_url: 'https://pr.example', widevine_license_url: 'https://wv.example',
-    enable_playready: true, enable_widevine: true, forward_client_ip: true, keep_all_segments: true,
+    enable_playready: true, enable_widevine: true, forward_client_ip: true, history: 'limited', history_max_age: '168h', history_max_bytes: '500GiB',
     fetch_headers: [], license_headers: [{ name: 'X-Licence', value: 'secret' }],
   }, { keepEmptyHeaders: prefix === 'edit' });
 }
@@ -1949,27 +1955,154 @@ test('a failed create shows its error under the field it names, and names the fi
   assert.equal(notes.length, 0);
 });
 
-test('confirmations name the channel by title and warn before a window-only restore', async () => {
+test('confirmations name the channel by title, and a restore says what its resolved history does', async () => {
   const h = formsDom();
   const asked = [];
   h.ctx.confirmAction = async o => { asked.push(o); return false; };
-  h.ctx.configFor = () => ({ title: '體育台', keep_all_segments: false });
+  h.ctx.configFor = () => ({ title: '體育台' });
   let called = 0;
   h.ctx.api.restartChannel = async () => { called++; };
   h.ctx.api.restoreToLive = h.ctx.api.restartChannel;
   h.ctx.api.transitionToVOD = h.ctx.api.restartChannel;
+  h.setHistory({ mode: 'window' });
   await h.ctx.restartChannel('ch1');
   await h.ctx.restoreToLive('ch1');
   await h.ctx.transitionToVOD('ch1');
   assert.equal(called, 0, 'a declined confirmation sends nothing');
-  asked.splice(2);
   assert.equal(asked[0].title, '重啟「體育台」？');
   assert.equal(asked[0].confirmLabel, '重啟');
-  assert.match(asked[1].warning, /保留所有片段/);
-  h.ctx.configFor = () => ({ title: '', keep_all_segments: true });
-  await h.ctx.restoreToLive('ch1');
-  assert.equal(asked[2].title, '把「ch1」還原成直播？', 'no title: the ID');
-  assert.equal(asked[2].warning, '', 'a keep-all channel keeps its history');
+  assert.equal(asked[1].title, '把「體育台」還原成直播？');
+  asked.length = 0;
+
+  // The mode is the resolved one the status reports, not the config's own
+  // setting, which is empty for a channel that inherits the gateway's.
+  h.ctx.configFor = () => ({ title: '' });
+  const restore = async history => { h.setHistory(history); await h.ctx.restoreToLive('ch1'); return asked.pop(); };
+
+  const all = await restore({ mode: 'all' });
+  assert.equal(all.title, '把「ch1」還原成直播？', 'no title: the ID');
+  assert.deepEqual([all.warning, all.destructive], ['', false], 'a keep-all channel keeps its history');
+  assert.deepEqual(plain(all.body), ['頻道會重新開始擷取直播，已錄下的片段不會刪除。']);
+  const none = await restore(null);
+  assert.deepEqual(plain([none.warning, none.destructive, none.body]), ['', false, plain(all.body)], 'a status without history reads as today');
+
+  const limited = await restore({ mode: 'limited', max_age_seconds: 3600 });
+  assert.equal(limited.destructive, true);
+  assert.equal(limited.warning, '這個頻道設定為「有上限」：還原後超過上限的舊片段會被刪除，無法復原。');
+  assert.deepEqual(plain(limited.body), ['頻道會重新開始擷取直播。'], 'no promise that recordings are kept');
+
+  // The page cannot see store.cleanup, so a window's warning stays conditional.
+  const win = await restore({ mode: 'window' });
+  assert.deepEqual(plain(win.body), ['頻道會重新開始擷取直播。'], 'no promise that recordings are kept');
+  assert.match(win.warning, /on_expire.*重新啟動後較舊的片段會立即刪除，無法復原/);
+  assert.doesNotMatch(win.warning, /保留所有片段/, 'the retired checkbox is not named');
+});
+
+// ── History ─────────────────────────────────────────────────────────────────
+
+test('the form offers inherit, all, limited and window, with the limits under limited alone', () => {
+  const html = fs.readFileSync(`${__dirname}/static/admin/index.html`, 'utf8');
+  const fields = templateHTML(html, 'channelFieldsTpl');
+  assert.equal(/name="keep_all_segments"/.test(html), false, 'the retired checkbox is gone');
+  const select = fields.match(/<select name="history"[^>]*>([\s\S]*?)<\/select>/);
+  assert.ok(select, 'a history select');
+  const options = [...select[1].matchAll(/<option value="([^"]*)">([^<]*)<\/option>/g)].map(m => [m[1], m[2]]);
+  assert.deepEqual(options, [['', '依 gateway 預設'], ['all', '全部保留'], ['limited', '有上限'], ['window', '只保留滑動視窗']]);
+  const limits = fields.match(/data-role="history-limits"[^>]*>([\s\S]*?)<span class="hint">([^<]*)<\/span>/);
+  assert.ok(limits, 'a limits block');
+  assert.match(limits[1], /<label>最長保存時間<[\s\S]*name="history_max_age"[^>]*placeholder="例如 168h"/);
+  assert.match(limits[1], /<label>容量上限<[\s\S]*name="history_max_bytes"[^>]*placeholder="例如 500GiB"/);
+  assert.equal(limits[2], '超過保存時間或容量（先到者為準）的舊片段會被刪除；直播視窗內的片段一律保留。');
+  assert.match(fields, /data-role="history-limits" hidden/, 'hidden until limited is chosen');
+});
+
+test('the history limits are shown and sent for limited alone', () => {
+  const show = history => channelForm.fieldVisibility({ source_type: 'dash', key_mode: 'passthrough', history })['history-limits'];
+  assert.deepEqual(['', 'all', 'window', 'limited'].map(show), [false, false, false, true]);
+
+  const body = (history, prefix = 'add') => plain(channelForm.channelBody({
+    source_type: 'dash', source_url: 'https://o.example/x', history,
+    history_max_age: '168h', history_max_bytes: '500GiB', fetch_headers: [], license_headers: [],
+  }, { keepEmptyHeaders: prefix === 'edit' }));
+  for (const prefix of ['add', 'edit']) {
+    for (const history of ['', 'all', 'window']) {
+      const b = body(history, prefix);
+      assert.equal('history_max_age' in b || 'history_max_bytes' in b, false, `${prefix} ${history || 'inherit'}: hidden limits were sent`);
+    }
+    const limited = body('limited', prefix);
+    assert.deepEqual([limited.history, limited.history_max_age, limited.history_max_bytes], ['limited', '168h', '500GiB']);
+  }
+  // An edit names an inherited history with an empty one, so that it can go back.
+  assert.equal(body('', 'edit').history, '');
+  assert.equal('history' in body('', 'add'), false, 'an add leaves inherit out');
+});
+
+test('the edit form fills and shows the history fields, and only a changed history restarts', () => {
+  const h = formsDom({
+    config: { title: 'T', history: 'limited', history_max_age: '168h' },
+    restartFields: ['history', 'history_max_age', 'history_max_bytes'],
+  });
+  const form = h.node('editForm'), limits = h.node('editHistoryLimits'), note = h.node('editRestartNote');
+  h.ctx.openEdit('a');
+  assert.deepEqual([form.elements.history.value, form.elements.history_max_age.value, form.elements.history_max_bytes.value], ['limited', '168h', '']);
+  assert.equal(limits.hidden, false, 'limited shows its limits');
+  assert.deepEqual([form.elements.history_max_age.disabled, form.elements.history_max_bytes.disabled], [false, false]);
+  assert.equal(note.hidden, true, 'a config that leaves a limit out matches an empty input');
+
+  form.elements.history.value = 'window';
+  form.listeners.change();
+  h.node('editHistory').listeners.change();
+  assert.equal(limits.hidden, true);
+  assert.deepEqual([form.elements.history_max_age.disabled, form.elements.history_max_bytes.disabled], [true, true], 'hidden limits are disabled, so the form does not send them');
+  assert.equal(note.hidden, false);
+  assert.match(note.textContent, /片段保留.*已變更/);
+  h.ctx.closeEdit();
+
+  const inherits = formsDom({ config: { title: 'T' }, restartFields: ['history'] });
+  inherits.ctx.openEdit('a');
+  assert.equal(inherits.node('editForm').elements.history.value, '');
+  assert.equal(inherits.node('editHistoryLimits').hidden, true);
+  assert.equal(inherits.node('editRestartNote').hidden, true, 'no history in the config is the empty choice');
+});
+
+test('the first history option names the gateway default, once the disk answer has it', () => {
+  const label = def => channelForm.historyDefaultLabel(def);
+  assert.equal(label(null), '依 gateway 預設', 'before the answer, or when it failed');
+  assert.equal(label({ history: 'all', history_max_age: '', history_max_bytes: '' }), '依 gateway 預設（全部保留）');
+  assert.equal(label({ history: 'window' }), '依 gateway 預設（只保留滑動視窗）');
+  assert.equal(label({ history: 'limited', history_max_age: '168h', history_max_bytes: '500GiB' }), '依 gateway 預設（上限 168h・500GiB）');
+  assert.equal(label({ history: 'limited', history_max_age: '', history_max_bytes: '1GiB' }), '依 gateway 預設（上限 1GiB）');
+
+  const h = formsDom();
+  h.ctx.setHistoryDefault(named('historyDefault', { history: 'window', history_max_age: '', history_max_bytes: '' }));
+  for (const prefix of ['add', 'edit']) {
+    assert.equal(h.node(`${prefix}History`).options[0].textContent, '依 gateway 預設（只保留滑動視窗）');
+  }
+});
+
+test('the card says what history the channel runs under, one limit alone shown alone', () => {
+  const line = history => view(diskStatus({ history })).historyLine;
+  assert.deepEqual(line({ mode: 'all' }), { text: '全部保留' });
+  assert.deepEqual(line({ mode: 'window' }), { text: '滑動視窗' });
+  assert.deepEqual(line({ mode: 'limited', max_age_seconds: 7 * 86400, max_bytes: 500 * 2 ** 30 }), { text: '上限 7 天・500 GiB' });
+  assert.deepEqual(line({ mode: 'limited', max_age_seconds: 7 * 86400 }), { text: '上限 7 天' });
+  assert.deepEqual(line({ mode: 'limited', max_bytes: 500 * 2 ** 30 }), { text: '上限 500 GiB' });
+  assert.deepEqual(line({ mode: 'limited', max_age_seconds: 5400 }), { text: '上限 1 小時 30 分' });
+  assert.deepEqual(view(diskStatus()).historyLine, { text: '' }, 'a status without history writes nothing');
+
+  const html = fs.readFileSync(`${__dirname}/static/admin/index.html`, 'utf8');
+  assert.match(templateHTML(html, 'channelCardTpl'), /片段保留<\/span>\s*<span data-f="historyLine">/);
+});
+
+test('the restart preview and the error band label the history fields', () => {
+  assert.deepEqual(['history', 'history_max_age', 'history_max_bytes'].map(channelForm.fieldLabel), ['片段保留', '最長保存時間', '容量上限']);
+  for (const [field, code] of [['history', 'invalid_value'], ['history', 'required'], ['history_max_age', 'invalid_value'],
+    ['history_max_age', 'not_applicable'], ['history_max_bytes', 'invalid_value'], ['history_max_bytes', 'not_applicable']]) {
+    const e = channelForm.fieldError({ message: 'server words', code, field }, '無法儲存');
+    assert.equal(e.field, field);
+    assert.notEqual(e.note, 'server words', `${field}/${code} reads as text`);
+    assert.match(e.named, new RegExp(`請修正「${channelForm.fieldLabel(field)}」`));
+  }
 });
 
 test('the very first failed poll replaces the loading placeholder; later ones do not', async () => {

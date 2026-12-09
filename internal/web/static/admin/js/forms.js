@@ -1,10 +1,10 @@
 // The add form, the edit modal, and the header key/value editor.
 
 import * as api from './api.js';
-import { configFor, fillError, restartFieldsFor } from './cards.js';
+import { configFor, fillError, historyFor, restartFieldsFor } from './cards.js';
 import {
   CHECKBOXES, FormSession, channelBody, fieldError, fieldLabel, fieldVisibility,
-  keyModeDescription, parseKeyLines, restartFields, sourceURLPlaceholder,
+  historyDefaultLabel, keyModeDescription, parseKeyLines, restartFields, sourceURLPlaceholder,
 } from './channel-form.mjs';
 import { confirmAction } from './dialog.js';
 import * as fmt from './format.mjs';
@@ -92,6 +92,8 @@ function mountFields(form, prefix, { showRestart, editing = false }) {
     'key-mode-desc': `${prefix}KeyModeDesc`,
     'keys-field': `${prefix}KeysField`,
     'drm-section': `${prefix}DrmSection`,
+    'history': `${prefix}History`,
+    'history-limits': `${prefix}HistoryLimits`,
   };
   frag.querySelectorAll('[data-role]').forEach(el => {
     el.id = ids[el.dataset.role];
@@ -128,19 +130,24 @@ function applyVisibility(prefix) {
   const form = document.getElementById(`${prefix}Form`);
   const sourceType = form.elements['source_type'].value;
   const keyMode = form.elements['key_mode'].value;
-  const show = fieldVisibility({ source_type: sourceType, key_mode: keyMode });
+  const history = form.elements['history'].value;
+  const show = fieldVisibility({ source_type: sourceType, key_mode: keyMode, history });
   document.getElementById(`${prefix}SourceURL`).placeholder = sourceURLPlaceholder(sourceType);
   const drm = document.getElementById(`${prefix}DrmSection`);
   drm.hidden = !show['drm-section'];
   drm.querySelectorAll('input, select, textarea').forEach(el => { el.disabled = drm.hidden; });
   const keysField = document.getElementById(`${prefix}KeysField`);
   if (keysField) keysField.hidden = !show['keys-field'];
+  // Limits that do not apply are disabled too, so the form does not submit them.
+  const limits = document.getElementById(`${prefix}HistoryLimits`);
+  limits.hidden = !show['history-limits'];
+  limits.querySelectorAll('input').forEach(el => { el.disabled = limits.hidden; });
   const desc = document.getElementById(`${prefix}KeyModeDesc`);
   if (desc) desc.textContent = keyModeDescription(keyMode);
 }
 
 function bindVisibility(prefix) {
-  ['SourceType', 'KeyMode'].forEach(name => {
+  ['SourceType', 'KeyMode', 'History'].forEach(name => {
     document.getElementById(`${prefix}${name}`).addEventListener('change', () => applyVisibility(prefix));
   });
   applyVisibility(prefix);
@@ -310,7 +317,9 @@ export function openEdit(id) {
   });
   f.elements['source_type'].value = cfg.source_type;
   f.elements['key_mode'].value = cfg.key_mode;
-  f.elements['keep_all_segments'].checked = cfg.keep_all_segments;
+  f.elements['history'].value = cfg.history || '';
+  f.elements['history_max_age'].value = cfg.history_max_age || '';
+  f.elements['history_max_bytes'].value = cfg.history_max_bytes || '';
   f.elements['enable_playready'].checked = cfg.enable_playready;
   f.elements['enable_widevine'].checked = cfg.enable_widevine;
   f.elements['forward_client_ip'].checked = !!cfg.forward_client_ip;
@@ -367,6 +376,18 @@ function initEditModal() {
     } else {
       toastFailure('無法儲存', r.error);
     }
+  });
+}
+
+/**
+ * Writes what the gateway's default history is into the first option of both
+ * forms' history select (history_default of /admin/api/disk).
+ */
+export function setHistoryDefault(def) {
+  const label = historyDefaultLabel(def);
+  ['add', 'edit'].forEach(prefix => {
+    const select = document.getElementById(`${prefix}History`);
+    if (select && select.options && select.options[0]) select.options[0].textContent = label;
   });
 }
 
@@ -465,18 +486,25 @@ export async function transitionToVOD(id) {
 }
 
 export async function restoreToLive(id) {
-  const cfg = configFor(id);
-  // A keep-all channel resumes with its whole history; one that asked for the
-  // sliding window comes back with a window's worth, and the gateway may start
-  // deleting what falls out (channel.Manager.RestoreToLive).
-  const windowOnly = cfg && cfg.keep_all_segments === false;
+  // The channel comes back under the history its status reports: a channel
+  // that keeps everything resumes with all of it; a window resumes with a
+  // window's worth, and under store.cleanup on_expire (which this page cannot
+  // see) the gateway then deletes what falls out; a limited one is trimmed to
+  // its limits at once (channel.Manager.RestoreToLive).
+  const mode = (historyFor(id) || {}).mode;
+  const limited = mode === 'limited';
   const ok = await confirmAction({
     title: `把「${channelName(id)}」還原成直播？`,
-    body: ['頻道會重新開始擷取直播，已錄下的片段不會刪除。'],
-    warning: windowOnly
-      ? '這個頻道沒有勾選「保留所有片段」：還原後只會用到最近一段時間的片段；如果 gateway 設定成片段過期就清除（store.cleanup: on_expire），較舊的片段會開始被刪除。'
-      : '',
+    body: [mode === 'limited' || mode === 'window'
+      ? '頻道會重新開始擷取直播。'
+      : '頻道會重新開始擷取直播，已錄下的片段不會刪除。'],
+    warning: limited
+      ? '這個頻道設定為「有上限」：還原後超過上限的舊片段會被刪除，無法復原。'
+      : mode === 'window'
+        ? '這個頻道設定為「只保留滑動視窗」：還原後只會用到最近一段時間的片段；如果 gateway 設定成片段過期就清除（store.cleanup: on_expire），重新啟動後較舊的片段會立即刪除，無法復原。'
+        : '',
     confirmLabel: '還原成直播',
+    destructive: limited,
   });
   if (!ok) return;
   try {

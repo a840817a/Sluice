@@ -52,6 +52,21 @@ export function duration(totalSeconds) {
   return `${m} 分`;
 }
 
+/**
+ * A channel's resolved history (status.history) in words: 全部保留,
+ * 上限 7 天・500 GiB (one limit alone shows alone), 滑動視窗.
+ */
+export function historyText({ mode, max_age_seconds, max_bytes } = {}) {
+  if (mode === 'window') return '滑動視窗';
+  if (mode === 'limited') {
+    const limits = [];
+    if (max_age_seconds) limits.push(duration(max_age_seconds));
+    if (max_bytes) limits.push(bytes(max_bytes));
+    return `上限 ${limits.join('・')}`;
+  }
+  return '全部保留';
+}
+
 /** Percentage of a/b as an integer, clamped to 0..100. */
 export function pct(a, b) {
   const den = Number(b) || 0;
@@ -289,6 +304,12 @@ const ERROR_TEXT = {
   'source_type/strands_keys': '入庫時解密的頻道不能改來源類型：加密設定和 key 在建立時就固定了。要換來源類型，請刪除頻道後重新建立。',
   'key_mode/invalid_value': '加密內容處理的選項不正確。',
   'key_mode/fixed_at_creation': '加密內容處理在頻道建立後就不能更改。',
+  'history/invalid_value': '片段保留的選項不正確。',
+  'history/required': '「有上限」要填最長保存時間或容量上限，至少一項。',
+  'history_max_age/invalid_value': '最長保存時間的格式不正確：請用 168h、90m 這樣的時間長度（沒有「天」），不能是負數。',
+  'history_max_age/not_applicable': '只有「有上限」才能設定最長保存時間。',
+  'history_max_bytes/invalid_value': '容量上限的格式不正確：請用 500GiB、100MiB 這樣的大小。',
+  'history_max_bytes/not_applicable': '只有「有上限」才能設定容量上限。',
   'content_keys/not_applicable': '只有 DASH 來源選擇「入庫時解密」的頻道才能使用 content key。',
   'content_keys/required': '請輸入至少一組 content key（每行一組 kid:key）。',
   'content_keys/malformed_key': it => `第 ${it} 組 key 格式不正確：每行一組 kid:key，各 32 位十六進位。`,

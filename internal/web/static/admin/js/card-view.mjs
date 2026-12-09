@@ -166,6 +166,7 @@ export function cardView(id, cfg, status, exports) {
   progressView(set, status);
   exportProgressView(set, status.export);
   diskUsageView(set, status.disk);
+  set('historyLine', { text: status.history ? fmt.historyText(status.history) : '' });
   ingestHoldView(set, status.ingest_hold);
 
   const tracks = status.tracks || [];
