@@ -43,6 +43,11 @@ covers. The repository directory is still named `mpd` (the project's old name);
   the text tracks, so `testdata/tracks/gen` does.
 - A channel reports VOD before the transition writes its local playlists, so a
   test that hashes the whole channel directory right after VOD races them.
+- `internal/web/player_test.cjs` fakes Shaka with `Player`. For audio tests
+  `avStream(player)` makes it keep audio tracks and variants as one model, as
+  Shaka 5.3.7 does: a load starts on the preferred language and an audio switch
+  keeps the playing height. Set `ignoresPreferredAudio` to test the correction
+  made after a load, `audioResetsHeight` for a Shaka that drops the height.
 - Admin UI logic is tested in `internal/web/admin_test.cjs` (`node --test`),
   which imports the `.mjs` modules. Its ref contract test checks the refs each
   view writes against the templates, and its `renderCards` test the refs the
