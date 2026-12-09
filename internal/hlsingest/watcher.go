@@ -159,6 +159,10 @@ type Watcher struct {
 	// Rather than trying to reconcile rewound segment numbers against what is
 	// already indexed, a reset starts a fresh period with fresh state.
 	period int
+	// writing is the period each poll target of the current Run writes to,
+	// keyed by AdaptationSet and RepID. Each moves to a new period on its own
+	// poll, so after an origin reset some may still write the old one.
+	writing map[string]int
 
 	// srcErrs holds each variant's current source error, keyed by RepID, so one
 	// variant's healthy poll cannot clear another's failure. The channel's
@@ -315,6 +319,29 @@ func (w *Watcher) PeriodID() string {
 	return fmt.Sprintf("%d", w.period)
 }
 
+// LowestWritingPeriod returns the lowest period number any poll target now
+// writes to: after an origin reset, a target that has not polled since still
+// writes the old period. Before any target has started polling it is the
+// current period.
+func (w *Watcher) LowestWritingPeriod() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	lowest := w.period
+	for _, p := range w.writing {
+		lowest = min(lowest, p)
+	}
+	return lowest
+}
+
+// noteWritingLocked records that poll target v now writes to period. Caller holds
+// w.mu.
+func (w *Watcher) noteWritingLocked(v variant, period int) {
+	if w.writing == nil {
+		w.writing = make(map[string]int)
+	}
+	w.writing[v.asID+"/"+v.RepID] = period
+}
+
 // Run discovers the source's variants and then polls each variant's media
 // playlist until the context is cancelled or every variant has ended.
 //
@@ -330,6 +357,7 @@ func (w *Watcher) Run(ctx context.Context) error {
 	w.mu.Lock()
 	variants := append([]variant(nil), w.variants...)
 	w.pollTargets = len(variants)
+	w.writing = make(map[string]int, len(variants))
 	w.endedTargets = make(map[string]bool, len(variants))
 	w.mu.Unlock()
 
@@ -562,6 +590,7 @@ type variantState struct {
 func (w *Watcher) newVariantState(v variant) *variantState {
 	w.mu.Lock()
 	st := &variantState{period: w.period}
+	w.noteWritingLocked(v, st.period)
 	w.mu.Unlock()
 
 	var maxSeg uint64
@@ -759,7 +788,7 @@ func (w *Watcher) enqueueNew(ctx context.Context, v variant, st *variantState, m
 			"current", m.MediaSequence,
 			"across_restart", acrossRestart,
 		)
-		st.period = w.resetPeriod(st.period)
+		st.period = w.resetPeriod(v, st.period)
 		st.lastSeq, st.ptsAccum, st.seen = 0, 0, false
 	}
 	if len(m.Segments) > 0 {
@@ -948,12 +977,13 @@ func (w *Watcher) buildTask(v variant, seg hlssrc.Segment, periodID string, star
 // window is involved. Bumping unconditionally would give video and audio
 // separate periods, and the synthesized MPD would then describe two periods
 // carrying one track each.
-func (w *Watcher) resetPeriod(current int) int {
+func (w *Watcher) resetPeriod(v variant, current int) int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if current == w.period {
 		w.period++
 	}
+	w.noteWritingLocked(v, w.period)
 	return w.period
 }
 

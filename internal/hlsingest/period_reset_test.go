@@ -115,3 +115,30 @@ func onlyKey(t *testing.T, m map[string]bool) string {
 	}
 	return ""
 }
+
+// After an origin reset each rendition moves to the new period on its own
+// poll; until the last one has, the old period is still written, and
+// LowestWritingPeriod says so. Before any rendition polls it is the current
+// period.
+func TestLowestWritingPeriodFollowsTheSlowestRendition(t *testing.T) {
+	w := newTestWatcher()
+	if got := w.LowestWritingPeriod(); got != 0 {
+		t.Fatalf("before any poll: %d, want 0", got)
+	}
+	video, audio := testVariant(), audioVariant()
+	vState, aState := w.newVariantState(video), w.newVariantState(audio)
+
+	w.enqueueNew(context.Background(), video, vState, mediaPlaylist(100, 3, 6.0))
+	w.enqueueNew(context.Background(), audio, aState, mediaPlaylist(100, 3, 6.0))
+	drain(w.broker)
+
+	w.enqueueNew(context.Background(), video, vState, mediaPlaylist(0, 3, 6.0))
+	if got := w.LowestWritingPeriod(); got != 0 {
+		t.Errorf("video moved, audio not yet: %d, want 0", got)
+	}
+	w.enqueueNew(context.Background(), audio, aState, mediaPlaylist(0, 3, 6.0))
+	if got := w.LowestWritingPeriod(); got != 1 {
+		t.Errorf("both moved: %d, want 1", got)
+	}
+	drain(w.broker)
+}
