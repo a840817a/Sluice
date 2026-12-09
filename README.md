@@ -541,7 +541,8 @@ twice or not at all until then.
     "resume_at_bytes": 4294967296,
     "since": "2026-12-08T10:15:00Z"
   },
-  "history_default": {"history": "all", "history_max_age": "", "history_max_bytes": ""}
+  "history_default": {"history": "all", "history_max_age": "", "history_max_bytes": ""},
+  "cleanup": "disabled"
 }
 ```
 
@@ -555,7 +556,8 @@ as the Exports a deleted channel left behind, sorted by name.
 [Low free space](#low-free-space): `state` is `ok`, `warn` or `held`, and `since` (when
 the state began) is left out while it is `ok`. A level that is off reports `0`, and
 `resume_at_bytes` (twice `stop_bytes`) is then `0` too. `history_default` is the
-`store` history block of [Bounded history](#bounded-history) as the config spells it.
+`store` history block of [Bounded history](#bounded-history) as the config spells it,
+and `cleanup` is `store.cleanup` (`disabled` when the config leaves it out).
 
 While a channel's ingest is held, its status (in both `GET /admin/api/channels` and
 `.../{channelID}/status`) has an `ingest_hold` object, and has none otherwise. Its
