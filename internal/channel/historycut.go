@@ -270,8 +270,9 @@ const segDurCapMedians = 4
 // jump of the clock between them is one huge duration and a rewind a
 // negative one, and an origin can declare a duration its media lacks: a
 // duration outside the believable range is not believed at all. Counting it
-// as 0 rather than as the cap never counts media that is not there; the
-// segment's real media is then not counted either, which keeps more.
+// as 0 rather than as the cap adds no media that is not there; the
+// segment's real media is then not counted either, which keeps more. A
+// duration inside the range is believed whatever the file holds.
 func segDurations(segs []cutSeg) []float64 {
 	dur := make([]float64, len(segs))
 	var positive []float64
