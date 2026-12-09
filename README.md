@@ -269,6 +269,11 @@ channel holds what the trim left.
 **Changing it.** A change to `history`, `history_max_age` or `history_max_bytes` restarts
 a running channel, except a VOD. The values are compared as parsed, so `60m` and `1h`, or
 inheriting and writing the default out, are no change. The admin page's channel form
+has no inherit choice: a new channel starts on the option the gateway default amounts to
+(its limits filled in), and the edit form of an inheriting channel shows the history it
+runs under; saving sends it explicitly, so the channel then keeps its own setting and no
+longer follows a later change of the default. Only while the page does not know the
+default yet does the select offer 「依 gateway 預設」, which sends no `history`. The form
 asks for confirmation before a change that deletes. Restoring a VOD to live starts a new
 run of the channel, so a restored `limited` channel starts trimming, and a restored
 `window` one under `on_expire` starts deleting what lies beyond its window.
