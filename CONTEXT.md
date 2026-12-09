@@ -34,6 +34,10 @@ _Avoid_: Output, manifest (for both protocols)
 A viewer's choice of how one channel plays in their browser: automatic, or one height the player keeps to through reconnects, Period changes and later visits to that channel.
 _Avoid_: Pinned track, fixed quality, ABR setting
 
+**Track preference**:
+A viewer's choice of which subtitle track plays, as a language and role, or none: remembered in their browser for every channel, not one. A channel that has a track in that language plays it, through reconnects, Period changes and later visits; on one that has none, subtitles stay off and the choice is kept for the next channel that has it. With no choice yet, nothing is shown, whatever the origin marks as default or forced.
+_Avoid_: Subtitle setting, caption preference, default track
+
 ## Timeline
 
 **Period**:
