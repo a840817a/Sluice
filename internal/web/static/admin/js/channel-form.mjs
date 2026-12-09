@@ -102,6 +102,22 @@ export function fieldVisibility({ source_type, key_mode, history }) {
   };
 }
 
+/**
+ * Which hints under the licence URLs show, by their data-role: one shows when
+ * its URL is filled in while its system's box is unticked, which the server
+ * saves but never signals in the manifest, and whose licence requests it
+ * refuses. A source without a DRM section has none. values holds what
+ * channelBody takes.
+ */
+export function drmHints(values) {
+  const drm = fieldVisibility(values)['drm-section'];
+  const unlit = (box, url) => drm && !values[box] && String(values[url] || '').trim() !== '';
+  return {
+    'playready-hint': unlit('enable_playready', 'playready_license_url'),
+    'widevine-hint': unlit('enable_widevine', 'widevine_license_url'),
+  };
+}
+
 // The fields of the history-limits block.
 const HISTORY_LIMITS = ['history_max_age', 'history_max_bytes'];
 

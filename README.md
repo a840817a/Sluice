@@ -618,7 +618,7 @@ Optional fields:
 | `key_mode` | `passthrough` (default) or `decrypt`. Set at creation only; an edit that names a different mode is rejected with 400. For DASH, see [DASH decrypt mode](#dash-decrypt-mode) |
 | `content_keys` | `["<32 hex KID>:<32 hex key>", …]`; DASH with `key_mode` `decrypt` only, at least one, one per KID. Admin responses show `content_key_ids` instead of the keys. An edit never changes them; add more with `POST /admin/api/channels/{id}/keys` and `{"content_keys":[…]}` (409 if a KID is already stored, nothing is added) |
 | `playready_license_url`, `widevine_license_url` | License servers |
-| `enable_playready`, `enable_widevine` | Whether the served manifest keeps that system's ContentProtection and the gateway proxies its licence requests. Both default to false, in a create and in an edit that leaves them out; the admin form's boxes start unticked |
+| `enable_playready`, `enable_widevine` | Whether the served manifest keeps that system's ContentProtection and the gateway proxies its licence requests. Both default to false, in a create and in an edit that leaves them out; the admin form's boxes start unticked, and it hints under a licence URL whose box is unticked (the URL is saved all the same) |
 | `fetch_headers` | `[{"name":…,"value":…}]` injected into every video request: manifest, playlist, segment, init and AES key |
 | `license_headers` | Same shape, injected into DRM license proxy requests |
 | `forward_client_ip` | Pass `X-Forwarded-For` to the license server |
