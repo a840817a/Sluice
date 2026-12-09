@@ -41,7 +41,7 @@ func WriteDurable(dest string, data []byte, mode os.FileMode) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("mkdir %s: %w", dir, err)
 	}
-	f, err := os.CreateTemp(dir, ".tmp-")
+	f, err := os.CreateTemp(dir, TempPrefix)
 	if err != nil {
 		return fmt.Errorf("create temp: %w", err)
 	}
