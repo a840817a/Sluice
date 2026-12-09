@@ -11,9 +11,9 @@
 
 const SECTION_TITLES = { text: '字幕' };
 const UNKNOWN_LANGUAGE = '未知語言';
-const ROLE_WORDS = { caption: '隱藏式字幕', commentary: '解說', description: '口述影像', dub: '配音' };
-const PLAIN_ROLES = new Set(['', 'subtitle', 'main']);
-const FORCED_ROLES = new Set(['forced', 'forced-subtitle']);
+const ROLE_WORDS = { caption: '隱藏式字幕', captions: '隱藏式字幕', commentary: '解說', description: '口述影像', dub: '配音' };
+const PLAIN_ROLES = new Set(['', 'subtitle', 'subtitles', 'main']);
+const FORCED_ROLES = new Set(['forced', 'forced-subtitle', 'forced_subtitle']);
 
 // A language tag as BCP 47 writes it: HLS playlists come back as zh-HANT.
 function canonical(language) {

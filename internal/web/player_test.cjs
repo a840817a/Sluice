@@ -2312,6 +2312,20 @@ test('a track is named by its language in Traditional Chinese, with what the ori
   assert.equal(await nameOf(textTrack(1, 'xx')), 'xx');
 });
 
+test('the underscore and plural spellings of a role or kind are named like the ones with a hyphen or in the singular', async () => {
+  assert.equal(await nameOf(textTrack(1, 'en', { roles: ['forced_subtitle'] })), '英文（強制）');
+  assert.equal(await nameOf(textTrack(1, 'en', { roles: [], kind: 'forced_subtitle' })), '英文（強制）');
+  assert.equal(await nameOf(textTrack(1, 'en', { roles: ['forced-subtitle', 'forced_subtitle'] })), '英文（強制）', 'said once');
+  assert.equal(await nameOf(textTrack(1, 'en', { roles: [], kind: 'captions' })), '英文（隱藏式字幕）');
+  assert.equal(await nameOf(textTrack(1, 'en', { roles: ['captions'] })), '英文（隱藏式字幕）');
+  assert.equal(await nameOf(textTrack(1, 'en', { roles: [], kind: 'subtitles' })), '英文');
+  assert.equal(await nameOf(textTrack(1, 'en', { roles: ['subtitles'], kind: 'subtitles' })), '英文');
+  const { wantOf, matchText } = await tracksModule;
+  assert.deepEqual(wantOf(textTrack(1, 'en', { roles: ['forced_subtitle'] })), { language: 'en', role: 'forced' });
+  const forced = textTrack(1, 'en', { roles: ['forced_subtitle'] }), plain = textTrack(2, 'en');
+  assert.equal(matchText([forced, plain], { language: 'en', role: 'caption' }).id, 2, 'a forced track is not the first choice');
+});
+
 test('tracks whose names come out the same are numbered in order, and the others are not', async () => {
   assert.deepEqual(await namesOf(textTrack(1, 'ja'), textTrack(2, 'en'), textTrack(3, 'ja')), ['日文 1', '英文', '日文 2']);
   assert.deepEqual(await namesOf(textTrack(1, 'ja'), textTrack(2, 'ja', { roles: ['commentary'] })), ['日文', '日文（解說）']);
