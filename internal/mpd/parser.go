@@ -219,11 +219,22 @@ type ParsedSegmentBase struct {
 	InitRange                 string // byte range of the init (moov) segment, e.g. "0-698"
 }
 
+// statesAddressing reports that r has a SegmentTemplate, SegmentList or
+// SegmentBase of its own. It then inherits from its AdaptationSet only
+// attributes of the kinds it states: the AdaptationSet's element of another
+// kind does not displace it.
+func (r *ParsedRepresentation) statesAddressing() bool {
+	return r.SegTemplate != nil || r.SegList != nil || r.SegBase != nil
+}
+
 // effectiveTemplate returns a merged SegmentTemplate: rep-level fields take
 // precedence, but any zero-value fields fall back to the AdaptationSet level.
 // This handles the common pattern where timescale sits on the AdaptationSet
 // but media/initialization sit on each Representation.
 func (r *ParsedRepresentation) effectiveTemplate(parent *ParsedAdaptationSet) *ParsedSegmentTemplate {
+	if r.SegTemplate == nil && r.statesAddressing() {
+		return nil
+	}
 	return mergeTemplate(r.SegTemplate, parent.SegTemplate)
 }
 
@@ -266,6 +277,9 @@ func mergeTemplate(child, parent *ParsedSegmentTemplate) *ParsedSegmentTemplate 
 // otherwise the AS-level one. Rep-level addressing inherits absent timing
 // attributes from its parent.
 func (r *ParsedRepresentation) effectiveSegmentList(parent *ParsedAdaptationSet) *ParsedSegmentList {
+	if r.SegList == nil && r.statesAddressing() {
+		return nil
+	}
 	return mergeSegmentList(r.SegList, parent.SegList)
 }
 
@@ -292,6 +306,9 @@ func mergeSegmentList(child, parent *ParsedSegmentList) *ParsedSegmentList {
 // otherwise the AS-level one. Rep-level addressing inherits absent timing
 // attributes from its parent.
 func (r *ParsedRepresentation) effectiveSegmentBase(parent *ParsedAdaptationSet) *ParsedSegmentBase {
+	if r.SegBase == nil && r.statesAddressing() {
+		return nil
+	}
 	return mergeSegmentBase(r.SegBase, parent.SegBase)
 }
 
