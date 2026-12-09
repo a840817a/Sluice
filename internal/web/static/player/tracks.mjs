@@ -236,7 +236,6 @@ export function matchText(tracks, want) {
   const candidates = matchTier(tracks, want);
   return candidates.find(t => !isForced(t)) || candidates[0] || null;
 }
-export const matchAudio = matchText;
 
 // ── The menu ────────────────────────────────────────────────────────────────
 

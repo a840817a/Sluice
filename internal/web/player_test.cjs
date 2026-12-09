@@ -2587,8 +2587,8 @@ test('the audio half of the Track preference is the track language and role, and
 });
 
 test('a remembered audio choice means the track with its language and role, else its language, else its base language, in any case', async () => {
-  const { matchAudio } = await tracksModule;
-  const find = (tracks, language, role = '') => { const m = matchAudio(tracks, { language, role }); return m ? tracks.indexOf(m) : null; };
+  const { matchText } = await tracksModule;
+  const find = (tracks, language, role = '') => { const m = matchText(tracks, { language, role }); return m ? tracks.indexOf(m) : null; };
   const enMain = audioTrack('en', { roles: ['main'] }), ja = audioTrack('ja', { roles: ['alternate'] }), enCom = audioTrack('en', { roles: ['commentary'] });
   const tracks = [enMain, ja, enCom];
   // The role tells the two English tracks apart, whatever the order.
