@@ -55,6 +55,13 @@ type ParsedPeriod struct {
 	BaseURL        string   // primary <BaseURL>
 	AltBaseURLs    []string // fallback <BaseURL> elements (index 1+)
 	AdaptationSets []*ParsedAdaptationSet
+
+	// The addressing the Period itself declares, which its AdaptationSets
+	// inherit (they already hold the result, in their own SegTemplate,
+	// SegList and SegBase).
+	SegTemplate *ParsedSegmentTemplate
+	SegList     *ParsedSegmentList
+	SegBase     *ParsedSegmentBase
 }
 
 // Accessibility is one <Accessibility> descriptor of an AdaptationSet.
@@ -80,11 +87,14 @@ type ParsedAdaptationSet struct {
 	ParsedContentProtections []ParsedContentProtection
 	Representations          []*ParsedRepresentation
 
-	// Effective SegmentTemplate (may be inherited from AdaptationSet level)
+	// Effective SegmentTemplate: the AdaptationSet's own, with the attributes
+	// it does not state taken from the Period's.
 	SegTemplate *ParsedSegmentTemplate
-	// SegList is non-nil when the AdaptationSet uses <SegmentList>.
+	// SegList is non-nil when the AdaptationSet or its Period has a
+	// <SegmentList>, merged the same way.
 	SegList *ParsedSegmentList
-	// SegBase is non-nil when the AdaptationSet uses <SegmentBase>.
+	// SegBase is non-nil when the AdaptationSet or its Period has a
+	// <SegmentBase>, merged the same way.
 	SegBase *ParsedSegmentBase
 }
 
@@ -213,34 +223,40 @@ type ParsedSegmentBase struct {
 // This handles the common pattern where timescale sits on the AdaptationSet
 // but media/initialization sit on each Representation.
 func (r *ParsedRepresentation) effectiveTemplate(parent *ParsedAdaptationSet) *ParsedSegmentTemplate {
-	if r.SegTemplate == nil {
-		return parent.SegTemplate
+	return mergeTemplate(r.SegTemplate, parent.SegTemplate)
+}
+
+// mergeTemplate is child with every attribute it does not state, and its
+// SegmentTimeline if it has none, taken from parent. Either may be nil. The
+// default @timescale is not applied here (see Addressing).
+func mergeTemplate(child, parent *ParsedSegmentTemplate) *ParsedSegmentTemplate {
+	if child == nil {
+		return parent
 	}
-	if parent.SegTemplate == nil {
-		return r.SegTemplate
+	if parent == nil {
+		return child
 	}
-	// Merge: start with a copy of the rep-level template then fill zeros from parent.
-	merged := *r.SegTemplate
+	merged := *child
 	if !merged.presentationTimeOffsetSet && merged.PresentationTimeOffset == 0 {
-		merged.PresentationTimeOffset = parent.SegTemplate.PresentationTimeOffset
+		merged.PresentationTimeOffset = parent.PresentationTimeOffset
 	}
 	if merged.Timescale == 0 {
-		merged.Timescale = parent.SegTemplate.Timescale
+		merged.Timescale = parent.Timescale
 	}
 	if merged.Duration == 0 {
-		merged.Duration = parent.SegTemplate.Duration
+		merged.Duration = parent.Duration
 	}
 	if !merged.startNumberSet {
-		merged.StartNumber = parent.SegTemplate.StartNumber
+		merged.StartNumber = parent.StartNumber
 	}
 	if merged.Media == "" {
-		merged.Media = parent.SegTemplate.Media
+		merged.Media = parent.Media
 	}
 	if merged.Init == "" {
-		merged.Init = parent.SegTemplate.Init
+		merged.Init = parent.Init
 	}
 	if len(merged.Timeline) == 0 {
-		merged.Timeline = parent.SegTemplate.Timeline
+		merged.Timeline = parent.Timeline
 	}
 	return &merged
 }
@@ -249,18 +265,24 @@ func (r *ParsedRepresentation) effectiveTemplate(parent *ParsedAdaptationSet) *P
 // otherwise the AS-level one. Rep-level addressing inherits absent timing
 // attributes from its parent.
 func (r *ParsedRepresentation) effectiveSegmentList(parent *ParsedAdaptationSet) *ParsedSegmentList {
-	if r.SegList == nil {
-		return parent.SegList
+	return mergeSegmentList(r.SegList, parent.SegList)
+}
+
+// mergeSegmentList is child, with the timescale and presentationTimeOffset
+// it does not state taken from parent. Either may be nil.
+func mergeSegmentList(child, parent *ParsedSegmentList) *ParsedSegmentList {
+	if child == nil {
+		return parent
 	}
-	if parent.SegList == nil {
-		return r.SegList
+	if parent == nil {
+		return child
 	}
-	merged := *r.SegList
+	merged := *child
 	if merged.Timescale == 0 {
-		merged.Timescale = parent.SegList.Timescale
+		merged.Timescale = parent.Timescale
 	}
 	if !merged.presentationTimeOffsetSet && merged.PresentationTimeOffset == 0 {
-		merged.PresentationTimeOffset = parent.SegList.PresentationTimeOffset
+		merged.PresentationTimeOffset = parent.PresentationTimeOffset
 	}
 	return &merged
 }
@@ -269,18 +291,24 @@ func (r *ParsedRepresentation) effectiveSegmentList(parent *ParsedAdaptationSet)
 // otherwise the AS-level one. Rep-level addressing inherits absent timing
 // attributes from its parent.
 func (r *ParsedRepresentation) effectiveSegmentBase(parent *ParsedAdaptationSet) *ParsedSegmentBase {
-	if r.SegBase == nil {
-		return parent.SegBase
+	return mergeSegmentBase(r.SegBase, parent.SegBase)
+}
+
+// mergeSegmentBase is child, with the timescale and presentationTimeOffset
+// it does not state taken from parent. Either may be nil.
+func mergeSegmentBase(child, parent *ParsedSegmentBase) *ParsedSegmentBase {
+	if child == nil {
+		return parent
 	}
-	if parent.SegBase == nil {
-		return r.SegBase
+	if parent == nil {
+		return child
 	}
-	merged := *r.SegBase
+	merged := *child
 	if merged.Timescale == 0 {
-		merged.Timescale = parent.SegBase.Timescale
+		merged.Timescale = parent.Timescale
 	}
 	if !merged.presentationTimeOffsetSet && merged.PresentationTimeOffset == 0 {
-		merged.PresentationTimeOffset = parent.SegBase.PresentationTimeOffset
+		merged.PresentationTimeOffset = parent.PresentationTimeOffset
 	}
 	return &merged
 }
@@ -364,7 +392,10 @@ type extMPD struct {
 }
 
 type extPeriod struct {
-	AdaptationSets []extAS `xml:"AdaptationSet"`
+	SegTemplate    *gompeg.SegmentTemplate `xml:"SegmentTemplate"`
+	SegList        *extSegmentList         `xml:"SegmentList"`
+	SegBase        *extSegmentBase         `xml:"SegmentBase"`
+	AdaptationSets []extAS                 `xml:"AdaptationSet"`
 }
 
 type extAS struct {
@@ -552,6 +583,14 @@ func parsePeriod(rp *gompeg.Period, rawCPs []rawASCPs, asIdx *int, ext *extPerio
 		}
 	}
 
+	if ext != nil {
+		if ext.SegTemplate != nil {
+			pp.SegTemplate = parseSegmentTemplate(ext.SegTemplate)
+		}
+		pp.SegList = convertSegmentList(ext.SegList)
+		pp.SegBase = convertSegmentBase(ext.SegBase)
+	}
+
 	for i, as := range rp.AdaptationSets {
 		var myCPs rawASCPs
 		if *asIdx < len(rawCPs) {
@@ -566,6 +605,9 @@ func parsePeriod(rp *gompeg.Period, rawCPs []rawASCPs, asIdx *int, ext *extPerio
 		if err != nil {
 			return nil, err
 		}
+		pas.SegTemplate = mergeTemplate(pas.SegTemplate, pp.SegTemplate)
+		pas.SegList = mergeSegmentList(pas.SegList, pp.SegList)
+		pas.SegBase = mergeSegmentBase(pas.SegBase, pp.SegBase)
 		pp.AdaptationSets = append(pp.AdaptationSets, pas)
 	}
 	return pp, nil
