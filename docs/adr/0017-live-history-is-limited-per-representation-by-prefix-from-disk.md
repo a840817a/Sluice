@@ -18,7 +18,7 @@ A period the origin still lists (DASH: in the last MPD this runtime accepted; HL
 
 ## The byte rule and the disk figure
 
-`history_max_bytes` acts on the channel's `disk.data_bytes` less the decrypt conversion's staging directory, and only on a walk that began after the trimmer's last deleting step. A walk sets the figure it found and so overwrites the sizes reported lost while it ran; counting such a walk would trim twice for the same bytes. After each deleting step the trimmer asks for a new walk and the byte rule waits for it; with no walk yet it does not act. The age rule does not wait. If the excess lies inside the live window the trimmer deletes all it may and the channel is `over_limit`.
+`history_max_bytes` acts on the channel's `disk.data_bytes` less the decrypt conversion's staging directory: the last walk's figure, moved by every segment written and removed since. Every deletion of a segment reports its size lost, so passes in a row at the limit each cut only what was stored in between and ask for no walk. A walk sets the figure it found, so a loss reported while it measured may be overwritten by a count that still includes the file; the tracker marks such a walk `Overlapped`, and also a figure for which a walk was requested (something changed behind the meters, such as the conversion's swap). The byte rule does not act on an overlapped figure, nor before a first walk, and asks for one walk then. A new trimmer starts by asking for one, since the rebuild that started its runtime removes temp files without reporting them. The age rule does not wait. If the excess lies inside the live window the trimmer deletes all it may and the channel is `over_limit`.
 
 ## No coupling with the low-space hold
 
