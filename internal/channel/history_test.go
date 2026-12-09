@@ -90,11 +90,61 @@ func TestEffectiveHistory(t *testing.T) {
 			t.Errorf("got %+v, want a bare window", got)
 		}
 	})
-	t.Run("an unparsable own value falls back to the default", func(t *testing.T) {
-		if got := (Config{History: "bogus"}).EffectiveHistory(def); got != def {
-			t.Errorf("got %+v, want the default", got)
-		}
-	})
+	// A value nobody can read never resolves to a mode that deletes, whatever
+	// the default is.
+	window, err := gocfg.ParseHistory("store.", gocfg.HistoryConfig{History: gocfg.HistoryWindow})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, d := range map[string]gocfg.HistoryConfig{"limited": def, "window": window} {
+		t.Run("an unparsable own value is all under a "+name+" default", func(t *testing.T) {
+			for _, c := range []Config{
+				{History: "bogus"},
+				{History: "limited", HistoryMaxAge: "7d"},
+				{History: "limited", HistoryMaxBytes: "lots"},
+				{History: "window", HistoryMaxAge: "1h"},
+			} {
+				if got := c.EffectiveHistory(d); got != (gocfg.HistoryConfig{History: gocfg.HistoryAll}) {
+					t.Errorf("%+v: got %+v, want all with no limits", c, got)
+				}
+			}
+		})
+	}
+}
+
+// A channel whose stored history does not parse runs as all, and its launch
+// warns, naming the channel.
+func TestUnparsableStoredHistoryRunsAsAllAndWarns(t *testing.T) {
+	for _, mode := range []gocfg.HistoryMode{gocfg.HistoryLimited, gocfg.HistoryWindow} {
+		t.Run(string(mode), func(t *testing.T) {
+			var logs lockedBuffer
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			t.Cleanup(func() { slog.SetDefault(prev) })
+
+			gw := configForTest(t)
+			h, err := gocfg.ParseHistory("store.", gocfg.HistoryConfig{History: mode, MaxAge: map[bool]string{true: "1h"}[mode == gocfg.HistoryLimited]})
+			if err != nil {
+				t.Fatal(err)
+			}
+			gw.Store.HistoryConfig = h
+			m := newTestManager(t, gw)
+			t.Cleanup(m.StopAll)
+			cfg := deadChannel()
+			cfg.History, cfg.HistoryMaxAge = "limited", "7d"
+			rt, err := m.startForTest(context.Background(), "odd", cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rt.history.History != gocfg.HistoryAll || rt.history.MaxAgeDuration != 0 {
+				t.Errorf("runtime history %+v, want all", rt.history)
+			}
+			out := logs.String()
+			if !strings.Contains(out, "level=WARN") || !strings.Contains(out, "does not parse") || !strings.Contains(out, "id=odd") {
+				t.Errorf("no warning naming the channel:\n%s", out)
+			}
+		})
+	}
 }
 
 // Each history field is its own restart rule, compared parsed.

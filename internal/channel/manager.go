@@ -615,6 +615,10 @@ func (m *Manager) Presentations() *presentation.Generator { return m.presentatio
 // whether that is its own or the gateway's, so a default changed under
 // inheriting channels is visible in the log.
 func logHistory(id string, cfg Config, h gocfg.HistoryConfig) {
+	if err := cfg.historyUnparsable(); err != nil {
+		slog.Warn("channel's stored history does not parse; it keeps all its history until the setting is fixed",
+			"id", id, "err", err)
+	}
 	slog.Info("channel history", "id", id, "history", string(h.History),
 		"max_age", h.MaxAge, "max_bytes", h.MaxBytes, "inherited", cfg.History == "")
 }

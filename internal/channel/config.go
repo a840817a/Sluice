@@ -162,14 +162,25 @@ func (c Config) historyConfig() gocfg.HistoryConfig {
 // values parsed. It never mixes the two: a channel that sets a mode owns its
 // limits, and one that sets none owns nothing. A channel value that does not
 // parse (validation keeps one out of the store, a hand-edited file could
-// not) falls back to def.
+// not) is all: a value nobody can read must never resolve to a mode that
+// deletes, as def might. The launch log warns of it (historyUnparsable).
 func (c Config) EffectiveHistory(def gocfg.HistoryConfig) gocfg.HistoryConfig {
 	if c.History == "" {
 		return def
 	}
 	h, err := gocfg.ParseHistory("", c.historyConfig())
 	if err != nil {
-		return def
+		return gocfg.HistoryConfig{History: gocfg.HistoryAll}
 	}
 	return h
+}
+
+// historyUnparsable is why the channel's own history values do not parse,
+// or nil when they do or it sets none.
+func (c Config) historyUnparsable() error {
+	if c.History == "" {
+		return nil
+	}
+	_, err := gocfg.ParseHistory("", c.historyConfig())
+	return err
 }
