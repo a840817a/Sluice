@@ -8,7 +8,7 @@ const ACTIONS = {
   arrowleft: 'back', j: 'back',
   arrowright: 'forward', l: 'forward',
   arrowup: 'louder', arrowdown: 'quieter',
-  m: 'mute', f: 'fullscreen', i: 'pip', escape: 'closeMenu',
+  m: 'mute', f: 'fullscreen', i: 'pip', c: 'subtitles', escape: 'closeMenu',
 };
 const ARROWS = new Set(['arrowleft', 'arrowright', 'arrowup', 'arrowdown']);
 const SEEKS = new Set(['back', 'forward']);

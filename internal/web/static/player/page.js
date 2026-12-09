@@ -42,6 +42,9 @@ const volWrap    = document.getElementById('vol-wrap');
 const qualBtn    = document.getElementById('qual-btn');
 const qualBadge  = document.getElementById('qual-badge');
 const qualMenu   = document.getElementById('qual-menu');
+const trkWrap    = document.getElementById('trk-wrap');
+const trkBtn     = document.getElementById('trk-btn');
+const trkMenu    = document.getElementById('trk-menu');
 const btnFs      = document.getElementById('btn-fs');
 const btnPip     = document.getElementById('btn-pip');
 const icoPipEnter = document.getElementById('ico-pip-enter');
@@ -143,9 +146,12 @@ function renderPlaybackEvent(event) {
     case 'quality':
       renderQuality(event.view);
       break;
+    case 'tracks':
+      renderTracks(event.view);
+      break;
     case 'recovering':
       hideError();
-      setQualityMenuOpen(false);
+      closeAllMenus();
       volWrap.classList.remove('popup');
       break;
     case 'progress':
@@ -190,6 +196,9 @@ function hideError() {
   errorDetail.textContent = '';
 }
 
+// The Track preference is one value for every channel.
+const TRACKS_KEY = 'sluice.player.tracks';
+
 // Reading the property can itself throw (storage blocked), and then there is
 // simply no saved preference.
 function qualityStorage() {
@@ -209,6 +218,7 @@ async function init() {
     player, video, source: playbackSource, onEvent: renderPlaybackEvent,
     context: { dragging: () => dragging, hidden: videoHidden },
     quality: { storage: qualityStorage(), key: `sluice.player.quality.${channelID}` },
+    tracks: { storage: qualityStorage(), key: TRACKS_KEY },
   });
   video.addEventListener('volumechange', refreshVolumeUI);
   document.addEventListener('visibilitychange', () => playback.visibilityChanged());
@@ -221,6 +231,7 @@ async function init() {
 // ── Auto-hide controls + cursor ───────────────────────────────────────────
 function showControls(lock) {
   overlay.classList.remove('hidden');
+  wrap.classList.add('cues-up');
   wrap.style.cursor = '';
   clearTimeout(hideTimer);
   if (!lock && !video.paused) {
@@ -232,10 +243,11 @@ function hideControls() {
   // In PiP the page shows no video, so the controls have nothing to get out of the way of.
   if (video.paused || inPip()) return;
   // An open menu or a mouse resting on a bar means the viewer is using the controls.
-  if (qualMenu.classList.contains('open') || volWrap.classList.contains('popup')) return;
+  if (anyMenuOpen() || volWrap.classList.contains('popup')) return;
   if (mouseOnBar) return;
   if (tabbedIntoControls && overlay.contains(document.activeElement)) return;
   overlay.classList.add('hidden');
+  wrap.classList.remove('cues-up');
   wrap.style.cursor = 'none';
 }
 
@@ -331,8 +343,8 @@ const surfaceTaps = createSurfaceTaps({
 function handleSurfaceClick(e) {
   const target = e.target instanceof Element ? e.target : null;
   if (isInteractiveTarget(target)) return;
-  if (qualMenu.classList.contains('open')) {
-    setQualityMenuOpen(false);
+  if (anyMenuOpen()) {
+    closeAllMenus();
     return;
   }
   if (volWrap.classList.contains('popup')) {
@@ -632,40 +644,152 @@ function setUnmuteHintVisible(visible) {
   unmuteHint.hidden = !visible;
 }
 
+// ── Popup menus ───────────────────────────────────────────────────────────
+// The quality menu and the tracks menu are radio menus above their buttons:
+// rows are .qi buttons with role menuitemradio, however a menu groups them.
+// One is open at a time. They behave alike with the mouse and the keyboard.
+const popupMenus = [];
+
+function createPopupMenu({ button, menu }) {
+  const rows = () => Array.from(menu.querySelectorAll('.qi'));
+  const checkedRow = () => rows().find(el => el.classList.contains('active')) || rows()[0] || null;
+
+  function moveFocus(delta) {
+    const all = rows();
+    if (!all.length) return;
+    const current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const index = Math.max(0, all.indexOf(current));
+    all[(index + delta + all.length) % all.length].focus();
+  }
+
+  const popup = {
+    menu, rows, checkedRow,
+    isOpen: () => menu.classList.contains('open'),
+    setOpen(open, opts = {}) {
+      const { focusActive = false, restoreFocus = false } = opts;
+      const wasOpen = popup.isOpen();
+      if (open) for (const other of popupMenus) if (other !== popup) other.setOpen(false);
+      menu.classList.toggle('open', open);
+      // hideControls skipped the controls while the menu was open; start the timer over.
+      if (wasOpen && !open) showControls(false);
+      button.setAttribute('aria-expanded', String(open));
+      menu.setAttribute('aria-hidden', String(!open));
+      if (open && focusActive) {
+        requestAnimationFrame(() => {
+          const target = checkedRow();
+          if (target) target.focus();
+        });
+      } else if (!open && restoreFocus) {
+        button.focus();
+      }
+    },
+    // A row's own keys.
+    handleKeydown(e) {
+      switch (e.key) {
+        case 'ArrowDown':
+          e.preventDefault();
+          moveFocus(1);
+          break;
+        case 'ArrowUp':
+          e.preventDefault();
+          moveFocus(-1);
+          break;
+        case 'Home':
+          e.preventDefault();
+          rows()[0]?.focus();
+          break;
+        case 'End': {
+          e.preventDefault();
+          const all = rows();
+          all[all.length - 1]?.focus();
+          break;
+        }
+        case 'Escape':
+          e.preventDefault();
+          popup.setOpen(false, { restoreFocus: true });
+          break;
+        case 'Tab':
+          popup.setOpen(false);
+          break;
+      }
+    },
+    // A row that chooses something with onChoose and closes the menu.
+    makeRow(label, onChoose) {
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.className = 'qi';
+      el.setAttribute('role', 'menuitemradio');
+      el.setAttribute('aria-checked', 'false');
+      const name = document.createElement('span');
+      name.textContent = label;
+      const check = document.createElement('span');
+      check.className = 'ck';
+      check.textContent = '✓';
+      el.append(name, check);
+      el.addEventListener('keydown', popup.handleKeydown);
+      el.addEventListener('click', () => {
+        onChoose();
+        popup.setOpen(false, { restoreFocus: true });
+      });
+      return el;
+    },
+    // Shows which row is checked: the label, the mark and the one tab stop.
+    markRows(items) {
+      let stop = true;
+      rows().forEach((el, i) => {
+        const item = items[i];
+        el.firstElementChild.textContent = item.label;
+        el.classList.toggle('active', item.checked);
+        el.setAttribute('aria-checked', item.checked ? 'true' : 'false');
+        el.tabIndex = item.checked && stop ? 0 : -1;
+        if (item.checked) stop = false;
+      });
+    },
+  };
+
+  button.addEventListener('click', e => {
+    e.stopPropagation();
+    popup.setOpen(!popup.isOpen(), { focusActive: true });
+  });
+  button.addEventListener('keydown', e => {
+    // Space opens the menu for a viewer who walked here with Tab; after a mouse
+    // click on the button it is the player's, like on every other button.
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || (e.key === ' ' && tabbedIntoControls)) {
+      e.preventDefault();
+      popup.setOpen(true, { focusActive: true });
+    } else if (e.key === 'Escape') {
+      popup.setOpen(false);
+    }
+  });
+  document.addEventListener('click', () => popup.setOpen(false));
+  menu.addEventListener('click', e => e.stopPropagation());
+  popupMenus.push(popup);
+  return popup;
+}
+
+function anyMenuOpen() { return popupMenus.some(popup => popup.isOpen()); }
+function closeAllMenus() { for (const popup of popupMenus) popup.setOpen(false); }
+
 // ── Quality selector ──────────────────────────────────────────────────────
 // The rules live in playback's Quality preference; the page draws the view it
 // emits. The buttons are rebuilt only when the list of heights changes, so
 // keyboard focus inside the open menu survives an update that offers the same.
+const qualityMenu = createPopupMenu({ button: qualBtn, menu: qualMenu });
+
 function makeQI(label, height) {
-  const el = document.createElement('button');
-  el.type = 'button';
-  el.className = 'qi';
-  el.setAttribute('role', 'menuitemradio');
-  el.setAttribute('aria-checked', 'false');
+  const el = qualityMenu.makeRow(label, () => playback.chooseQuality(height));
   if (height !== null) el.dataset.height = String(height);
-  el.innerHTML = `<span>${label}</span><span class="ck">✓</span>`;
-  el.addEventListener('keydown', handleQualityMenuKeydown);
-  el.addEventListener('click', () => {
-    playback.chooseQuality(height);
-    setQualityMenuOpen(false, { restoreFocus: true });
-  });
   return el;
 }
 
 function renderQuality(view) {
   const heights = view.items.map(item => item.height);
-  const rendered = qualityItems().map(el => el.dataset.height ? Number(el.dataset.height) : null);
+  const rendered = qualityMenu.rows().map(el => el.dataset.height ? Number(el.dataset.height) : null);
   if (heights.length !== rendered.length || heights.some((h, i) => h !== rendered[i])) {
     qualMenu.innerHTML = '';
     for (const item of view.items) qualMenu.appendChild(makeQI(item.label, item.height));
   }
-  qualityItems().forEach((el, i) => {
-    const item = view.items[i];
-    el.firstElementChild.textContent = item.label;
-    el.classList.toggle('active', item.checked);
-    el.setAttribute('aria-checked', item.checked ? 'true' : 'false');
-    el.tabIndex = item.checked ? 0 : -1;
-  });
+  qualityMenu.markRows(view.items);
   // The button is a gear with the playing height as a badge; the words for it
   // live in its aria-label and on the menu's Auto item.
   qualBadge.textContent = view.badge;
@@ -673,86 +797,45 @@ function renderQuality(view) {
   qualBtn.setAttribute('aria-label', view.buttonLabel);
 }
 
-function qualityItems() {
-  return Array.from(qualMenu.querySelectorAll('.qi'));
-}
+// ── Subtitles and tracks ──────────────────────────────────────────────────
+// One button and one menu for the tracks the viewer can choose; each section
+// of the view is a group of rows. Playback owns the choice and its rules. The
+// rows are rebuilt only when the sections or their tracks change.
+const tracksMenu = createPopupMenu({ button: trkBtn, menu: trkMenu });
+const CHOOSE_TRACK = { text: id => playback.chooseText(id) };
 
-function activeQualityItem() {
-  return qualityItems().find(el => el.classList.contains('active')) || qualityItems()[0] || null;
-}
-
-function setQualityMenuOpen(open, opts = {}) {
-  const { focusActive = false, restoreFocus = false } = opts;
-  const wasOpen = qualMenu.classList.contains('open');
-  qualMenu.classList.toggle('open', open);
-  // hideControls skipped the controls while the menu was open; start the timer over.
-  if (wasOpen && !open) showControls(false);
-  qualBtn.setAttribute('aria-expanded', String(open));
-  qualMenu.setAttribute('aria-hidden', String(!open));
-  if (open && focusActive) {
-    requestAnimationFrame(() => {
-      const target = activeQualityItem();
-      if (target) target.focus();
-    });
-  } else if (!open && restoreFocus) {
-    qualBtn.focus();
+function renderTracks(view) {
+  const shape = JSON.stringify(view.sections.map(section => [section.key, section.items.map(item => item.id)]));
+  const hadFocus = trkMenu.contains(document.activeElement);
+  trkWrap.style.display = view.sections.length ? '' : 'none';
+  if (!view.sections.length) {
+    tracksMenu.setOpen(false);
+    trkMenu.innerHTML = '';
+    trkMenu.dataset.shape = '';
+    // The focus was on a row of a menu that is gone.
+    if (hadFocus) qualBtn.focus();
+    return;
   }
-}
-
-function moveQualityFocus(delta) {
-  const items = qualityItems();
-  if (!items.length) return;
-  const current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  const index = Math.max(0, items.indexOf(current));
-  items[(index + delta + items.length) % items.length].focus();
-}
-
-function handleQualityMenuKeydown(e) {
-  switch (e.key) {
-    case 'ArrowDown':
-      e.preventDefault();
-      moveQualityFocus(1);
-      break;
-    case 'ArrowUp':
-      e.preventDefault();
-      moveQualityFocus(-1);
-      break;
-    case 'Home':
-      e.preventDefault();
-      qualityItems()[0]?.focus();
-      break;
-    case 'End': {
-      e.preventDefault();
-      const items = qualityItems();
-      items[items.length - 1]?.focus();
-      break;
+  if (trkMenu.dataset.shape !== shape) {
+    trkMenu.dataset.shape = shape;
+    trkMenu.innerHTML = '';
+    for (const section of view.sections) {
+      const group = document.createElement('div');
+      group.className = 'pgroup';
+      group.setAttribute('role', 'group');
+      group.setAttribute('aria-label', section.title);
+      const heading = document.createElement('div');
+      heading.className = 'mh';
+      heading.setAttribute('aria-hidden', 'true');
+      heading.textContent = section.title;
+      group.appendChild(heading);
+      for (const item of section.items) group.appendChild(tracksMenu.makeRow(item.label, () => CHOOSE_TRACK[section.key](item.id)));
+      trkMenu.appendChild(group);
     }
-    case 'Escape':
-      e.preventDefault();
-      setQualityMenuOpen(false, { restoreFocus: true });
-      break;
-    case 'Tab':
-      setQualityMenuOpen(false);
-      break;
   }
+  tracksMenu.markRows(view.sections.flatMap(section => section.items));
+  if (hadFocus) tracksMenu.checkedRow()?.focus();
 }
-
-qualBtn.addEventListener('click', e => {
-  e.stopPropagation();
-  setQualityMenuOpen(!qualMenu.classList.contains('open'), { focusActive: true });
-});
-qualBtn.addEventListener('keydown', e => {
-  // Space opens the menu for a viewer who walked here with Tab; after a mouse
-  // click on the button it is the player's, like on every other button.
-  if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || (e.key === ' ' && tabbedIntoControls)) {
-    e.preventDefault();
-    setQualityMenuOpen(true, { focusActive: true });
-  } else if (e.key === 'Escape') {
-    setQualityMenuOpen(false);
-  }
-});
-document.addEventListener('click', () => setQualityMenuOpen(false));
-qualMenu.addEventListener('click', e => e.stopPropagation());
 
 // ── Fullscreen ────────────────────────────────────────────────────────────
 function fullscreenElement() {
@@ -947,7 +1030,8 @@ const SHORTCUT_ACTIONS = {
   mute() { setMuted(!video.muted); showControls(false); },
   fullscreen() { toggleFullscreen(); },
   pip() { togglePip(); },
-  closeMenu() { setQualityMenuOpen(false); },
+  subtitles() { if (playback) playback.toggleText(); showControls(false); },
+  closeMenu() { closeAllMenus(); },
   seekTo(tenths) {
     seekToFraction(tenths / 10);
     showControls(false);
@@ -960,7 +1044,7 @@ function keyboardFocus(target) {
   return {
     tag: el ? el.tagName : '', type: el ? el.type : '',
     editable: !!el && el.isContentEditable,
-    tabbed: tabbedIntoControls, menuItem: !!el && qualMenu.contains(el),
+    tabbed: tabbedIntoControls, menuItem: !!el && popupMenus.some(popup => popup.menu.contains(el)),
   };
 }
 
