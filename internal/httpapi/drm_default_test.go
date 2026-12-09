@@ -182,3 +182,28 @@ func TestAdminUIEditOfAnHLSChannelKeepsItsDRMSwitches(t *testing.T) {
 		}
 	}
 }
+
+// The same edit keeps the rest of the DRM section too: the form sends the
+// licence servers, headers and forward_client_ip as the channel has them.
+func TestAdminUIEditOfAnHLSChannelKeepsItsLicenceSettings(t *testing.T) {
+	f := newFixture(t)
+	const src = "http://127.0.0.1:1/master.m3u8"
+	headers := []ch.Header{{Name: "X-Licence", Value: "secret"}}
+	f.createChannel("hls", ch.Config{SourceType: ch.SourceHLS, SourceURL: src, Enabled: true,
+		PlayReadyLicenseURL: "http://127.0.0.1:1/pr", WidevineLicenseURL: "http://127.0.0.1:1/wv",
+		LicenseHeaders: headers, ForwardClientIP: true})
+	// What channelBody sends for it (admin_test.cjs pins that side).
+	body := map[string]any{"title": "renamed", "source_type": "hls", "key_mode": "passthrough", "source_url": src,
+		"history": "", "enabled": true, "fetch_headers": []any{},
+		"playready_license_url": "http://127.0.0.1:1/pr", "widevine_license_url": "http://127.0.0.1:1/wv",
+		"license_headers": []any{map[string]any{"name": "X-Licence", "value": "secret"}}, "forward_client_ip": true}
+	if w := f.admin(http.MethodPut, "/admin/api/channels/hls", body); w.Code != http.StatusOK {
+		t.Fatalf("PUT: %d %s", w.Code, w.Body)
+	}
+	stored, _ := f.store.Get("hls")
+	if stored.Title != "renamed" || stored.PlayReadyLicenseURL != "http://127.0.0.1:1/pr" ||
+		stored.WidevineLicenseURL != "http://127.0.0.1:1/wv" || !slices.Equal(stored.LicenseHeaders, headers) || !stored.ForwardClientIP {
+		t.Errorf("after the edit: title %q, %q, %q, %v, forward %v; want them as created",
+			stored.Title, stored.PlayReadyLicenseURL, stored.WidevineLicenseURL, stored.LicenseHeaders, stored.ForwardClientIP)
+	}
+}

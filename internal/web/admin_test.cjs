@@ -318,6 +318,14 @@ function formsDom({ FormData, config = {}, restartFields = [], history = null, p
   }
   const fragment = { querySelectorAll: () => [], querySelector: () => ({ hidden: true, remove() {} }) };
   add('channelFieldsTpl', { content: { cloneNode: () => fragment } });
+  // A header row, as loadHeaders stamps it. The fake lists no rows back, so a
+  // header the body carries came from the stored config, not from the form.
+  const row = () => {
+    const r = fakeEl(), parts = { '.hdr-name': fakeEl('input'), '.hdr-value': fakeEl('input'), '.btn-remove': fakeEl('button') };
+    r.querySelector = sel => parts[sel] || null;
+    return r;
+  };
+  add('headerRowTpl', { content: { cloneNode: () => ({ querySelector: () => row() }) } });
   const document = Object.assign(Object.create(page.document), { getElementById: id => nodes.get(id) || null, createElement: fakeEl });
   const cards = domHarness('cards.js', { document, imports: cardsImports });
   // The api's answer is given by the type the names file gives the call, and
@@ -877,6 +885,46 @@ test('saving the edit form of an HLS channel sends the switches it was loaded wi
     assert.deepEqual([body.enable_playready, body.enable_widevine], [on, on]);
     h.calls[0].resolve({}); await saved;
   }
+});
+
+// The same goes for the rest of the DRM section: an HLS edit cannot see the
+// licence URLs, headers or forward-client-IP box, so it sends them as stored
+// rather than leaving them out, which would clear them.
+const STORED_DRM = {
+  enable_playready: true, enable_widevine: false,
+  playready_license_url: 'https://pr.example/license', widevine_license_url: 'https://wv.example/license',
+  license_headers: [{ name: 'X-Licence', value: 'secret' }], forward_client_ip: true,
+};
+const DRM_REST = ['playready_license_url', 'widevine_license_url', 'license_headers', 'forward_client_ip'];
+
+test('an edit of an HLS channel sends its stored licence URLs, headers and forward_client_ip', () => {
+  const values = type => ({ source_type: type, source_url: 'https://origin.example/x', fetch_headers: [], license_headers: [] });
+  const hls = channelForm.channelBody(values('hls'), { keepEmptyHeaders: true, stored: STORED_DRM });
+  assert.deepEqual(DRM_REST.map(k => hls[k]), DRM_REST.map(k => STORED_DRM[k]));
+  // Nothing stored: nothing sent, and an empty list or URL is nothing.
+  for (const stored of [{}, { playready_license_url: '', widevine_license_url: '', license_headers: [] }]) {
+    const none = channelForm.channelBody(values('hls'), { keepEmptyHeaders: true, stored });
+    for (const k of ['playready_license_url', 'widevine_license_url', 'license_headers']) assert.equal(k in none, false, `sent ${k}`);
+    assert.equal('forward_client_ip' in none, false);
+  }
+  // A DASH edit sends what the form says, whatever is stored; an HLS create has no stored channel.
+  const dash = channelForm.channelBody({ ...values('dash'), playready_license_url: 'https://new.example', forward_client_ip: false },
+    { keepEmptyHeaders: true, stored: STORED_DRM });
+  assert.deepEqual([dash.playready_license_url, dash.forward_client_ip, 'widevine_license_url' in dash, 'license_headers' in dash],
+    ['https://new.example', false, false, true]);
+  assert.deepEqual(dash.license_headers, []);
+  const create = channelForm.channelBody(values('hls'), { keepEmptyHeaders: false });
+  for (const k of DRM_REST) assert.equal(k in create, false, `an HLS create sent ${k}`);
+});
+
+test('saving the edit form of an HLS channel sends the licence settings it was loaded with', async () => {
+  const FormData = class { constructor(f) { this.f = f; } entries() { return Object.entries(this.f.elements).filter(([, e]) => !e.disabled && typeof e.value === 'string').map(([k, e]) => [k, e.value]); } };
+  const h = formsDom({ FormData, config: { source_type: 'hls', key_mode: 'passthrough', source_url: 'https://origin.example/x.m3u8', ...STORED_DRM } });
+  h.ctx.openEdit('a');
+  const saved = h.submit('editForm');
+  const body = h.calls[0].args[1];
+  assert.deepEqual(DRM_REST.map(k => body[k]), DRM_REST.map(k => STORED_DRM[k]));
+  h.calls[0].resolve({}); await saved;
 });
 
 test('create form sends content keys as a list, only for dash decrypt', () => {
