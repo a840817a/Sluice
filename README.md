@@ -250,8 +250,10 @@ modification time ages. For the byte limit the guard is the live window alone.
 **What it never deletes.** The live window. Any channel that is not Live (static
 ingesting, transitioning, VOD, VOD failed), and a DASH channel before it has accepted an
 MPD. A period the origin still lists keeps its `init.mp4`, its `segments.jsonl` and its
-newest segment in each Representation; a period the origin no longer lists is removed
-whole: its segments, inits, sidecars and then its empty directories. Nothing else in the
+newest segment in each Representation, and so does one it omits whose newest segment
+is no older than the oldest listed period's (an MPD from a lagging edge may omit the
+current period); any other period the origin no longer lists is removed whole: its
+segments, inits, sidecars and then its empty directories. Nothing else in the
 channel directory is touched: `origin.mpd` (the channel's and each period's),
 `decrypt.json`, `keys.json`, `hls-source.json`, the Exports and the VOD's files stay.
 

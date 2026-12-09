@@ -13,6 +13,7 @@ import (
 
 	"github.com/a840817a/sluice/internal/diskusage"
 	"github.com/a840817a/sluice/internal/index"
+	"github.com/a840817a/sluice/internal/store"
 )
 
 // countingUsage is the real tracker, counting the walks asked for.
@@ -248,5 +249,88 @@ func TestHistoryWholePeriodReportsItsTempFilesLost(t *testing.T) {
 	defer rec.mu.Unlock()
 	if !slices.Contains(rec.sizes, 777) {
 		t.Errorf("lost sizes %v lack the temp file's 777", rec.sizes)
+	}
+}
+
+// staleListingRun writes period p0 (files 2 h old) and the current period
+// p1 (1 h old), 100 segments of 2 s each, starts ch under cfg with the live
+// window at 0, accepts an MPD listing periods and runs one pass (after a
+// walk, for a byte limit made 40 positions short of the media). It returns
+// what p0 and p1 hold of each Representation, failing if p1 lost its init.
+func staleListingRun(t *testing.T, age string, bytesShort bool, periods ...string) (p0, p1 [][]uint64) {
+	t.Helper()
+	gw := trimGateway(t)
+	gw.Window.Depth = 0
+	dir := gw.Store.DataDir
+	for _, r := range dashTrimReps {
+		writeTrimSegments(t, dir, "ch", "p0", r, 0, 99, 2, trimBase.Add(-2*time.Hour))
+		writeTrimSegments(t, dir, "ch", "p1", r, 0, 99, 2, trimBase.Add(-time.Hour))
+	}
+	limit := ""
+	if bytesShort {
+		probe := newTestManager(t, gw)
+		probe.usage.Walk("ch")
+		// Room for the origin MPD the accept saves.
+		limit = strconv.FormatInt(mediaBytes(t, probe)+8192-40*1250, 10) + "B"
+	}
+	m := newTestManager(t, gw)
+	defer m.StopAll()
+	rt := trimTestChannel(t, m, "ch", limitedDASH(age, limit))
+	acceptMPD(t, rt, periods...)
+	m.usage.Walk("ch")
+	mustPass(t, rt)
+	for _, r := range dashTrimReps {
+		p0 = append(p0, heldNumbers(rt, "p0", r.asID, r.repID))
+		p1 = append(p1, heldNumbers(rt, "p1", r.asID, r.repID))
+		loc := r.loc(dir, "ch", "p1")
+		if r.ext != store.ExtVTT {
+			if _, err := os.Stat(loc.InitPath()); err != nil {
+				t.Errorf("listing %v: p1 %s lost its init: %v", periods, r.repID, err)
+			}
+		}
+		if _, err := os.Stat(loc.SidecarPath()); err != nil {
+			t.Errorf("listing %v: p1 %s lost its sidecar: %v", periods, r.repID, err)
+		}
+	}
+	return p0, p1
+}
+
+// An MPD from a lagging edge that lists only the period before the current
+// one does not make the current period "unlisted and oldest": its files are
+// newer than the listed period's, so it loses nothing it would not lose
+// listed, under the age rule and under the byte rule, and never goes whole.
+func TestHistoryStaleListingKeepsTheCurrentPeriod(t *testing.T) {
+	for _, rule := range []struct {
+		name  string
+		age   string
+		bytes bool
+	}{{"age", "150s", false}, {"bytes", "", true}} {
+		t.Run(rule.name, func(t *testing.T) {
+			_, listed := staleListingRun(t, rule.age, rule.bytes, "p0", "p1")
+			_, stale := staleListingRun(t, rule.age, rule.bytes, "p0")
+			for x, r := range dashTrimReps {
+				if len(stale[x]) == 0 {
+					t.Errorf("%s: the current period was emptied by a stale listing", r.repID)
+					continue
+				}
+				if len(listed[x]) == 0 || stale[x][0] > listed[x][0] {
+					t.Errorf("%s: p1 keeps %v under a stale listing, %v when listed", r.repID, short(stale[x]), short(listed[x]))
+				}
+			}
+		})
+	}
+}
+
+// Promoting a period never costs the listed periods more than the listing
+// alone would: under the stale listing [p0] the age rule could not tell
+// whether p1 is newer media or an old period with fresh files, so p0 keeps
+// what it keeps as the newest listed period, its newest 150 s, rather than
+// only its newest segment.
+func TestHistoryPromotedPeriodCostsTheListedNothing(t *testing.T) {
+	p0, _ := staleListingRun(t, "150s", false, "p0")
+	for x, r := range dashTrimReps {
+		if !slices.Equal(p0[x], span(25, 99)) {
+			t.Errorf("p0 %s holds %v, want 25..99", r.repID, short(p0[x]))
+		}
 	}
 }

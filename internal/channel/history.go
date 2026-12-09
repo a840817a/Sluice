@@ -224,11 +224,18 @@ type trimRep struct {
 
 // trimPeriod is one period of the index.
 type trimPeriod struct {
-	id     string
+	id string
+	// listed is whether planCut takes the period as listed: the origin
+	// lists it, or it is promoted.
 	listed bool
-	reps   []trimRep
+	// promoted is whether the origin does not list it but its newest file
+	// is no older than the newest of the oldest listed period with files
+	// (or no listed period has files): a stale listing may omit the
+	// current period, which must not then go as the oldest.
+	promoted bool
+	reps     []trimRep
 	// newest is the modification time of its newest segment file, which
-	// orders unlisted periods.
+	// orders unlisted and promoted periods.
 	newest time.Time
 }
 
@@ -252,7 +259,7 @@ func (h *historyTrimmer) pass(ctx context.Context) error {
 		return nil
 	}
 	excess, byteRule := h.byteExcess()
-	periods, err := h.gather(ctx, listing)
+	periods, asListed, err := h.gather(ctx, listing)
 	if err != nil || len(periods) == 0 {
 		return err
 	}
@@ -271,11 +278,11 @@ func (h *historyTrimmer) pass(ctx context.Context) error {
 	if err := h.stat(ctx, periods, in, excess > 0); err != nil {
 		return err
 	}
-	plan, rule := planCut(in), "age"
+	plan, rule := planBoth(in, periods, asListed), "age"
 	if excess > 0 {
 		byAge := planned(plan)
 		in.Excess = excess
-		plan = planCut(in)
+		plan = planBoth(in, periods, asListed)
 		switch {
 		case byAge == 0:
 			rule = "bytes"
@@ -293,6 +300,34 @@ func (h *historyTrimmer) pass(ctx context.Context) error {
 			"periods_removed", res.periods, "rule", res.rule)
 	}
 	return err
+}
+
+// planBoth is planCut of in, the periods in gather's order. With promoted
+// periods it also plans the order the origin's listing gives, asListed
+// (indexes into periods, promoted periods unlisted and oldest by mtime),
+// and keeps per Representation the shorter prefix: whichever order is
+// wrong, neither its oldest listed period nor a promoted one loses more
+// than the other order allows.
+func planBoth(in cutInput, periods []*trimPeriod, asListed []int) cutPlan {
+	plan := planCut(in)
+	if asListed == nil {
+		return plan
+	}
+	alt := in
+	alt.Periods = make([]cutPeriod, len(asListed))
+	for k, p := range asListed {
+		alt.Periods[k] = in.Periods[p]
+		alt.Periods[k].Listed = !periods[p].promoted
+	}
+	other := planCut(alt)
+	for k, p := range asListed {
+		pc := &plan.Periods[p]
+		for x := range pc.Delete {
+			pc.Delete[x] = min(pc.Delete[x], other.Periods[k].Delete[x])
+		}
+		pc.Whole = pc.Whole && other.Periods[k].Whole
+	}
+	return plan
 }
 
 // planned is how many segments plan deletes.
@@ -355,10 +390,15 @@ func (h *historyTrimmer) setOverLimit(over bool) {
 // gather reads the index and the disk into periods in timeline order:
 // unlisted periods first, ordered by the age of their newest segment file
 // (period IDs say nothing about age), then the listed ones in the origin's
-// order. Segment files the index lacks join a Representation the index holds
-// as untimed. Nothing is stat'ed yet but each period's newest file. It
-// checks ctx before each Representation, so Stop never waits on a long plan.
-func (h *historyTrimmer) gather(ctx context.Context, listing historyListing) ([]*trimPeriod, error) {
+// order, then the promoted ones by the age of their newest file. A period
+// the origin does not list is promoted unless its newest file is older than
+// the newest of the oldest listed period that has files. asListed is nil
+// with no promoted period; else it is the order the listing alone gives
+// (every unlisted period first, by mtime), as indexes into periods. Segment
+// files the index lacks join a Representation the index holds as untimed.
+// Nothing is stat'ed yet but each period's newest file. It checks ctx before
+// each Representation, so Stop never waits on a long plan.
+func (h *historyTrimmer) gather(ctx context.Context, listing historyListing) (periods []*trimPeriod, asListed []int, err error) {
 	type held struct {
 		ref index.RepRef
 		rep *index.RepresentationState
@@ -378,18 +418,16 @@ func (h *historyTrimmer) gather(ctx context.Context, listing historyListing) ([]
 		tp := &trimPeriod{id: id, listed: listing.has(id)}
 		for _, r := range reps {
 			if err := ctx.Err(); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			tp.reps = append(tp.reps, h.gatherRep(r.ref, r.rep))
+		}
+		if tp.newest, err = h.newestFile(ctx, tp); err != nil {
+			return nil, nil, err
 		}
 		if tp.listed {
 			listed = append(listed, tp)
 		} else {
-			newest, err := h.newestFile(ctx, tp)
-			if err != nil {
-				return nil, err
-			}
-			tp.newest = newest
 			unlisted = append(unlisted, tp)
 		}
 	}
@@ -407,7 +445,34 @@ func (h *historyTrimmer) gather(ctx context.Context, listing historyListing) ([]
 	slices.SortFunc(listed, func(a, b *trimPeriod) int {
 		return slices.Index(listing.order, a.id) - slices.Index(listing.order, b.id)
 	})
-	return append(unlisted, listed...), nil
+	var bound time.Time
+	for _, tp := range listed {
+		if !tp.newest.IsZero() {
+			bound = tp.newest
+			break
+		}
+	}
+	var older, promoted []*trimPeriod
+	for _, tp := range unlisted {
+		if !bound.IsZero() && tp.newest.Before(bound) {
+			older = append(older, tp)
+		} else {
+			tp.listed, tp.promoted = true, true
+			promoted = append(promoted, tp)
+		}
+	}
+	periods = slices.Concat(older, listed, promoted)
+	if len(promoted) == 0 {
+		return periods, nil, nil
+	}
+	at := make(map[*trimPeriod]int, len(periods))
+	for i, tp := range periods {
+		at[tp] = i
+	}
+	for _, tp := range slices.Concat(unlisted, listed) {
+		asListed = append(asListed, at[tp])
+	}
+	return periods, asListed, nil
 }
 
 // compareNumeric orders decimal IDs by value and anything else after them,
