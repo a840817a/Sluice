@@ -447,8 +447,9 @@ func (c *channelIngest) Join(ctx context.Context) bool {
 }
 
 // launchIngest starts the channel's goroutines: its ingest — the fetch pool,
-// the processor, and the supervisor that keeps the source running — and the
-// watch for a finished origin, which lives as long as the source does.
+// the processor, and the supervisor that keeps the source running — the
+// watch for a finished origin, which lives as long as the source does, and a
+// limited channel's history trimmer, which lives as long as the runtime.
 //
 // Every goroutine is counted in rt.wg, which is what lets Stop join them rather
 // than merely cancel them — see Stop for why that matters.
@@ -460,6 +461,10 @@ func (m *Manager) launchIngest(sourceCtx, poolCtx, processorCtx context.Context,
 	)
 	rt.wg.Add(1)
 	go func() { defer rt.wg.Done(); m.awaitStaticOrigin(sourceCtx, rt) }()
+	if rt.trimmer != nil {
+		rt.wg.Add(1)
+		go func() { defer rt.wg.Done(); rt.trimmer.run(processorCtx) }()
+	}
 }
 
 // staticOriginPollInterval is how often a running channel is asked whether

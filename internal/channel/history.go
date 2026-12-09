@@ -1,0 +1,782 @@
+package channel
+
+// The trimmer of a channel whose history is limited: it deletes the oldest
+// segments of each Representation once they are older than history_max_age
+// or the channel's media is over history_max_bytes.
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"io/fs"
+	"log/slog"
+	"math"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+
+	gocfg "github.com/a840817a/sluice/internal/config"
+	"github.com/a840817a/sluice/internal/diskusage"
+	"github.com/a840817a/sluice/internal/index"
+	"github.com/a840817a/sluice/internal/pipeline"
+	"github.com/a840817a/sluice/internal/store"
+)
+
+// historyPassInterval is how often a trimmer plans a pass.
+const historyPassInterval = time.Minute
+
+// historyStepFiles is how many segment files one step deletes at most. A
+// step holds the channel's processor, and so its ingest, while it runs.
+const historyStepFiles = 2000
+
+// historyUsage is what the trimmer reads of the disk usage tracker: the last
+// walk of the channel's directory, and a way to ask for a new one.
+type historyUsage interface {
+	Measured(name string) (diskusage.Measured, bool)
+	Request(name string)
+}
+
+// historyListing is what the origin lists now. order is the listed periods
+// in timeline order; ok is false while the trimmer must not run at all (a
+// DASH channel before its runtime accepted an MPD).
+type historyListing struct {
+	order []string
+	ok    bool
+}
+
+func (l historyListing) has(id string) bool { return slices.Contains(l.order, id) }
+
+// historyTrimmer deletes the oldest stored segments of one Live runtime of a
+// channel whose resolved history is limited (planCut decides what). It is the
+// only owner of that deletion, beside the mode machine and the low-space
+// hold (ADR-0015).
+//
+// Lifetime: Manager.start builds one for a Live runtime of a limited channel;
+// launchIngest runs it in rt.wg on the lifecycle context. It ends when that
+// context ends, when the channel leaves Live (it never comes back within one
+// runtime: a channel restored to live gets a new runtime, and so a new
+// trimmer), or when the processor has stopped.
+//
+// A pass plans with no lock held and then applies the plan in steps, each on
+// the processor's goroutine (Processor.Exclusive), so nothing the processor
+// writes or removes changes during a step. A step checks the mode first, so a
+// VOD transition claimed between two steps stops the pass; the transition
+// then joins the processor, which waits for a step that already started.
+type historyTrimmer struct {
+	id      string
+	dataDir string
+	hist    gocfg.HistoryConfig
+	// floor is the live window's span: no Representation loses its newest
+	// floor of media.
+	floor time.Duration
+
+	ci        *index.ChannelIndex
+	mode      func() ChannelMode
+	listing   func() historyListing
+	exclusive func(ctx context.Context, fn func() error) error
+	// trimmed tells the withheld registry of a DASH decrypt channel that
+	// history was trimmed; nil for every other channel.
+	trimmed func(retainedSince func(periodID string) (float64, bool))
+	usage   historyUsage
+	lost    func(size int64)
+
+	// now reads the clock that ages segment files; tests replace it. The
+	// byte rule's walk check reads the real clock, which the tracker uses.
+	now   func() time.Time
+	lstat func(string) (fs.FileInfo, error)
+	// removeFiles is store.RemoveFiles; tests watch what it is given.
+	removeFiles func(paths []string, lost func(size int64))
+	// stepFiles is historyStepFiles; tests lower it.
+	stepFiles int
+	interval  time.Duration
+
+	// passMu keeps passes apart; it guards the fields below it.
+	passMu sync.Mutex
+	// lastStep is when the last step that deleted something ended, on the
+	// real clock. A walk that began before it does not count that step.
+	lastStep time.Time
+	// walkAsked is whether a walk was asked for since the last fresh one.
+	walkAsked bool
+
+	mu           sync.Mutex
+	trimmedFiles int64
+	trimmedBytes int64
+	lastTrimmed  time.Time
+	overLimit    bool
+}
+
+// newHistoryTrimmer returns the trimmer of rt, a Live runtime of a channel
+// whose resolved history is limited, or nil for any other runtime.
+func (m *Manager) newHistoryTrimmer(rt *channelRuntime) *historyTrimmer {
+	if rt.history.History != gocfg.HistoryLimited || rt.processor == nil {
+		return nil
+	}
+	floor := index.Window{Depth: m.gwCfg.Window.Depth, SafeEdge: m.gwCfg.Window.SafeEdgeBuffer}.Span()
+	h := &historyTrimmer{
+		id:          rt.ID,
+		dataDir:     m.gwCfg.Store.DataDir,
+		hist:        rt.history,
+		floor:       floor,
+		ci:          rt.liveIndex,
+		mode:        rt.Mode,
+		listing:     rt.historyListing,
+		exclusive:   rt.processor.Exclusive,
+		usage:       m.usage,
+		lost:        m.usage.Meter(rt.ID).Lost,
+		now:         time.Now,
+		lstat:       os.Lstat,
+		removeFiles: store.RemoveFiles,
+		stepFiles:   historyStepFiles,
+		interval:    historyPassInterval,
+	}
+	if rt.decrypt != nil {
+		h.trimmed = rt.decrypt.Trimmed
+	}
+	if age := rt.history.MaxAgeDuration; age > 0 && age < floor {
+		slog.Warn("history_max_age is shorter than the live window span; the span applies instead",
+			"id", rt.ID, "max_age", age, "window_span", floor)
+	}
+	return h
+}
+
+// historyListing is what rt's origin lists now: for DASH, the periods of the
+// MPD this runtime last accepted, in document order, and nothing at all
+// before the first; for HLS, every period at or above the lowest one any
+// variant still writes, the gateway's own numbers.
+func (rt *channelRuntime) historyListing() historyListing {
+	if rt.watcher != nil {
+		live := rt.watcher.Description().Live()
+		if live == nil {
+			return historyListing{}
+		}
+		order := make([]string, 0, len(live.Periods))
+		for _, p := range live.Periods {
+			order = append(order, p.ID)
+		}
+		return historyListing{order: order, ok: true}
+	}
+	if rt.hls == nil {
+		return historyListing{}
+	}
+	lowest := rt.hls.LowestWritingPeriod()
+	var order []string
+	for _, id := range rt.liveIndex.PeriodIDs() {
+		if n, err := strconv.Atoi(id); err != nil || n >= lowest {
+			order = append(order, id)
+		}
+	}
+	if !slices.Contains(order, strconv.Itoa(lowest)) {
+		order = append(order, strconv.Itoa(lowest))
+	}
+	return historyListing{order: index.OrderPeriodIDs(order, nil), ok: true}
+}
+
+// run plans a pass every interval until ctx ends, the channel leaves Live,
+// or the processor stops. A pass applies its whole plan, step after step, so
+// none is left for the next.
+func (h *historyTrimmer) run(ctx context.Context) {
+	t := time.NewTicker(h.interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		if h.mode() != ModeLive {
+			return
+		}
+		if err := h.pass(ctx); err != nil {
+			if !errors.Is(err, pipeline.ErrStopped) && ctx.Err() == nil {
+				slog.Warn("history trim failed", "id", h.id, "err", err)
+			}
+			if errors.Is(err, pipeline.ErrStopped) || ctx.Err() != nil {
+				return
+			}
+		}
+	}
+}
+
+// trimSeg is one stored segment as a step deletes it.
+type trimSeg struct {
+	segNo   uint64
+	path    string
+	inIndex bool
+}
+
+// trimRep is one Representation of the index, its segments as planCut sees
+// them and as a step deletes them, in the same order.
+type trimRep struct {
+	ref  index.RepRef
+	dir  string
+	cut  cutRep
+	segs []trimSeg
+}
+
+// trimPeriod is one period of the index.
+type trimPeriod struct {
+	id     string
+	listed bool
+	reps   []trimRep
+	// newest is the modification time of its newest segment file, which
+	// orders unlisted periods.
+	newest time.Time
+}
+
+// passResult is what one pass deleted.
+type passResult struct {
+	files, bytes int64
+	periods      int
+	rule         string
+}
+
+// pass plans once and applies the plan in steps. It deletes nothing unless
+// the channel is Live and, for DASH, this runtime has accepted an MPD.
+func (h *historyTrimmer) pass(ctx context.Context) error {
+	h.passMu.Lock()
+	defer h.passMu.Unlock()
+	if h.mode() != ModeLive {
+		return nil
+	}
+	listing := h.listing()
+	if !listing.ok {
+		return nil
+	}
+	excess, byteRule := h.byteExcess()
+	periods := h.gather(listing)
+	if len(periods) == 0 {
+		return nil
+	}
+	in := cutInput{
+		Periods: make([]cutPeriod, len(periods)),
+		MaxAge:  h.hist.MaxAgeDuration,
+		Floor:   h.floor,
+		Now:     h.now(),
+	}
+	for p, tp := range periods {
+		in.Periods[p] = cutPeriod{Listed: tp.listed, Reps: make([]cutRep, len(tp.reps))}
+		for x, r := range tp.reps {
+			in.Periods[p].Reps[x] = r.cut
+		}
+	}
+	h.stat(periods, in, excess > 0)
+	plan, rule := planCut(in), "age"
+	if excess > 0 {
+		byAge := planned(plan)
+		in.Excess = excess
+		plan = planCut(in)
+		switch {
+		case byAge == 0:
+			rule = "bytes"
+		case byAge < planned(plan):
+			rule = "age+bytes"
+		}
+	}
+	if byteRule {
+		h.setOverLimit(plan.OverLimit)
+	}
+	res, err := h.apply(ctx, periods, plan)
+	if res.files > 0 || res.periods > 0 {
+		res.rule = rule
+		slog.Info("trimmed history", "id", h.id, "files", res.files, "bytes", res.bytes,
+			"periods_removed", res.periods, "rule", res.rule)
+	}
+	return err
+}
+
+// planned is how many segments plan deletes.
+func planned(plan cutPlan) int {
+	n := 0
+	for _, p := range plan.Periods {
+		for _, d := range p.Delete {
+			n += d
+		}
+	}
+	return n
+}
+
+// byteExcess is how many bytes the channel's media is over history_max_bytes
+// by its last walk, and whether that walk may be used at all: only one that
+// began after the last deleting step, since a walk sets the figure it found
+// and so overwrites what was lost during it. Otherwise it asks for a walk,
+// once until a fresh one arrives.
+func (h *historyTrimmer) byteExcess() (excess int64, ok bool) {
+	limit := h.hist.MaxBytesValue
+	if limit == 0 {
+		return 0, false
+	}
+	m, walked := h.usage.Measured(h.id)
+	if !walked || !m.WalkStart.After(h.lastStep) {
+		if !h.walkAsked {
+			h.walkAsked = true
+			h.usage.Request(h.id)
+		}
+		return 0, false
+	}
+	h.walkAsked = false
+	media := m.Data - m.Staging
+	if limit >= math.MaxInt64 || media <= int64(limit) {
+		return 0, true
+	}
+	return media - int64(limit), true
+}
+
+func (h *historyTrimmer) setOverLimit(over bool) {
+	h.mu.Lock()
+	was := h.overLimit
+	h.overLimit = over
+	h.mu.Unlock()
+	if over && !was {
+		slog.Warn("history is over history_max_bytes, and what is over lies inside the live window, which is never trimmed",
+			"id", h.id, "max_bytes", h.hist.MaxBytesValue)
+	}
+}
+
+// gather reads the index and the disk into periods in timeline order:
+// unlisted periods first, ordered by the age of their newest segment file
+// (period IDs say nothing about age), then the listed ones in the origin's
+// order. Segment files the index lacks join a Representation the index holds
+// as untimed. Nothing is stat'ed yet but each period's newest file.
+func (h *historyTrimmer) gather(listing historyListing) []*trimPeriod {
+	type held struct {
+		ref index.RepRef
+		rep *index.RepresentationState
+	}
+	byPeriod := make(map[string][]held)
+	h.ci.ForEachRep(func(ref index.RepRef, rep *index.RepresentationState) {
+		byPeriod[ref.PeriodID] = append(byPeriod[ref.PeriodID], held{ref, rep})
+	})
+	var unlisted, listed []*trimPeriod
+	for id, reps := range byPeriod {
+		slices.SortFunc(reps, func(a, b held) int {
+			if c := compareNumeric(a.ref.ASID, b.ref.ASID); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.ref.RepID, b.ref.RepID)
+		})
+		tp := &trimPeriod{id: id, listed: listing.has(id)}
+		for _, r := range reps {
+			tp.reps = append(tp.reps, h.gatherRep(r.ref, r.rep))
+		}
+		if tp.listed {
+			listed = append(listed, tp)
+		} else {
+			tp.newest = h.newestFile(tp)
+			unlisted = append(unlisted, tp)
+		}
+	}
+	unlistedIDs := make([]string, len(unlisted))
+	for i, tp := range unlisted {
+		unlistedIDs[i] = tp.id
+	}
+	byID := index.OrderPeriodIDs(unlistedIDs, nil)
+	slices.SortFunc(unlisted, func(a, b *trimPeriod) int {
+		if c := a.newest.Compare(b.newest); c != 0 {
+			return c
+		}
+		return slices.Index(byID, a.id) - slices.Index(byID, b.id)
+	})
+	slices.SortFunc(listed, func(a, b *trimPeriod) int {
+		return slices.Index(listing.order, a.id) - slices.Index(listing.order, b.id)
+	})
+	return append(unlisted, listed...)
+}
+
+// compareNumeric orders decimal IDs by value and anything else after them,
+// by text.
+func compareNumeric(a, b string) int {
+	na, errA := strconv.Atoi(a)
+	nb, errB := strconv.Atoi(b)
+	switch {
+	case errA == nil && errB == nil:
+		return cmp.Compare(na, nb)
+	case errA == nil:
+		return -1
+	case errB == nil:
+		return 1
+	}
+	return cmp.Compare(a, b)
+}
+
+// gatherRep is one Representation's segments, held and on disk, by number.
+func (h *historyTrimmer) gatherRep(ref index.RepRef, rep *index.RepresentationState) trimRep {
+	loc := store.RepLocation{DataDir: h.dataDir, ChannelID: h.id, PeriodID: ref.PeriodID,
+		MediaType: ref.MediaType, ASID: ref.ASID, RepID: ref.RepID}
+	tr := trimRep{ref: ref, dir: loc.Dir(), cut: cutRep{Kind: cutKindOf(ref.MediaType)}}
+	type entry struct {
+		seg  cutSeg
+		trim trimSeg
+	}
+	var all []entry
+	inIndex := make(map[uint64]bool)
+	for _, s := range rep.Held() {
+		inIndex[s.SegNo] = true
+		c := cutSeg{SegNo: s.SegNo, InIndex: true}
+		if s.Timescale > 0 {
+			c.Timed, c.Start, c.End = true, s.StartSec(), s.EndSec()
+		}
+		path := s.Path
+		if path == "" {
+			path = loc.SegmentPath(s.SegNo, store.ExtFMP4)
+		}
+		all = append(all, entry{c, trimSeg{segNo: s.SegNo, path: path, inIndex: true}})
+	}
+	files, err := store.RepFiles(tr.dir)
+	if err != nil {
+		slog.Warn("history trim: representation directory unreadable", "id", h.id, "dir", tr.dir, "err", err)
+	}
+	for n, f := range files {
+		if inIndex[n] {
+			continue
+		}
+		all = append(all, entry{cutSeg{SegNo: n}, trimSeg{segNo: n, path: f.Path}})
+	}
+	slices.SortFunc(all, func(a, b entry) int { return cmp.Compare(a.seg.SegNo, b.seg.SegNo) })
+	for _, e := range all {
+		tr.cut.Segs = append(tr.cut.Segs, e.seg)
+		tr.segs = append(tr.segs, e.trim)
+	}
+	return tr
+}
+
+func cutKindOf(mediaType string) cutKind {
+	switch mediaType {
+	case index.MediaVideo:
+		return cutVideo
+	case index.MediaAudio:
+		return cutAudio
+	case index.MediaText:
+		return cutText
+	}
+	return cutOther
+}
+
+// newestFile is the modification time of tp's newest segment file: the
+// reference Representation's highest held number, else any's. Zero when
+// none can be read.
+func (h *historyTrimmer) newestFile(tp *trimPeriod) time.Time {
+	reps := make([]cutRep, len(tp.reps))
+	for i, r := range tp.reps {
+		reps[i] = r.cut
+	}
+	order := make([]int, 0, len(tp.reps))
+	if ref := referenceRep(reps); ref >= 0 {
+		order = append(order, ref)
+	}
+	for i := range tp.reps {
+		order = append(order, i)
+	}
+	for _, i := range order {
+		segs := tp.reps[i].segs
+		for j := len(segs) - 1; j >= 0; j-- {
+			if !segs[j].inIndex {
+				continue
+			}
+			if info, err := h.lstat(segs[j].path); err == nil {
+				return info.ModTime()
+			}
+			break
+		}
+	}
+	return time.Time{}
+}
+
+// stat fills in each segment's size and modification time, or that its file
+// is gone. A file that cannot be stat'ed for any other reason counts as just
+// modified, which keeps it. Without the byte rule only the segments the age
+// rule could cut are stat'ed: a plan with every file taken as old cuts at
+// least as much as the real one, and the others keep a zero ModTime, which
+// planCut reads as just modified.
+func (h *historyTrimmer) stat(periods []*trimPeriod, in cutInput, all bool) {
+	reach := make([][]int, len(in.Periods))
+	if !all {
+		optimistic := cutInput{MaxAge: in.MaxAge, Floor: in.Floor, Now: in.Now,
+			Periods: make([]cutPeriod, len(in.Periods))}
+		old := time.Unix(1, 0)
+		for p, per := range in.Periods {
+			optimistic.Periods[p] = cutPeriod{Listed: per.Listed, Reps: make([]cutRep, len(per.Reps))}
+			for x, rep := range per.Reps {
+				segs := slices.Clone(rep.Segs)
+				for i := range segs {
+					segs[i].ModTime = old
+				}
+				optimistic.Periods[p].Reps[x] = cutRep{Kind: rep.Kind, Segs: segs}
+			}
+		}
+		for p, pc := range planCut(optimistic).Periods {
+			reach[p] = pc.Delete
+		}
+	}
+	for p, per := range in.Periods {
+		for x, rep := range per.Reps {
+			n := len(rep.Segs)
+			if !all {
+				n = reach[p][x]
+			}
+			for i := range n {
+				h.statSeg(&rep.Segs[i], periods[p].reps[x].segs[i].path)
+			}
+		}
+	}
+}
+
+func (h *historyTrimmer) statSeg(s *cutSeg, path string) {
+	info, err := h.lstat(path)
+	switch {
+	case err == nil:
+		s.Size, s.ModTime = info.Size(), info.ModTime()
+	case errors.Is(err, fs.ErrNotExist):
+		s.Gone = true
+	default:
+		s.ModTime = time.Time{}
+	}
+}
+
+// stepItem is one segment a step may delete.
+type stepItem struct {
+	period, rep int
+	seg         trimSeg
+}
+
+// apply deletes what plan says, oldest first, in steps of at most
+// stepFiles segment files. A period planned whole loses its Representations'
+// init, sidecar and temp files and its empty directories in the step that
+// deletes its last segment.
+func (h *historyTrimmer) apply(ctx context.Context, periods []*trimPeriod, plan cutPlan) (passResult, error) {
+	var items []stepItem
+	last := make(map[int]int) // period -> index of its last item
+	for p, tp := range periods {
+		pc := plan.Periods[p]
+		longest := 0
+		for _, n := range pc.Delete {
+			longest = max(longest, n)
+		}
+		// Round robin over the period's Representations, so that a step
+		// boundary leaves them about equally trimmed.
+		for i := range longest {
+			for x, n := range pc.Delete {
+				if i < n {
+					items = append(items, stepItem{period: p, rep: x, seg: tp.reps[x].segs[i]})
+				}
+			}
+		}
+		if pc.Whole {
+			last[p] = len(items) - 1
+		}
+	}
+	planned := make([]bool, len(periods))
+	for p := range periods {
+		planned[p] = plan.Periods[p].Whole
+	}
+	var res passResult
+	for start := 0; start < len(items); start += h.stepFiles {
+		end := min(start+h.stepFiles, len(items))
+		var cleanup []int
+		for p, at := range last {
+			if at >= start && at < end {
+				cleanup = append(cleanup, p)
+			}
+		}
+		slices.Sort(cleanup)
+		var stepRes passResult
+		stopped := false
+		err := h.exclusive(ctx, func() error {
+			if h.mode() != ModeLive {
+				stopped = true
+				return nil
+			}
+			stepRes = h.step(periods, items[start:end], planned, cleanup)
+			return nil
+		})
+		if stepRes.files > 0 || stepRes.periods > 0 {
+			h.stepDone(stepRes)
+		}
+		res.files += stepRes.files
+		res.bytes += stepRes.bytes
+		res.periods += stepRes.periods
+		if err != nil || stopped {
+			return res, err
+		}
+	}
+	return res, nil
+}
+
+// stepDone records a step that deleted something: the counters, when it
+// ended, and that the disk figure needs a walk.
+func (h *historyTrimmer) stepDone(r passResult) {
+	h.lastStep = time.Now()
+	h.walkAsked = true
+	h.usage.Request(h.id)
+	h.mu.Lock()
+	h.trimmedFiles += r.files
+	h.trimmedBytes += r.bytes
+	h.lastTrimmed = h.now()
+	h.mu.Unlock()
+}
+
+// step deletes items, one prefix per Representation, then cleans up the
+// periods in cleanup, whose last items these are. whole says which periods
+// the plan takes whole; one the origin lists again by now is not. It runs on
+// the processor's goroutine.
+//
+// Each prefix is clipped to what the index still holds now: it stops below a
+// held number the plan did not name (one stored since), and, unless its
+// period goes whole, below the Representation's newest held number, so the
+// Representation keeps a segment to resume from. The index lets a number go
+// before its file goes (TrimRep); a file the index never held goes only when
+// a held number above it went too, so the numbers let go cover it.
+func (h *historyTrimmer) step(periods []*trimPeriod, items []stepItem, whole []bool, cleanup []int) passResult {
+	type key struct{ period, rep int }
+	var order []key
+	byRep := make(map[key][]trimSeg)
+	for _, it := range items {
+		k := key{it.period, it.rep}
+		if _, ok := byRep[k]; !ok {
+			order = append(order, k)
+		}
+		byRep[k] = append(byRep[k], it.seg)
+	}
+	listing := h.listing()
+	goesWhole := func(p int) bool { return whole[p] && !listing.has(periods[p].id) }
+	var res passResult
+	count := func(size int64) {
+		res.files++
+		res.bytes += size
+		if h.lost != nil {
+			h.lost(size)
+		}
+	}
+	for _, k := range order {
+		tr := periods[k.period].reps[k.rep]
+		paths := h.clipAndTrim(tr, byRep[k], goesWhole(k.period))
+		h.removeFiles(paths, count)
+	}
+	if h.trimmed != nil && len(order) > 0 {
+		h.trimmed(h.ci.RetainedSince)
+	}
+	for _, p := range cleanup {
+		if goesWhole(p) && h.removePeriod(periods[p]) {
+			res.periods++
+		}
+	}
+	return res
+}
+
+// clipAndTrim trims tr's index through the clipped prefix of segs and
+// returns the files to delete.
+func (h *historyTrimmer) clipAndTrim(tr trimRep, segs []trimSeg, whole bool) []string {
+	rep := h.ci.FindRep(tr.ref.PeriodID, tr.ref.ASID, tr.ref.RepID)
+	if rep == nil {
+		return nil
+	}
+	heldNow := rep.Held()
+	held := make(map[uint64]bool, len(heldNow))
+	var newest uint64
+	for _, s := range heldNow {
+		held[s.SegNo] = true
+		newest = max(newest, s.SegNo)
+	}
+	planned := make(map[uint64]bool, len(segs))
+	for _, s := range segs {
+		planned[s.segNo] = true
+	}
+	limit := uint64(math.MaxUint64)
+	if !whole {
+		if len(heldNow) == 0 {
+			return nil
+		}
+		limit = newest
+	}
+	for _, s := range heldNow {
+		if !planned[s.SegNo] && s.SegNo < limit && s.SegNo < segs[len(segs)-1].segNo {
+			limit = s.SegNo
+		}
+	}
+	var through uint64
+	found := false
+	for _, s := range segs {
+		if s.segNo < limit {
+			through, found = s.segNo, true
+		}
+	}
+	if !found {
+		return nil
+	}
+	var lastHeld uint64
+	anyHeld := false
+	for _, s := range heldNow {
+		if s.SegNo <= through {
+			lastHeld, anyHeld = max(lastHeld, s.SegNo), true
+		}
+	}
+	paths := h.ci.TrimRep(tr.ref, through)
+	for _, s := range segs {
+		if s.inIndex || held[s.segNo] || s.segNo > through {
+			continue
+		}
+		if whole || (anyHeld && s.segNo < lastHeld) {
+			paths = append(paths, s.path)
+		}
+	}
+	return paths
+}
+
+// removePeriod removes what is left of a period that went whole: each of its
+// Representations' init, sidecar and temp files, then each directory that is
+// empty, so a file that must stay (origin.mpd, decrypt.json) keeps its own.
+// A Representation with a segment file still on disk keeps everything. It
+// reports whether every Representation of the period was removed.
+func (h *historyTrimmer) removePeriod(tp *trimPeriod) bool {
+	asDirs := make(map[string]bool)
+	removed := true
+	for _, tr := range tp.reps {
+		asDirs[filepath.Dir(tr.dir)] = true
+		if rep := h.ci.FindRep(tr.ref.PeriodID, tr.ref.ASID, tr.ref.RepID); rep != nil && len(rep.Held()) > 0 {
+			removed = false
+			continue
+		}
+		if files, err := store.RepFiles(tr.dir); err != nil || len(files) > 0 {
+			removed = false
+			continue
+		}
+		store.RemoveFiles([]string{
+			filepath.Join(tr.dir, store.InitFileName),
+			filepath.Join(tr.dir, store.SidecarFileName),
+		}, h.lost)
+		if err := store.RemoveTempFiles(tr.dir); err != nil {
+			slog.Warn("history trim: removing temp files", "id", h.id, "dir", tr.dir, "err", err)
+		}
+		removeIfEmpty(tr.dir)
+	}
+	periodDir := ""
+	for dir := range asDirs {
+		removeIfEmpty(dir)
+		periodDir = filepath.Dir(dir)
+	}
+	if periodDir != "" {
+		removeIfEmpty(periodDir)
+	}
+	return removed
+}
+
+// removeIfEmpty removes dir if it is an empty directory. It never removes
+// anything inside it.
+func removeIfEmpty(dir string) {
+	_ = os.Remove(dir)
+}
+
+// historyCounters is what a trimmer has done since its runtime started.
+type historyCounters struct {
+	files, bytes int64
+	last         time.Time
+	overLimit    bool
+}
+
+func (h *historyTrimmer) counters() historyCounters {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return historyCounters{files: h.trimmedFiles, bytes: h.trimmedBytes, last: h.lastTrimmed, overLimit: h.overLimit}
+}

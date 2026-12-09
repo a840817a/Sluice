@@ -82,6 +82,9 @@ type channelRuntime struct {
 	// channel's raw History is never read downstream: it is empty for a
 	// channel that inherits.
 	history gocfg.HistoryConfig
+	// trimmer deletes the oldest segments of a Live runtime whose history is
+	// limited; nil for every other runtime.
+	trimmer *historyTrimmer
 	// modes owns the Channel mode and the auto-VOD suppression; every change
 	// to either goes through it.
 	modes channelModeMachine
@@ -424,6 +427,9 @@ func (m *Manager) start(parentCtx context.Context, id string, cfg Config) (*chan
 	// so "stored has grown past it" means a segment arrived during this run and
 	// not before it.
 	rt.modes.begin(initial, suppress, storedSegments(pl.index))
+	if !cfg.IsVOD {
+		rt.trimmer = m.newHistoryTrimmer(rt)
+	}
 
 	m.mu.Lock()
 	m.runtimes[id] = rt

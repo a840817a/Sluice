@@ -427,9 +427,13 @@
       "value": "string"
     },
     "HistoryStatus": {
+      "last_trimmed_at": "string",
       "max_age_seconds": "number",
       "max_bytes": "number",
-      "mode": "string"
+      "mode": "string",
+      "over_limit": "bool",
+      "trimmed_bytes": "number",
+      "trimmed_files": "number"
     },
     "Hole": {
       "count": "number",
