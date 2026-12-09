@@ -93,7 +93,7 @@ store:
   #   window  只保留 live 視窗（搭配 cleanup: on_expire 才會刪檔）
   # 直播視窗內的分段不論上限一律保留。
   history: "all"
-  # 只在 history: limited 時使用；留空或 0 表示不限。
+  # 只在 history: limited 時使用；留空或 0 表示不限（其他模式下設非 0 的值會讓啟動失敗）。
   # history_max_age: "168h"       # Go duration，沒有「天」：7 天寫 168h
   # history_max_bytes: "500GiB"   # 大小寫法同 low_space
 

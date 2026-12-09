@@ -59,8 +59,8 @@ func (e *HistoryError) Error() string { return e.msg }
 
 // ParseHistory checks h and returns it with MaxAgeDuration and MaxBytesValue
 // filled in. prefix goes before each key in a message, "store." for the
-// gateway config. An empty mode is valid and means not set, with both limits
-// empty too.
+// gateway config. An empty mode is valid and means not set. A limit that
+// parses to zero counts as not given, in every mode.
 func ParseHistory(prefix string, h HistoryConfig) (HistoryConfig, error) {
 	h.MaxAgeDuration, h.MaxBytesValue = 0, 0
 	modeKey, ageKey, bytesKey := prefix+"history", prefix+"history_max_age", prefix+"history_max_bytes"
@@ -74,17 +74,9 @@ func ParseHistory(prefix string, h HistoryConfig) (HistoryConfig, error) {
 		return fail(modeKey, HistoryInvalid, "%s: unknown value %q (want %q, %q or %q)",
 			modeKey, h.History, HistoryAll, HistoryLimited, HistoryWindow)
 	}
-	if h.History != HistoryLimited {
-		// A limit under another mode would be ignored, which hides a
-		// mistyped mode.
-		for _, l := range []struct{ key, val string }{{ageKey, h.MaxAge}, {bytesKey, h.MaxBytes}} {
-			if l.val != "" {
-				return fail(l.key, HistoryNotApplicable, "%s is only used with %s: limited", l.key, modeKey)
-			}
-		}
-		return h, nil
-	}
-
+	// A limit is parsed under every mode, so that a mistyped one is not
+	// hidden by the mode. One that parses to zero is not given: README and
+	// config.yaml.example say 0 means no limit.
 	if h.MaxAge != "" {
 		d, err := time.ParseDuration(h.MaxAge)
 		if err != nil {
@@ -101,6 +93,17 @@ func ParseHistory(prefix string, h HistoryConfig) (HistoryConfig, error) {
 			return fail(bytesKey, HistoryInvalid, "%s: %v", bytesKey, err)
 		}
 		h.MaxBytesValue = n
+	}
+	if h.History != HistoryLimited {
+		// A limit under another mode would be ignored, which hides a
+		// mistyped mode.
+		if h.MaxAgeDuration != 0 {
+			return fail(ageKey, HistoryNotApplicable, "%s is only used with %s: limited", ageKey, modeKey)
+		}
+		if h.MaxBytesValue != 0 {
+			return fail(bytesKey, HistoryNotApplicable, "%s is only used with %s: limited", bytesKey, modeKey)
+		}
+		return h, nil
 	}
 	if h.MaxAgeDuration == 0 && h.MaxBytesValue == 0 {
 		return fail(modeKey, HistoryRequired, "%s: limited needs %s or %s", modeKey, ageKey, bytesKey)
