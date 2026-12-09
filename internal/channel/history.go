@@ -342,8 +342,8 @@ func planBoth(in cutInput, periods []*trimPeriod, asListed []int) cutPlan {
 }
 
 // warnUntimed logs once per runtime a Representation whose held segments
-// count no media time (no duration in the index, e.g. a DASH template that
-// omits @timescale): planCut ages it only by the periods after it, so in the
+// count no media time (no duration in the index, e.g. a DASH SegmentList that
+// has no @duration): planCut ages it only by the periods after it, so in the
 // newest period it is never trimmed.
 func (h *historyTrimmer) warnUntimed(r trimRep) {
 	held := false

@@ -379,9 +379,9 @@ func TestHistoryAgeDeletionsInsideEveryWalkLeaveTheByteRuleRunning(t *testing.T)
 	}
 }
 
-// A Representation whose held segments carry no duration (a text track of
-// a DASH template that omits @timescale records Timescale 0) cannot be
-// aged: it keeps everything, and the trimmer says so once per runtime.
+// A Representation whose held segments carry no duration (a record with
+// Timescale 0, or segments that end where they start) cannot be aged: it
+// keeps everything, and the trimmer says so once per runtime.
 func TestHistoryUntimedRepresentationWarnsOnce(t *testing.T) {
 	var logs lockedBuffer
 	prev := slog.Default()
@@ -390,7 +390,7 @@ func TestHistoryUntimedRepresentationWarnsOnce(t *testing.T) {
 	gw := trimGateway(t)
 	dir := gw.Store.DataDir
 	// t0 has no timescale (untimed); a0 has one but every segment starts
-	// and ends at 0, as fMP4 from a template without @timescale does
+	// and ends at 0, as fMP4 from a SegmentList without @duration does
 	// until a restart rebuilds it.
 	untimed := trimRepFixture{index.MediaText, "2", "t0", store.ExtVTT, 0, 50}
 	writeTrimSegments(t, dir, "ch", "p0", dashTrimReps[0], 0, 299, 2, trimBase.Add(-time.Hour))
