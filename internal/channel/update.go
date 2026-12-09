@@ -79,6 +79,18 @@ var restartRules = []restartRule{
 		changed: func(old, next Config) bool { return old.IsVOD != next.IsVOD }},
 }
 
+// inheritedSpelledOut is c with an inherited history written out as the
+// gateway default def it resolves to, so that the restart rules compare what
+// the channel runs under: moving from inherit to an explicit value equal to
+// the default changes nothing the runtime froze, and costs no restart.
+func inheritedSpelledOut(c Config, def gocfg.HistoryConfig) Config {
+	if c.History != "" {
+		return c
+	}
+	c.History, c.HistoryMaxAge, c.HistoryMaxBytes = string(def.History), def.MaxAge, def.MaxBytes
+	return c
+}
+
 // parsedHistory parses the history fields of both configs. ok is false when
 // either does not parse (a stored config a validated edit never makes), and
 // the caller then compares the spellings.

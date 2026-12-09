@@ -165,7 +165,8 @@ func (m *Manager) UpdateConfig(ctx context.Context, id string, requested Config)
 		return UpdateResult{}, ErrChannelNotFound
 	}
 	next := mergedOperatorConfig(requested, oldCfg, false)
-	blockers := restartRequired(rt.Config(), next, rt.Mode())
+	def := m.HistoryDefault()
+	blockers := restartRequired(inheritedSpelledOut(rt.Config(), def), inheritedSpelledOut(next, def), rt.Mode())
 	if len(blockers) > 0 {
 		rt.configMu.Unlock()
 		if err := op.escalate(opRestart); err != nil {

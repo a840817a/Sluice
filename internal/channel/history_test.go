@@ -359,3 +359,49 @@ func TestStoreLoadWarnsOfRetiredKey(t *testing.T) {
 		}
 	})
 }
+
+// Moving a running channel from inherit to an explicit history equal to the
+// gateway default changes nothing it runs under, so it does not restart; one
+// that differs from the default does.
+func TestInheritToTheDefaultDoesNotRestart(t *testing.T) {
+	gw := configForTest(t)
+	h, err := gocfg.ParseHistory("store.", gocfg.HistoryConfig{History: gocfg.HistoryLimited, MaxAge: "24h"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw.Store.HistoryConfig = h
+	m := newTestManager(t, gw)
+	t.Cleanup(m.StopAll)
+	ctx := context.Background()
+	if _, err := m.startForTest(ctx, "c", deadChannel()); err != nil {
+		t.Fatal(err)
+	}
+	edit := func(mutate func(*Config)) UpdateResult {
+		t.Helper()
+		stored, _ := m.store.Get("c")
+		mutate(&stored)
+		res, err := m.UpdateConfig(ctx, "c", stored)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	before := m.running("c")
+	if res := edit(func(c *Config) { c.History, c.HistoryMaxAge = "limited", "1440m" }); res.Restarted {
+		t.Errorf("inherit to the default's own values restarted: %+v", res)
+	}
+	if m.running("c") != before {
+		t.Error("the runtime was replaced")
+	}
+	if res := edit(func(c *Config) { c.History, c.HistoryMaxAge = "", "" }); res.Restarted {
+		t.Errorf("back to inherit restarted: %+v", res)
+	}
+	res := edit(func(c *Config) { c.History, c.HistoryMaxAge = "limited", "12h" })
+	if !res.Restarted || !slices.Equal(res.RestartFields, []string{"history_max_age"}) {
+		t.Errorf("inherit to a different age: %+v", res)
+	}
+	res = edit(func(c *Config) { c.History, c.HistoryMaxAge = "all", "" })
+	if !res.Restarted || !slices.Equal(res.RestartFields, []string{"history", "history_max_age"}) {
+		t.Errorf("to all: %+v", res)
+	}
+}
