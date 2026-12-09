@@ -1,6 +1,9 @@
 package channel
 
-import "github.com/a840817a/sluice/internal/gwurl"
+import (
+	"github.com/a840817a/sluice/internal/gwurl"
+	"github.com/a840817a/sluice/internal/presentation"
+)
 
 // Health is the public summary of one channel: what a player should open and
 // how many segments each representation holds. It is what
@@ -23,7 +26,12 @@ type Health struct {
 	Periods        map[string]*HealthPeriod `json:"periods,omitempty"`
 }
 
-// HealthDRM says which DRM systems the channel's manifests advertise.
+// HealthDRM says which DRM systems the manifests the channel serves now
+// signal: a system whose switch is on and whose ContentProtection, or the
+// common mp4protection one, at least one served period carries. A clear
+// channel, a DASH decrypt channel's decrypted AdaptationSets, an HLS source
+// and a channel with nothing served yet signal neither, whatever the switches
+// say. The switches themselves are in the channel's config.
 type HealthDRM struct {
 	PlayReady bool `json:"playready"`
 	Widevine  bool `json:"widevine"`
@@ -55,7 +63,6 @@ func (m *Manager) Health(id string) Health {
 		ChannelID:   id,
 		SourceType:  SourceDASH,
 		ManifestURL: gwurl.ManifestPath(id),
-		DRM:         HealthDRM{PlayReady: true, Widevine: true},
 	}
 	rt := m.running(id)
 	if rt == nil {
@@ -70,7 +77,7 @@ func (m *Manager) Health(id string) Health {
 	}
 	where := m.presentations.Offerings(sv.Channel)
 	h.ManifestURL, h.AltManifestURL = where.Native, where.Alt
-	h.DRM = HealthDRM{PlayReady: cfg.PlayReadyEnabled(), Widevine: cfg.WidevineEnabled()}
+	h.DRM.PlayReady, h.DRM.Widevine = presentation.DRM(sv.Channel)
 	h.Periods = make(map[string]*HealthPeriod)
 
 	// The index that describes what the channel can actually serve: after a

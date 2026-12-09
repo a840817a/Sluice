@@ -45,7 +45,8 @@ type Channel struct {
 	StaticIngesting bool
 	// KeepAll reports that the channel keeps its full segment history.
 	KeepAll bool
-	// PlayReady and Widevine report which DRM systems the channel signals.
+	// PlayReady and Widevine are the channel's DRM switches: a system switched
+	// off is never signalled. Which systems its output does signal is DRM.
 	PlayReady, Widevine bool
 	// FinalDuration is the mediaPresentationDuration the origin announced in
 	// its final MPD, or 0 if it announced none.

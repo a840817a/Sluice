@@ -511,6 +511,49 @@ func projectPublishedSegments(segs []index.SegmentState, cfg GeneratorConfig) []
 	return out
 }
 
+// servesContentProtection reports whether a manifest generated under cfg
+// writes cp: every served manifest, and SignalledDRM, decide it here.
+func servesContentProtection(cp imdp.ParsedContentProtection, cfg GeneratorConfig) bool {
+	return cp.SchemeIDURI != "" && contentProtectionAllowed(cp.SchemeIDURI, cfg)
+}
+
+// SignalledDRM reports which of PlayReady and Widevine a manifest generated
+// from p under cfg signals, in any period: a system is signalled by its own
+// ContentProtection or by the common mp4protection one, which both systems
+// key on, as long as cfg leaves that system on. It reads the description
+// rather than a generated manifest, so it also counts an AdaptationSet that
+// has no published segment yet. A nil p signals neither.
+func SignalledDRM(p *imdp.ParsedMPD, cfg GeneratorConfig) (playReady, widevine bool) {
+	if p == nil {
+		return false, false
+	}
+	mark := func(cps []imdp.ParsedContentProtection) {
+		for _, cp := range cps {
+			if !servesContentProtection(cp, cfg) {
+				continue
+			}
+			switch imdp.ClassifyScheme(cp.SchemeIDURI) {
+			case imdp.ContentProtectionPlayReady:
+				playReady = true
+			case imdp.ContentProtectionWidevine:
+				widevine = true
+			case imdp.ContentProtectionCENC:
+				playReady = playReady || !cfg.DisablePlayReady
+				widevine = widevine || !cfg.DisableWidevine
+			}
+		}
+	}
+	for _, period := range p.Periods {
+		for _, as := range period.AdaptationSets {
+			mark(as.ParsedContentProtections)
+			for _, rep := range as.Representations {
+				mark(rep.ParsedContentProtections)
+			}
+		}
+	}
+	return playReady, widevine
+}
+
 func contentProtectionAllowed(schemeIDURI string, cfg GeneratorConfig) bool {
 	switch imdp.ClassifyScheme(schemeIDURI) {
 	case imdp.ContentProtectionPlayReady:

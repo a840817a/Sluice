@@ -21,20 +21,21 @@ func healthJSON(t *testing.T, h Health) string {
 func TestHealthShape(t *testing.T) {
 	m := newTestManager(t, gocfg.Config{})
 
-	// A channel that is not running: the defaults, and no periods.
-	const stopped = `{"channel_id":"gone","running":false,"source_type":"dash","manifest_url":"/v1/channels/gone/manifest.mpd","drm":{"playready":true,"widevine":true}}`
+	// A channel that is not running: the defaults, no DRM system and no periods.
+	const stopped = `{"channel_id":"gone","running":false,"source_type":"dash","manifest_url":"/v1/channels/gone/manifest.mpd","drm":{"playready":false,"widevine":false}}`
 	if got := healthJSON(t, m.Health("gone")); got != stopped {
 		t.Errorf("not running:\n got %s\nwant %s", got, stopped)
 	}
 
 	// statusIndex ends with AdaptationSets that hold no representation yet:
-	// they are reported, with "reps":{} rather than null.
+	// they are reported, with "reps":{} rather than null. It has no origin
+	// MPD, so it serves no DRM system.
 	rt := completeRuntime(t, "ch1", Config{SourceURL: "http://x/live.mpd", Title: "T"}, withIndex(statusIndex(t)))
 	m.mu.Lock()
 	m.runtimes["ch1"] = rt
 	m.mu.Unlock()
 	const running = `{"channel_id":"ch1","title":"T","running":true,"source_type":"dash","manifest_url":"/v1/channels/ch1/manifest.mpd",` +
-		`"drm":{"playready":true,"widevine":true},"periods":{` +
+		`"drm":{"playready":false,"widevine":false},"periods":{` +
 		`"p0":{"adaptation_sets":{` +
 		`"0":{"media_type":"video","reps":{"v0":{"published":2,"committed":1,"expired":0}}},` +
 		`"1":{"media_type":"audio","reps":{"a0":{"published":2,"committed":0,"expired":1}}},` +
