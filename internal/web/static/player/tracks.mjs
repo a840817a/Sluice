@@ -216,7 +216,7 @@ export function serialisePreference(pref) {
 // tier of these that has any. The same language and role, else the same
 // language, else the same base language with the role and then without.
 export function matchTier(tracks, want) {
-  const wanted = { language: canonical(want.language), role: want.role || '' };
+  const wanted = { language: canonical(want.language), role: (want.role || '').toLowerCase() };
   const sameLanguage = (t, exact) => {
     const language = canonical(languageOf(t));
     return exact ? language === wanted.language : baseLanguage(language) === baseLanguage(wanted.language);

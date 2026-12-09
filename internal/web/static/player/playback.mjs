@@ -2,7 +2,7 @@
 // media adapter; tests supply the same operations with controlled completions.
 // The page receives events, not recovery flags, and never schedules media work.
 import { createQuality } from './quality.mjs';
-import { menuModel, trackNames, matchText, wantOf, parsePreference, serialisePreference } from './tracks.mjs';
+import { menuModel, trackNames, matchText, matchTier, wantOf, audioKeys, parsePreference, serialisePreference } from './tracks.mjs';
 import { atLiveEdge } from './timeline.mjs';
 
 const LIVE_STREAMING_CFG = {
@@ -81,6 +81,13 @@ export function createPlayback({ player, video, source, onEvent,
   // A track the C key turned on because the remembered language is not on this
   // channel: it plays for this visit only and is never written to storage.
   let borrowedText = null;
+  // The viewer's audio choice, kept here for the same reason. audioReady is
+  // the same window as textReady: Shaka starts every load on the stream's own
+  // audio unless told a language, so it is told before the load (preferAudio)
+  // and corrected, by role, after it. Nothing is told when nothing is chosen.
+  let audioPref = readStoredPreference().audio || null;
+  let audioReady = false;
+  let selectingAudio = false;
 
   function emit(type, detail = {}) {
     if (!disposed) onEvent({ type, ...detail });
@@ -109,6 +116,54 @@ export function createPlayback({ player, video, source, onEvent,
       tracksOptions.storage.setItem(tracksOptions.key, serialisePreference(next));
     } catch (_) {}
   }
+  function saveAudioPreference() {
+    if (!tracksOptions.storage) return;
+    try {
+      tracksOptions.storage.setItem(tracksOptions.key, serialisePreference({ ...readStoredPreference(), audio: audioPref }));
+    } catch (_) {}
+  }
+  function readAudioTracks() {
+    try {
+      return player.getAudioTracks();
+    } catch (err) {
+      console.warn('[audio tracks failed]', err);
+      return null;
+    }
+  }
+  // Tells Shaka the language and role to start on at the next load.
+  function preferAudio() {
+    if (!audioPref || audioPref.language.trim().toLowerCase() === 'und') return;
+    try {
+      player.configure({ preferredAudio: [{ language: audioPref.language, role: audioPref.role }] });
+    } catch (err) {
+      console.warn('[audio preference failed]', err);
+    }
+  }
+  function selectAudio(track) {
+    if (track.active) return;
+    selectingAudio = true;
+    try {
+      player.selectAudioTrack(track);
+    } catch (err) {
+      console.warn('[audio select failed]', err);
+    } finally {
+      selectingAudio = false;
+    }
+  }
+  // Brings the playing audio to what the viewer chose: the track their choice
+  // means on these tracks. A channel without it keeps Shaka's own pick, and
+  // so does one that already plays a track the choice means equally.
+  function applyAudio() {
+    if (!audioReady || disposed || selectingAudio || !audioPref) return;
+    const audio = readAudioTracks();
+    if (!audio || audio.length < 2) return;
+    const tier = matchTier(audio, audioPref);
+    if (tier.length && !tier.some(t => t.active)) selectAudio(tier[0]);
+  }
+  function audioLoaded() {
+    audioReady = true;
+    applyAudio();
+  }
   function readTextTracks() {
     try {
       return player.getTextTracks();
@@ -119,7 +174,7 @@ export function createPlayback({ player, video, source, onEvent,
   }
   function publishTracks() {
     const text = readTextTracks();
-    if (text) emit('tracks', { view: menuModel({ text }) });
+    if (text) emit('tracks', { view: menuModel({ text, audio: readAudioTracks() || [] }) });
   }
   // Brings Shaka's selection to what the viewer chose: the track their choice
   // means on these tracks, or off when it means none (also for no choice at
@@ -416,6 +471,7 @@ export function createPlayback({ player, video, source, onEvent,
     const { preserveTime = null, seekToLiveEdge = false, showAutoplayHint = false, resumePlayback = true } = opts;
     reconnecting = true;
     textReady = false;
+    audioReady = false;
     quality.unloaded();
     failed = false;
     publishState();
@@ -428,10 +484,12 @@ export function createPlayback({ player, video, source, onEvent,
       sourceInfo = await source();
       checkAlive();
       player.configure({ drm: { servers: sourceInfo.drmServers } });
+      preferAudio();
       await loadWithRetry(preserveTime);
       checkAlive();
       live = playerIsLive();
       applyMode();
+      audioLoaded();
       quality.loaded(false);
       publishQuality();
       textLoaded();
@@ -521,8 +579,10 @@ export function createPlayback({ player, video, source, onEvent,
       if (buffering) markWaiting();
       else { if (!mediaWaiting) waitingSince = null; publishState(); }
     });
-    listen(player, 'trackschanged', () => { quality.tracksChanged(); publishQuality(); applyText(); publishTracks(); });
+    listen(player, 'trackschanged', () => { applyAudio(); quality.tracksChanged(); publishQuality(); applyText(); publishTracks(); });
     listen(player, 'textchanged', publishTracks);
+    listen(player, 'audiotrackschanged', () => { applyAudio(); publishTracks(); });
+    listen(player, 'variantchanged', publishTracks);
     for (const type of ['adaptation', 'variantchanged']) listen(player, type, publishQuality);
     listen(video, 'waiting', () => { mediaWaiting = true; markWaiting(); });
     listen(video, 'stalled', () => { mediaWaiting = true; markWaiting(); });
@@ -546,11 +606,13 @@ export function createPlayback({ player, video, source, onEvent,
       checkAlive();
       player.configure({ drm: { servers: sourceInfo.drmServers }, streaming: { bufferingGoal: 30, rebufferingGoal: 10 } });
       installListeners();
+      preferAudio();
       await loadWithRetry();
       checkAlive();
       ready = true;
       live = playerIsLive();
       applyMode();
+      audioLoaded();
       quality.loaded(true);
       publishQuality();
       textLoaded();
@@ -606,6 +668,21 @@ export function createPlayback({ player, video, source, onEvent,
     quality.choose(height);
     publishQuality();
   }
+  // key is an audio track's row key (see audioKeys). The choice is remembered,
+  // then selected; a pinned height is put back in case Shaka moved it.
+  function chooseAudio(key) {
+    if (disposed || !audioReady) return;
+    const audio = readAudioTracks();
+    const track = audio && audio[audioKeys(audio).indexOf(key)];
+    if (!track) return;
+    audioPref = wantOf(track);
+    saveAudioPreference();
+    preferAudio();
+    selectAudio(track);
+    quality.tracksChanged();
+    publishQuality();
+    publishTracks();
+  }
   // id is a text track's id, or null for off.
   function chooseText(id) {
     if (disposed || !textReady) return;
@@ -642,5 +719,5 @@ export function createPlayback({ player, video, source, onEvent,
     const name = track ? trackNames(text)[text.indexOf(track)] : '關閉';
     emit('toast', { message: `字幕：${name}`, duration: 1200 });
   }
-  return { start, play, seek, timeline, chooseQuality, chooseText, toggleText, visibilityChanged, dispose };
+  return { start, play, seek, timeline, chooseQuality, chooseText, chooseAudio, toggleText, visibilityChanged, dispose };
 }
