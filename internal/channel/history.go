@@ -369,9 +369,10 @@ func (h *historyTrimmer) warnUntimed(r trimRep) {
 // warnAhead logs once per runtime a Representation that keeps segments past
 // the age limit, old enough to go, only because their timestamps run ahead
 // of the reference track's (plan's HeldBack). Two healthy tracks' segment
-// boundaries never line up, so a few segments are always held back: it warns
-// only when their media exceeds a reference segment plus one of the track's
-// own, the most that boundary slack can hold back. held_back stays the count.
+// boundaries never line up: a healthy track holds back its end lead (up to
+// one segment) + the cut's shortfall (under a reference segment) + the
+// straddler (one of its own). It warns only past twice a reference segment
+// plus one of its own, margin for uneven segments. held_back stays the count.
 func (h *historyTrimmer) warnAhead(periods []*trimPeriod, plan cutPlan) {
 	for p, pc := range plan.Periods {
 		reps := periods[p].reps
@@ -393,7 +394,7 @@ func (h *historyTrimmer) warnAhead(periods []*trimPeriod, plan cutPlan) {
 					media += dur[i]
 				}
 			}
-			if media <= typicalDuration(reps[ref].cut.Segs)+typicalDuration(segs) {
+			if media <= 2*(typicalDuration(reps[ref].cut.Segs)+typicalDuration(segs)) {
 				continue
 			}
 			if h.aheadWarned == nil {

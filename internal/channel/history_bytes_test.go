@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -437,57 +438,80 @@ func warnedReps(out, msg string) []string {
 }
 
 // A rep whose timestamps run ahead of the reference's by more than the
-// slack between two tracks' segment boundaries keeps segments past the age
-// limit; the trimmer says so once per runtime, naming it. A well-behaved
-// channel, one whose audio boundaries merely sit off the video's, one inside
-// its mtime guard and one with nothing aged never warn.
+// slack between two tracks' boundaries keeps segments past the age limit;
+// the trimmer says so once per runtime, naming it. A well-behaved channel,
+// one whose audio boundaries sit off the video's or whose newest segment
+// ends after the video's by less than a segment, one inside its mtime guard
+// and one with nothing aged never warn.
 func TestHistoryAheadRepresentationWarnsOnce(t *testing.T) {
-	// shifted writes audio segments 0..to of dur seconds, their sidecar
-	// timestamps shift seconds after the segment numbers' own.
-	shifted := func(t *testing.T, dir string, to uint64, dur, shift float64, mtime time.Time) {
+	// audio writes the audio rep as segments of the cycled durs seconds,
+	// as many as fill 600 s, the last ending lead seconds after the
+	// video's end at 600 s.
+	audio := func(t *testing.T, dir string, durs []float64, lead float64, mtime time.Time) {
 		r := dashTrimReps[1]
-		loc := r.loc(dir, "ch", "p0")
-		writeTrimSegments(t, dir, "ch", "p0", r, 0, to, dur, mtime)
+		var mean float64
+		for _, d := range durs {
+			mean += d / float64(len(durs))
+		}
+		n := int(math.Round(600 / mean))
+		ends := make([]float64, n)
+		var sum float64
+		for i := range ends {
+			sum += durs[i%len(durs)]
+			ends[i] = sum
+		}
+		start := 600 + lead - sum
+		writeTrimSegments(t, dir, "ch", "p0", r, 0, uint64(n-1), mean, mtime)
 		var sidecar []byte
-		ticks := int64(dur * float64(r.scale))
-		off := int64(shift * float64(r.scale))
-		for n := uint64(0); n <= to; n++ {
-			line, err := json.Marshal(store.SegmentMeta{SegNo: n, StartPTS: int64(n)*ticks + off,
-				EndPTS: int64(n+1)*ticks + off, Timescale: r.scale})
+		at := func(sec float64) int64 { return int64(math.Round((start + sec) * float64(r.scale))) }
+		for i := range n {
+			from := 0.0
+			if i > 0 {
+				from = ends[i-1]
+			}
+			line, err := json.Marshal(store.SegmentMeta{SegNo: uint64(i), StartPTS: at(from), EndPTS: at(ends[i]), Timescale: r.scale})
 			if err != nil {
 				t.Fatal(err)
 			}
 			sidecar = append(append(sidecar, line...), '\n')
 		}
-		if err := os.WriteFile(loc.SidecarPath(), sidecar, 0o644); err != nil {
+		if err := os.WriteFile(r.loc(dir, "ch", "p0").SidecarPath(), sidecar, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, c := range []struct {
+	type row struct {
 		name  string
 		age   string
 		mtime time.Duration // before trimBase
 		vDur  float64       // video segment seconds; 600 s of it
-		aDur  float64       // audio segment seconds; 600 s of it
-		shift float64       // audio timestamps' lead over the video's, s
+		aDurs []float64     // audio segment seconds, cycled
+		lead  float64       // audio's end after the video's, s
 		warn  []string
 		held  string // the held_back the warning gives
-	}{
-		{"audio 10 h ahead", "200s", time.Hour, 2, 2, 36000, []string{"a0"}, "held_back=200"},
-		{"audio 6 s ahead", "200s", time.Hour, 2, 2, 6, []string{"a0"}, "held_back=3"},
-		{"well-behaved", "200s", time.Hour, 2, 2, 0, nil, ""},
+	}
+	two := []float64{2}
+	rows := []row{
+		{"audio 10 h ahead", "200s", time.Hour, 2, two, 36000, []string{"a0"}, "held_back=200"},
+		{"audio 30 s ahead", "200s", time.Hour, 2, two, 30, []string{"a0"}, "held_back=15"},
+		{"well-behaved", "200s", time.Hour, 2, two, 0, nil, ""},
 		// One audio segment straddles the video's cut time: held back by
 		// one, as on every ordinary pass of an ffmpeg stream.
-		{"audio boundaries 20 ms off", "200s", time.Hour, 2, 2, 0.02, nil, ""},
-		// Audio of 1 s against video of 4 s holds back three segments, all
-		// of them before the video's next boundary.
-		{"1 s audio against 4 s video", "201s", time.Hour, 4, 1, 0, nil, ""},
-		// One audio segment of 6 s straddles it: held back by one, 6 s of
-		// media against a video segment of 2 s.
-		{"6 s audio against 2 s video", "198s", time.Hour, 2, 6, 1, nil, ""},
-		{"ahead, inside the mtime guard", "200s", 100 * time.Second, 2, 2, 36000, nil, ""},
-		{"ahead, nothing aged", "1000s", time.Hour, 2, 2, 36000, nil, ""},
-	} {
+		{"audio boundaries 20 ms off", "200s", time.Hour, 2, two, 0.02, nil, ""},
+		{"1 s audio against 4 s video", "201s", time.Hour, 4, []float64{1}, 0, nil, ""},
+		// 6 s audio against 2 s video: one segment held back, 6 s of media.
+		{"6 s audio against 2 s video", "198s", time.Hour, 2, []float64{6}, 1, nil, ""},
+		{"ahead, inside the mtime guard", "200s", 100 * time.Second, 2, two, 36000, nil, ""},
+		{"ahead, nothing aged", "1000s", time.Hour, 2, two, 36000, nil, ""},
+	}
+	// A healthy track whose newest segment ends after the video's holds
+	// back that lead too, at any age limit.
+	for _, age := range []string{"197s", "201.3s", "205.7s"} {
+		rows = append(rows,
+			row{"AAC 1.984/2.005 s audio ending 1.51 s after the video, " + age, age, time.Hour, 2, []float64{1.984, 2.005}, 1.51, nil, ""},
+			row{"2 s audio ending 1.9 s after the video, " + age, age, time.Hour, 2, two, 1.9, nil, ""},
+			row{"1 s audio ending 3.5 s after 4 s video, " + age, age, time.Hour, 4, []float64{1}, 3.5, nil, ""})
+	}
+	for _, c := range rows {
 		t.Run(c.name, func(t *testing.T) {
 			var logs lockedBuffer
 			prev := slog.Default()
@@ -497,7 +521,7 @@ func TestHistoryAheadRepresentationWarnsOnce(t *testing.T) {
 			dir := gw.Store.DataDir
 			mtime := trimBase.Add(-c.mtime)
 			writeTrimSegments(t, dir, "ch", "p0", dashTrimReps[0], 0, uint64(600/c.vDur)-1, c.vDur, mtime)
-			shifted(t, dir, uint64(600/c.aDur)-1, c.aDur, c.shift, mtime)
+			audio(t, dir, c.aDurs, c.lead, mtime)
 			m := newTestManager(t, gw)
 			t.Cleanup(m.StopAll)
 			rt := trimTestChannel(t, m, "ch", limitedDASH(c.age, ""))
@@ -505,7 +529,7 @@ func TestHistoryAheadRepresentationWarnsOnce(t *testing.T) {
 			for range 3 {
 				mustPass(t, rt)
 			}
-			if c.shift == 36000 && c.warn != nil {
+			if c.lead == 36000 && c.warn != nil {
 				if got := heldNumbers(rt, "p0", "1", "a0"); !slices.Equal(got, span(0, 299)) {
 					t.Errorf("a0 holds %v, want all of 0..299", short(got))
 				}
@@ -518,5 +542,86 @@ func TestHistoryAheadRepresentationWarnsOnce(t *testing.T) {
 				t.Errorf("the warning does not give %s once:\n%s", c.held, out)
 			}
 		})
+	}
+}
+
+// cycledRun is segments of the cycled durs seconds, as many as fill about
+// total seconds, the last ending at end.
+func cycledRun(durs []float64, total, end float64) []cutSeg {
+	var mean float64
+	for _, d := range durs {
+		mean += d / float64(len(durs))
+	}
+	n := int(math.Round(total / mean))
+	var sum float64
+	for i := range n {
+		sum += durs[i%len(durs)]
+	}
+	segs := make([]cutSeg, n)
+	at := end - sum
+	for i := range segs {
+		d := durs[i%len(durs)]
+		segs[i] = cutSeg{SegNo: uint64(i), Timed: true, Start: at, End: at + d,
+			InIndex: true, Size: 1000, ModTime: cutOld}
+		at += d
+	}
+	return segs
+}
+
+// aheadWarns is whether warnAhead names the audio rep of a period of 600 s
+// of video of videoDurs and audio of audioDurs ending lead s after it, cut
+// at age.
+func aheadWarns(t *testing.T, videoDurs, audioDurs []float64, lead float64, age time.Duration) bool {
+	t.Helper()
+	var logs lockedBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(prev)
+	video := cycledRun(videoDurs, 600, 600)
+	vEnd := video[len(video)-1].End
+	in := input(age, 0, 0, period(true,
+		mkRep(cutVideo, video), mkRep(cutAudio, cycledRun(audioDurs, 600, vEnd+lead))))
+	h := &historyTrimmer{id: "ch"}
+	h.warnAhead([]*trimPeriod{{reps: []trimRep{
+		{ref: index.RepRef{PeriodID: "p0", ASID: "0", RepID: "v0"}, cut: in.Periods[0].Reps[0]},
+		{ref: index.RepRef{PeriodID: "p0", ASID: "1", RepID: "a0"}, cut: in.Periods[0].Reps[1]},
+	}}}, planCut(in))
+	return strings.Contains(logs.String(), "rep=a0")
+}
+
+// Two healthy tracks never warn, whatever their segment lengths, however far
+// the audio's newest segment ends past the video's (up to one audio segment)
+// and wherever the age limit cuts; audio 30 s ahead does.
+func TestHistoryAheadHealthyTracksNeverWarn(t *testing.T) {
+	var ages []time.Duration
+	for a := 190.0; a <= 212; a += 0.7 {
+		ages = append(ages, time.Duration(a*float64(time.Second)))
+	}
+	for _, c := range []struct {
+		name         string
+		video, audio []float64
+	}{
+		{"2 s against 2 s", []float64{2}, []float64{2}},
+		{"2 s video, AAC audio", []float64{2}, []float64{1.984, 2.005}},
+		{"4 s video, 1 s audio", []float64{4}, []float64{1}},
+		{"2 s video, 6 s audio", []float64{2}, []float64{6}},
+		{"6 s video, 2 s audio", []float64{6}, []float64{2}},
+		{"2-6 s video, 2 s audio", []float64{2, 6, 3, 4, 5}, []float64{2}},
+	} {
+		var own float64
+		for _, d := range c.audio {
+			own = max(own, d)
+		}
+		leads := []float64{-1.98, -0.5, 0, 0.02, 0.5, 1, 1.98, own / 4, own / 2, own * 3 / 4, own}
+		for _, lead := range leads {
+			for _, age := range ages {
+				if aheadWarns(t, c.video, c.audio, lead, age) {
+					t.Errorf("%s: warns at lead %.2f s, age %v", c.name, lead, age)
+				}
+			}
+		}
+	}
+	if !aheadWarns(t, []float64{2}, []float64{2}, 30, 200*time.Second) {
+		t.Error("audio 30 s ahead does not warn")
 	}
 }
