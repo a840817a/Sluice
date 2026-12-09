@@ -83,6 +83,31 @@ func TestAbsentTimescaleDefaultsToOne(t *testing.T) {
       </AdaptationSet>`,
 			wantTS: 1, wantN: 2,
 		},
+		// A SegmentBase lists its segments from its index, in the sidx's
+		// timescale; only Timing reads its own.
+		{
+			name: "SegmentBase without timescale",
+			typ:  "static",
+			as: `<AdaptationSet mimeType="video/mp4">
+        <Representation id="v0" bandwidth="1">
+          <BaseURL>v.mp4</BaseURL>
+          <SegmentBase indexRange="200-300"/>
+        </Representation>
+      </AdaptationSet>`,
+			wantTS: 1,
+		},
+		{
+			name: "SegmentBase inherits the AdaptationSet's timescale, not the default",
+			typ:  "static",
+			as: `<AdaptationSet mimeType="video/mp4">
+        <SegmentBase timescale="90000"/>
+        <Representation id="v0" bandwidth="1">
+          <BaseURL>v.mp4</BaseURL>
+          <SegmentBase indexRange="200-300"/>
+        </Representation>
+      </AdaptationSet>`,
+			wantTS: 90000,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
