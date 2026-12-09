@@ -2749,8 +2749,8 @@ test('C turns subtitles on with the remembered language, else the first track, a
   h.playback.toggleText();
   assert.equal(activeText(h), 12);
   assert.deepEqual(toasts(h), ['字幕：日文', '字幕：關閉', '字幕：日文']);
-  // No remembered language, or one the channel lacks: the first track, which is then the choice.
-  for (const stored of [undefined, JSON.stringify({ text: 'off', textOn: { language: 'fr', role: '' } }), 'not json']) {
+  // No remembered language: the first track, which is then the choice.
+  for (const stored of [undefined, 'not json']) {
     const g = await textHarness(t, { stored });
     await g.playback.start();
     g.playback.toggleText();
@@ -2762,6 +2762,59 @@ test('C turns subtitles on with the remembered language, else the first track, a
   await on.playback.start();
   on.playback.toggleText();
   assert.equal(activeText(on), null);
+});
+
+test('C on a channel that lacks the remembered language shows the first track and leaves what is remembered alone', async t => {
+  const toasts = h => h.events.filter(e => e.type === 'toast').map(e => e.message);
+  const ZH = { language: 'zh-Hant', role: 'subtitle' };
+  for (const stored of [JSON.stringify({ text: ZH, textOn: ZH }), JSON.stringify({ text: 'off', textOn: ZH }),
+    JSON.stringify({ text: { language: 'fr', role: '' } })]) {
+    const h = await textHarness(t, { stored, tracks: [textTrack(10, 'en'), textTrack(12, 'ja')] });
+    await h.playback.start();
+    h.playback.toggleText();
+    assert.equal(activeText(h), 10, stored);
+    assert.equal(h.storage.getItem(TKEY), stored, 'nothing is written');
+    assert.equal(toasts(h).at(-1), '字幕：英文');
+    assert.equal(trackEvents(h).at(-1).view.sections[0].items[1].checked, true);
+    // It stays on through a recovery reload of the same visit, and through a Period change.
+    h.player.emit('error', { severity: 2 });
+    await h.clock.advance(1000);
+    assert.deepEqual([h.player.loads.length, activeText(h)], [2, 10]);
+    h.player.textTracks = [textTrack(20, 'en'), textTrack(22, 'ja')];
+    h.player.emit('trackschanged');
+    assert.equal(activeText(h), 20);
+    h.playback.toggleText();
+    assert.equal(activeText(h), null);
+    assert.equal(h.storage.getItem(TKEY), stored, 'off is not written either');
+    assert.equal(toasts(h).at(-1), '字幕：關閉');
+    // Off, it stays off through a reload: what is remembered is not on this channel.
+    h.player.emit('error', { severity: 2 });
+    await h.clock.advance(1000);
+    assert.equal(activeText(h), null);
+    // A menu choice is a choice: it is remembered, and replaces the temporary track.
+    h.playback.toggleText();
+    h.playback.chooseText(22);
+    assert.deepEqual(storedTracks(h.storage), { text: JA, textOn: JA });
+    h.player.emit('error', { severity: 2 });
+    await h.clock.advance(3000);
+    assert.equal(activeText(h), 22);
+    // And off from the menu replaces it too.
+    const g = await textHarness(t, { stored, tracks: [textTrack(10, 'en')] });
+    await g.playback.start();
+    g.playback.toggleText();
+    g.playback.chooseText(null);
+    g.player.emit('error', { severity: 2 });
+    await g.clock.advance(1000);
+    assert.equal(activeText(g), null);
+    assert.equal(storedTracks(g.storage).text, 'off');
+  }
+  // The visit after: the channel that has the language shows it, and C turns it off and on again.
+  const stored = JSON.stringify({ text: ZH, textOn: ZH });
+  const later = await textHarness(t, { stored, tracks: [textTrack(10, 'en'), textTrack(14, 'zh-HANT')] });
+  await later.playback.start();
+  assert.equal(activeText(later), 14);
+  later.playback.toggleText(); later.playback.toggleText();
+  assert.equal(activeText(later), 14);
 });
 
 test('C on a channel without subtitles says so, and does nothing before the channel has loaded or after the page is gone', async t => {
@@ -3010,6 +3063,21 @@ test('C asks playback to toggle the subtitles and shows the controls, and leaves
   assert.deepEqual(pg.press('c', { prevented: true }), { did: [], prevented: false });
   // Clicked on a button with the mouse, the key still reaches the player.
   pg.press('c', { target: pg.el('btn-mute') }); assert.equal(toggles(), 3);
+});
+
+test('through the page, C on a channel without the remembered language leaves the storage alone, and the next channel with it shows it', async t => {
+  const stored = JSON.stringify({ text: { language: 'zh-Hant', role: 'subtitle' }, textOn: { language: 'zh-Hant', role: 'subtitle' } });
+  const storage = mapStorage({ [TKEY]: stored });
+  const first = await pageHarness(t, { real: true, storage, textTracks: () => [textTrack(10, 'en'), textTrack(12, 'ja')] });
+  assert.equal(first.shakaPlayer.textTracks.find(x => x.active), undefined);
+  first.fire(first.el('wrap'), 'keydown', keydown('c'));
+  assert.equal(first.shakaPlayer.textTracks.find(x => x.active)?.id, 10);
+  assert.equal(first.el('seek-toast').textContent, '字幕：英文');
+  first.fire(first.el('wrap'), 'keydown', keydown('c'));
+  assert.equal(first.shakaPlayer.textTracks.find(x => x.active), undefined);
+  assert.equal(storage.getItem(TKEY), stored);
+  const second = await pageHarness(t, { real: true, storage, textTracks: () => [textTrack(10, 'en'), textTrack(14, 'zh-HANT')] });
+  assert.equal(second.shakaPlayer.textTracks.find(x => x.active)?.id, 14);
 });
 
 test('on the real playback, C says so on a channel without subtitles and toggles one with, through the page', async t => {

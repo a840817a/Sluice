@@ -35,7 +35,7 @@ A viewer's choice of how one channel plays in their browser: automatic, or one h
 _Avoid_: Pinned track, fixed quality, ABR setting
 
 **Track preference**:
-A viewer's choice of which subtitle track plays, as a language and role, or none: remembered in their browser for every channel, not one. A channel that has a track in that language plays it, through reconnects, Period changes and later visits; on one that has none, subtitles stay off and the choice is kept for the next channel that has it. With no choice yet, nothing is shown, whatever the origin marks as default or forced.
+A viewer's choice of which subtitle track plays, as a language and role, or none, and of which audio track plays, as a language and role: remembered in their browser for every channel, not one. Only choosing a row in the tracks menu changes it. A channel that has a track in that language plays it, through reconnects, Period changes and later visits; on one that has none, the subtitles stay off (the audio is the stream's own default) and the choice is kept for the next channel that has it. The `c` key shows the first subtitle track of a channel that lacks the remembered language for that visit only, and leaves the choice as it was. With no choice yet, no subtitle is shown, whatever the origin marks as default or forced, and the audio is the stream's own default.
 _Avoid_: Subtitle setting, caption preference, default track
 
 ## Timeline

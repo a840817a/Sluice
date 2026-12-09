@@ -78,6 +78,9 @@ export function createPlayback({ player, video, source, onEvent,
   let textPref = readStoredPreference();
   let textReady = false;
   let priming = false;
+  // A track the C key turned on because the remembered language is not on this
+  // channel: it plays for this visit only and is never written to storage.
+  let borrowedText = null;
 
   function emit(type, detail = {}) {
     if (!disposed) onEvent({ type, ...detail });
@@ -123,7 +126,8 @@ export function createPlayback({ player, video, source, onEvent,
   // all). It selects only when the two differ.
   function wantedText(text) {
     const want = textPref.text;
-    return want && want !== 'off' ? matchText(text, want) : null;
+    const remembered = want && want !== 'off' ? matchText(text, want) : null;
+    return remembered || (borrowedText ? matchText(text, borrowedText) : null);
   }
   function applyText() {
     if (!textReady || disposed || priming) return;
@@ -608,6 +612,7 @@ export function createPlayback({ player, video, source, onEvent,
     const text = readTextTracks();
     const track = id === null || !text ? null : text.find(t => t.id === id);
     if (id !== null && !track) return;
+    borrowedText = null;
     textPref = track ? { text: wantOf(track), textOn: wantOf(track) } : { text: 'off', textOn: textPref.textOn };
     saveTextPreference();
     applyText();
@@ -625,8 +630,15 @@ export function createPlayback({ player, video, source, onEvent,
     }
     const on = text.find(t => t.active);
     const remembered = textPref.text && textPref.text !== 'off' ? textPref.text : textPref.textOn;
-    const track = on ? null : (remembered && matchText(text, remembered)) || text[0];
-    chooseText(track ? track.id : null);
+    const known = remembered ? matchText(text, remembered) : null;
+    const track = on ? null : known || text[0];
+    // Only a choice in the menu changes the remembered language: a track
+    // turned on or off here without it being on this channel is not saved.
+    if (remembered && !known && (on ? borrowedText : true)) {
+      borrowedText = on ? null : wantOf(track);
+      applyText();
+      publishTracks();
+    } else chooseText(track ? track.id : null);
     const name = track ? trackNames(text)[text.indexOf(track)] : '關閉';
     emit('toast', { message: `字幕：${name}`, duration: 1200 });
   }
