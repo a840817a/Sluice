@@ -51,6 +51,9 @@ type ingestPipeline struct {
 	keys    *hlskey.Cache
 	// decrypt exists only for a DASH channel in key mode decrypt.
 	decrypt *dashdecrypt.Registry
+	// history is the history the pipeline was built for, resolved once here;
+	// the runtime keeps it and everything downstream reads it.
+	history gocfg.HistoryConfig
 }
 
 // fetchStore is the machinery that fetches a channel's segment tasks from
@@ -120,6 +123,17 @@ func (f fetchStore) fetchAll(ctx context.Context, wg *sync.WaitGroup, tasks []*q
 	}
 }
 
+// resolveHistory is the history a channel runs under: its own, or the
+// gateway's when it sets none, with an unset mode read as all (a gateway
+// config that did not come through Load has none).
+func resolveHistory(gwCfg gocfg.Config, cfg Config) gocfg.HistoryConfig {
+	h := cfg.EffectiveHistory(gwCfg.Store.HistoryConfig)
+	if h.History == "" {
+		h.History = gocfg.HistoryAll
+	}
+	return h
+}
+
 // channelGatewayConfig merges gateway defaults with this channel's settings.
 //
 // The result is a copy: several fields are per-channel only (marked yaml:"-" on
@@ -128,7 +142,7 @@ func (f fetchStore) fetchAll(ctx context.Context, wg *sync.WaitGroup, tasks []*q
 func channelGatewayConfig(gwCfg gocfg.Config, cfg Config) gocfg.Config {
 	chGwCfg := gwCfg
 	chGwCfg.Origin.SourceURL = cfg.SourceURL
-	chGwCfg.Store.KeepAllSegments = cfg.KeepsAllSegments()
+	chGwCfg.Store.HistoryConfig = resolveHistory(gwCfg, cfg)
 	return chGwCfg
 }
 
@@ -214,6 +228,7 @@ func newIngestPipeline(gwCfg gocfg.Config, id string, cfg Config, decrypt *dashd
 		fetchStore: fs,
 		progress:   prog,
 		decrypt:    decrypt,
+		history:    chGwCfg.Store.HistoryConfig,
 	}
 	p.attachSource(id, cfg, chGwCfg)
 	return p

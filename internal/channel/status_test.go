@@ -246,14 +246,14 @@ func TestChannelInfoFillsInDefaults(t *testing.T) {
 		if got.SourceType != SourceDASH || got.KeyMode != KeyModePassthrough {
 			t.Errorf("%s: source_type %q, key_mode %q; want dash, passthrough", name, got.SourceType, got.KeyMode)
 		}
-		for field, v := range map[string]*bool{"enable_playready": got.EnablePlayReady, "enable_widevine": got.EnableWidevine, "keep_all_segments": got.KeepAllSegments} {
+		for field, v := range map[string]*bool{"enable_playready": got.EnablePlayReady, "enable_widevine": got.EnableWidevine} {
 			if v == nil || !*v {
 				t.Errorf("%s: %s = %v, want true", name, field, v)
 			}
 		}
 	}
 	stored, _ := m.store.Get("old")
-	if stored.SourceType != "" || stored.KeyMode != "" || stored.EnablePlayReady != nil || stored.EnableWidevine != nil || stored.KeepAllSegments != nil {
+	if stored.SourceType != "" || stored.KeyMode != "" || stored.EnablePlayReady != nil || stored.EnableWidevine != nil || stored.History != "" {
 		t.Errorf("store = %+v, want the defaults left out", stored)
 	}
 }

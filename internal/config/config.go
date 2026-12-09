@@ -105,12 +105,8 @@ type StoreConfig struct {
 	// DataDir.
 	LowSpace LowSpaceConfig `yaml:"low_space"`
 	// HistoryConfig is how much of a channel's past the gateway keeps; the
-	// default for every channel. Nothing reads it yet.
+	// default for every channel that sets none of its own.
 	HistoryConfig `yaml:",inline"`
-	// KeepAllSegments is per-channel only; populated by the channel manager from
-	// the channel config. Keeps every fetched segment available in live DVR,
-	// which also means Cleanup is ignored: no segments are deleted.
-	KeepAllSegments bool `yaml:"-"`
 }
 
 // LowSpaceConfig sets the two free-space levels of the data directory's

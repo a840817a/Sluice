@@ -33,7 +33,7 @@ const (
 )
 
 // withheldChannel is a DASH decrypt channel that deletes what its index
-// ages out (keep_all_segments false, cleanup on_expire), with its registry
+// ages out (history window, cleanup on_expire), with its registry
 // opened and its live index built as the runtime builds them.
 type withheldChannel struct {
 	dir string
@@ -50,9 +50,8 @@ func newWithheldChannel(t *testing.T, window index.Window) *withheldChannel {
 	gwCfg.Store.DataDir = dir
 	gwCfg.Store.Cleanup = gocfg.CleanupOnExpire
 	gwCfg.Window.Depth, gwCfg.Window.SafeEdgeBuffer = window.Depth, window.SafeEdge
-	keepAll := false
 	cfg := Config{SourceURL: "http://origin/live.mpd", KeyMode: KeyModeDecrypt,
-		ContentKeys: []string{withheldVideoKey}, KeepAllSegments: &keepAll}
+		ContentKeys: []string{withheldVideoKey}, History: "window"}
 	r, err := openDecryptRegistry(gwCfg, "c", cfg)
 	if err != nil {
 		t.Fatal(err)

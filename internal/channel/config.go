@@ -1,5 +1,7 @@
 package channel
 
+import gocfg "github.com/a840817a/sluice/internal/config"
+
 // Header represents a single HTTP header name/value pair.
 type Header struct {
 	Name  string `json:"name"`
@@ -61,16 +63,17 @@ type Config struct {
 	// IsVOD is set to true after a successful live→VOD transition so the gateway
 	// can restore VOD mode (using an unbounded ring buffer) after a restart.
 	IsVOD bool `json:"is_vod,omitempty"`
-	// KeepAllSegments keeps every fetched segment available in the live DVR
-	// window for the lifetime of the channel: no time-based expiration, and an
-	// unbounded ring buffer. It is a pointer because nil (the field left out)
-	// means "keep", not "window": only an explicit false selects the sliding
-	// window.
-	//
-	// It does not decide whether the channel transitions to VOD when the
-	// origin ends; that happens either way. It decides how much history the
-	// live channel still holds when it does.
-	KeepAllSegments *bool `json:"keep_all_segments,omitempty"`
+	// History is how much of the channel's past stays available: "all",
+	// "limited" or "window". Empty inherits the gateway's store block, which
+	// then also supplies the limits; see EffectiveHistory. It does not decide
+	// whether the channel transitions to VOD when the origin ends, only how
+	// much history the live channel still holds when it does.
+	History string `json:"history,omitempty"`
+	// HistoryMaxAge and HistoryMaxBytes are the limits of history "limited",
+	// as a Go duration such as "168h" and a size such as "500GiB". Either may
+	// be left out, not both. Any other mode, inherit included, takes neither.
+	HistoryMaxAge   string `json:"history_max_age,omitempty"`
+	HistoryMaxBytes string `json:"history_max_bytes,omitempty"`
 }
 
 // BoolPtr returns a pointer to b for optional JSON booleans.
@@ -145,10 +148,28 @@ func (c Config) WidevineEnabled() bool {
 	return c.EnableWidevine == nil || *c.EnableWidevine
 }
 
-// KeepsAllSegments returns true unless the channel explicitly asks for the
-// sliding window. Keeping everything is the default: a channel that ends up as
-// VOD is only as complete as what it still holds, and an operator who wants the
-// window has to say so.
-func (c Config) KeepsAllSegments() bool {
-	return c.KeepAllSegments == nil || *c.KeepAllSegments
+// historyConfig is the channel's own three history values, unparsed.
+func (c Config) historyConfig() gocfg.HistoryConfig {
+	return gocfg.HistoryConfig{
+		History:  gocfg.HistoryMode(c.History),
+		MaxAge:   c.HistoryMaxAge,
+		MaxBytes: c.HistoryMaxBytes,
+	}
+}
+
+// EffectiveHistory is the history the channel runs under: def, the gateway's
+// store block, when the channel sets no mode, else the channel's own three
+// values parsed. It never mixes the two: a channel that sets a mode owns its
+// limits, and one that sets none owns nothing. A channel value that does not
+// parse (validation keeps one out of the store, a hand-edited file could
+// not) falls back to def.
+func (c Config) EffectiveHistory(def gocfg.HistoryConfig) gocfg.HistoryConfig {
+	if c.History == "" {
+		return def
+	}
+	h, err := gocfg.ParseHistory("", c.historyConfig())
+	if err != nil {
+		return def
+	}
+	return h
 }

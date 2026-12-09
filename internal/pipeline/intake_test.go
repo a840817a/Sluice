@@ -283,7 +283,7 @@ func TestStoreRetriesAFailedWrite(t *testing.T) {
 func TestStoreExpiresWhatLeftTheWindow(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.Config{
-		Store:  config.StoreConfig{DataDir: dir},
+		Store:  windowStore(config.StoreConfig{DataDir: dir}),
 		Window: config.WindowConfig{Depth: 4 * time.Second},
 	}
 	ci := index.NewChannelIndex(index.PublishImmediately, Retention(cfg))
@@ -302,10 +302,16 @@ func TestStoreExpiresWhatLeftTheWindow(t *testing.T) {
 	}
 }
 
+// windowStore is sc with history window, the bounded index these tests expire.
+func windowStore(sc config.StoreConfig) config.StoreConfig {
+	sc.History = config.HistoryWindow
+	return sc
+}
+
 // onExpireConfig is a bounded channel that deletes what leaves its window.
 func onExpireConfig(dir string, depth time.Duration) config.Config {
 	return config.Config{
-		Store:  config.StoreConfig{DataDir: dir, Cleanup: config.CleanupOnExpire},
+		Store:  windowStore(config.StoreConfig{DataDir: dir, Cleanup: config.CleanupOnExpire}),
 		Window: config.WindowConfig{Depth: depth},
 	}
 }

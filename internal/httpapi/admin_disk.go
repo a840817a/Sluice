@@ -15,6 +15,16 @@ type diskResponse struct {
 	Leftovers  []diskLeftover `json:"leftovers"`
 	// LowSpace says where the free space stands against the low-space levels.
 	LowSpace ch.LowSpaceStatus `json:"low_space"`
+	// HistoryDefault is the gateway's store history block as written: what a
+	// channel with no history of its own inherits.
+	HistoryDefault historyDefault `json:"history_default"`
+}
+
+// historyDefault is store.history and its limits, as the config spells them.
+type historyDefault struct {
+	History         string `json:"history"`
+	HistoryMaxAge   string `json:"history_max_age"`
+	HistoryMaxBytes string `json:"history_max_bytes"`
 }
 
 // diskLeftover is a directory of the data dir that belongs to no configured
@@ -36,6 +46,8 @@ func (a *AdminServer) handleDisk(w http.ResponseWriter, r *http.Request) {
 		Leftovers: make([]diskLeftover, 0, len(rep.Leftovers)),
 		LowSpace:  a.manager.LowSpace(),
 	}
+	h := a.manager.HistoryDefault()
+	out.HistoryDefault = historyDefault{History: string(h.History), HistoryMaxAge: h.MaxAge, HistoryMaxBytes: h.MaxBytes}
 	for _, l := range rep.Leftovers {
 		out.Leftovers = append(out.Leftovers, diskLeftover{Name: l.Name, DataBytes: l.Data, ExportBytes: l.Export})
 	}

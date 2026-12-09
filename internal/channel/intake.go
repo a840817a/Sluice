@@ -10,7 +10,8 @@ import (
 )
 
 // withDefaults fills in what an operator may leave out: a DASH source, the
-// passthrough key mode, both DRM systems, and keeping every segment.
+// passthrough key mode, and both DRM systems. History stays as it is: empty
+// means the gateway's default.
 func (c Config) withDefaults() Config {
 	if c.SourceType == "" {
 		c.SourceType = SourceDASH
@@ -23,9 +24,6 @@ func (c Config) withDefaults() Config {
 	}
 	if c.EnableWidevine == nil {
 		c.EnableWidevine = BoolPtr(true)
-	}
-	if c.KeepAllSegments == nil {
-		c.KeepAllSegments = BoolPtr(true)
 	}
 	return c
 }

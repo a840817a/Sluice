@@ -108,20 +108,22 @@ func waitForMode(t *testing.T, rt *channelRuntime, want ChannelMode, within time
 	t.Fatalf("channel mode is %v after %v, want %v", rt.Mode(), within, want)
 }
 
-// TestKeepAllSegmentsDefaultsToKeeping pins the default a config that says
-// nothing gets. Everything downstream — ring capacity, expiry, how much history
-// survives into VOD — follows from this one answer, and before the flip an
+// TestHistoryDefaultsToKeeping pins the default a config that says nothing
+// gets. Everything downstream — ring capacity, expiry, how much history
+// survives into VOD — follows from this one answer, and before history an
 // absent value meant the 120-segment sliding window.
-func TestKeepAllSegmentsDefaultsToKeeping(t *testing.T) {
-	if !(Config{}).KeepsAllSegments() {
-		t.Error("a config with no keep_all_segments does not keep all segments")
+func TestHistoryDefaultsToKeeping(t *testing.T) {
+	var gw gocfg.Config
+	gw.Store.History = gocfg.HistoryAll
+	if got := resolveHistory(gw, Config{}).History; got != gocfg.HistoryAll {
+		t.Errorf("a config with no history resolves to %q, want all", got)
 	}
 	if pipeline.Retention(channelGatewayConfig(gocfg.Config{}, Config{})).Bounded {
 		t.Error("the default config's live index is bounded, want it to keep everything")
 	}
-	window := Config{KeepAllSegments: BoolPtr(false)}
-	if window.KeepsAllSegments() {
-		t.Error("an explicit keep_all_segments:false was not honoured")
+	window := Config{History: "window"}
+	if got := resolveHistory(gw, window).History; got != gocfg.HistoryWindow {
+		t.Errorf("history window resolves to %q", got)
 	}
 	if !pipeline.Retention(channelGatewayConfig(gocfg.Config{}, window)).Bounded {
 		t.Error("window mode's live index is unbounded; the window would never expire")
@@ -164,10 +166,10 @@ func TestWindowModeChannelStillTransitions(t *testing.T) {
 	m, store, _ := managerWithStore(t)
 
 	cfg := Config{
-		SourceURL:       origin.URL + "/master.m3u8",
-		SourceType:      SourceHLS,
-		Enabled:         true,
-		KeepAllSegments: BoolPtr(false),
+		SourceURL:  origin.URL + "/master.m3u8",
+		SourceType: SourceHLS,
+		Enabled:    true,
+		History:    "window",
 	}
 	if err := store.Put("ch", cfg); err != nil {
 		t.Fatalf("put: %v", err)

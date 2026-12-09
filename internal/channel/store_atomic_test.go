@@ -18,7 +18,7 @@ func TestStoreSaveFailureKeepsCommittedState(t *testing.T) {
 				c.LicenseHeaders[0].Value = "changed"
 				*c.EnablePlayReady = false
 				*c.EnableWidevine = false
-				*c.KeepAllSegments = false
+				c.History = "window"
 			})
 			return err
 		},
@@ -31,7 +31,7 @@ func TestStoreSaveFailureKeepsCommittedState(t *testing.T) {
 				cfg := Config{
 					Title: "original", FetchHeaders: []Header{{Name: "X-Test", Value: "original"}},
 					LicenseHeaders:  []Header{{Name: "X-Test", Value: "original"}},
-					EnablePlayReady: BoolPtr(true), EnableWidevine: BoolPtr(true), KeepAllSegments: BoolPtr(true),
+					EnablePlayReady: BoolPtr(true), EnableWidevine: BoolPtr(true), History: "all",
 				}
 				if err := s.Put("keep", cfg); err != nil {
 					t.Fatal(err)
@@ -114,7 +114,7 @@ func TestStoreConfigOwnership(t *testing.T) {
 			cfg := Config{
 				FetchHeaders:    []Header{{Name: "X-Test", Value: "original"}},
 				LicenseHeaders:  []Header{{Name: "X-Test", Value: "original"}},
-				EnablePlayReady: BoolPtr(true), EnableWidevine: BoolPtr(true), KeepAllSegments: BoolPtr(true),
+				EnablePlayReady: BoolPtr(true), EnableWidevine: BoolPtr(true), History: "all",
 			}
 			if err := s.Put("keep", cfg); err != nil {
 				t.Fatal(err)
@@ -142,7 +142,7 @@ func TestStoreConfigOwnership(t *testing.T) {
 			external.LicenseHeaders[0].Value = "changed"
 			*external.EnablePlayReady = false
 			*external.EnableWidevine = false
-			*external.KeepAllSegments = false
+			external.History = "window"
 			disk, err := NewStore(path)
 			if err != nil {
 				t.Fatal(err)

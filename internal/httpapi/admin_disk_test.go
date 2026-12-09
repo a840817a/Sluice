@@ -104,8 +104,9 @@ func TestDiskStatusAndEndpoint(t *testing.T) {
 	got := getRaw(t, h, "/admin/api/disk")
 	want := map[string]string{
 		"free_bytes": "7000", "total_bytes": "9000", "used_bytes": "159",
-		"leftovers": `[{"name":"old","data_bytes":4,"export_bytes":30}]`,
-		"low_space": `{"state":"ok","warn_bytes":0,"stop_bytes":0,"resume_at_bytes":0}`,
+		"leftovers":       `[{"name":"old","data_bytes":4,"export_bytes":30}]`,
+		"low_space":       `{"state":"ok","warn_bytes":0,"stop_bytes":0,"resume_at_bytes":0}`,
+		"history_default": `{"history":"all","history_max_age":"","history_max_bytes":""}`,
 	}
 	for k, v := range want {
 		if string(got[k]) != v {
@@ -129,7 +130,7 @@ func TestDiskEndpointWithUnknownSpace(t *testing.T) {
 		t.Fatalf("GET /admin/api/disk: %d %s", w.Code, w.Body)
 	}
 	body := strings.TrimSpace(w.Body.String())
-	if want := `{"used_bytes":0,"leftovers":[],"low_space":{"state":"ok","warn_bytes":0,"stop_bytes":0,"resume_at_bytes":0}}`; body != want {
+	if want := `{"used_bytes":0,"leftovers":[],"low_space":{"state":"ok","warn_bytes":0,"stop_bytes":0,"resume_at_bytes":0},"history_default":{"history":"all","history_max_age":"","history_max_bytes":""}}`; body != want {
 		t.Errorf("answer = %s, want %s", body, want)
 	}
 }

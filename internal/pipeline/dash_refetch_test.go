@@ -185,7 +185,7 @@ func TestDASHDecryptStopLeavesWithheldOnDisk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := config.Config{Store: config.StoreConfig{DataDir: dir, KeepAllSegments: true}, Worker: config.WorkerConfig{FetchWorkers: 1, MaxRetriesStatic: 1}}
+	cfg := config.Config{Store: config.StoreConfig{DataDir: dir}, Worker: config.WorkerConfig{FetchWorkers: 1, MaxRetriesStatic: 1}}
 	broker := queue.NewBroker(100)
 	pool := fetch.NewPool(fetch.NewFetcher(nil, nil, 1<<20, time.Second), broker, cfg.Worker.FetchWorkers)
 	p := NewProcessor(cfg, "ch", index.NewChannelIndex(index.PublishImmediately, index.Retention{}), broker)
