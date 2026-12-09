@@ -104,6 +104,9 @@ type StoreConfig struct {
 	// LowSpace says when the gateway reacts to little free space under
 	// DataDir.
 	LowSpace LowSpaceConfig `yaml:"low_space"`
+	// HistoryConfig is how much of a channel's past the gateway keeps; the
+	// default for every channel. Nothing reads it yet.
+	HistoryConfig `yaml:",inline"`
 	// KeepAllSegments is per-channel only; populated by the channel manager from
 	// the channel config. Keeps every fetched segment available in live DVR,
 	// which also means Cleanup is ignored: no segments are deleted.
@@ -170,6 +173,11 @@ func (c *Config) validate() error {
 		return fmt.Errorf("store.cleanup: unknown value %q (want %q or %q)",
 			c.Store.Cleanup, CleanupDisabled, CleanupOnExpire)
 	}
+	h, err := ParseHistory("store.", c.Store.HistoryConfig)
+	if err != nil {
+		return err
+	}
+	c.Store.HistoryConfig = h
 	return c.Store.LowSpace.parse()
 }
 
@@ -206,6 +214,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Store.Cleanup == "" {
 		c.Store.Cleanup = CleanupDisabled
+	}
+	if c.Store.History == "" {
+		c.Store.History = HistoryAll
 	}
 	if c.Store.LowSpace.Warn == "" {
 		c.Store.LowSpace.Warn = "10GiB"

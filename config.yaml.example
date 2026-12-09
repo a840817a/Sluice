@@ -86,6 +86,12 @@ store:
     # 直到剩餘空間回到此值的兩倍；已存的內容照常播放，也不會因此刪除任何東西。
     # 必須小於 warn。
     stop: "2GiB"
+  # 保留多少過去的內容：all（預設，全部保留）| limited（保留在下列上限內的內容，
+  # 至少要設一個上限）| window（只保留 live 視窗）。
+  # history: "all"
+  # 只在 history: limited 時使用；留空或 0 = 不限。
+  # history_max_age: "168h"       # Go duration
+  # history_max_bytes: "500GiB"   # 大小寫法同 low_space
 
 window:
   # 滑動視窗深度（timeShiftBufferDepth），live MPD 保留的時間長度
