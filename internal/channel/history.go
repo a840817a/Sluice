@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -83,8 +84,7 @@ type historyTrimmer struct {
 	usage   historyUsage
 	lost    func(size int64)
 
-	// now reads the clock that ages segment files; tests replace it. The
-	// byte rule's walk check reads the real clock, which the tracker uses.
+	// now reads the clock that ages segment files; tests replace it.
 	now   func() time.Time
 	lstat func(string) (fs.FileInfo, error)
 	// removeFiles is store.RemoveFiles; tests watch what it is given.
@@ -95,11 +95,11 @@ type historyTrimmer struct {
 
 	// passMu keeps passes apart; it guards the fields below it.
 	passMu sync.Mutex
-	// lastStep is when the last step that deleted something ended, on the
-	// real clock. A walk that began before it does not count that step.
-	lastStep time.Time
-	// walkAsked is whether a walk was asked for since the last fresh one.
+	// walkAsked is whether a walk was asked for since the last figure the
+	// byte rule could use, and askedOver the WalkStart of the figure that
+	// was unusable then: a newer figure that is unusable too asks again.
 	walkAsked bool
+	askedOver time.Time
 
 	mu           sync.Mutex
 	trimmedFiles int64
@@ -134,6 +134,12 @@ func (m *Manager) newHistoryTrimmer(rt *channelRuntime) *historyTrimmer {
 	}
 	if rt.decrypt != nil {
 		h.trimmed = rt.decrypt.Trimmed
+	}
+	if rt.history.MaxBytesValue > 0 {
+		// The rebuild that built this runtime's index removed temp files
+		// without reporting them lost, and a figure from before may count
+		// them: the byte rule waits for a walk begun from here.
+		h.askWalk()
 	}
 	if age := rt.history.MaxAgeDuration; age > 0 && age < floor {
 		slog.Warn("history_max_age is shorter than the live window span; the span applies instead",
@@ -218,11 +224,18 @@ type trimRep struct {
 
 // trimPeriod is one period of the index.
 type trimPeriod struct {
-	id     string
+	id string
+	// listed is whether planCut takes the period as listed: the origin
+	// lists it, or it is promoted.
 	listed bool
-	reps   []trimRep
+	// promoted is whether the origin does not list it but its newest file
+	// is no older than the newest of the oldest listed period with files
+	// (or no listed period has files): a stale listing may omit the
+	// current period, which must not then go as the oldest.
+	promoted bool
+	reps     []trimRep
 	// newest is the modification time of its newest segment file, which
-	// orders unlisted periods.
+	// orders unlisted and promoted periods.
 	newest time.Time
 }
 
@@ -246,9 +259,9 @@ func (h *historyTrimmer) pass(ctx context.Context) error {
 		return nil
 	}
 	excess, byteRule := h.byteExcess()
-	periods := h.gather(listing)
-	if len(periods) == 0 {
-		return nil
+	periods, asListed, err := h.gather(ctx, listing)
+	if err != nil || len(periods) == 0 {
+		return err
 	}
 	in := cutInput{
 		Periods: make([]cutPeriod, len(periods)),
@@ -262,12 +275,14 @@ func (h *historyTrimmer) pass(ctx context.Context) error {
 			in.Periods[p].Reps[x] = r.cut
 		}
 	}
-	h.stat(periods, in, excess > 0)
-	plan, rule := planCut(in), "age"
+	if err := h.stat(ctx, periods, in, excess > 0); err != nil {
+		return err
+	}
+	plan, rule := planBoth(in, periods, asListed), "age"
 	if excess > 0 {
 		byAge := planned(plan)
 		in.Excess = excess
-		plan = planCut(in)
+		plan = planBoth(in, periods, asListed)
 		switch {
 		case byAge == 0:
 			rule = "bytes"
@@ -287,6 +302,34 @@ func (h *historyTrimmer) pass(ctx context.Context) error {
 	return err
 }
 
+// planBoth is planCut of in, the periods in gather's order. With promoted
+// periods it also plans the order the origin's listing gives, asListed
+// (indexes into periods, promoted periods unlisted and oldest by mtime),
+// and keeps per Representation the shorter prefix: whichever order is
+// wrong, neither its oldest listed period nor a promoted one loses more
+// than the other order allows.
+func planBoth(in cutInput, periods []*trimPeriod, asListed []int) cutPlan {
+	plan := planCut(in)
+	if asListed == nil {
+		return plan
+	}
+	alt := in
+	alt.Periods = make([]cutPeriod, len(asListed))
+	for k, p := range asListed {
+		alt.Periods[k] = in.Periods[p]
+		alt.Periods[k].Listed = !periods[p].promoted
+	}
+	other := planCut(alt)
+	for k, p := range asListed {
+		pc := &plan.Periods[p]
+		for x := range pc.Delete {
+			pc.Delete[x] = min(pc.Delete[x], other.Periods[k].Delete[x])
+		}
+		pc.Whole = pc.Whole && other.Periods[k].Whole
+	}
+	return plan
+}
+
 // planned is how many segments plan deletes.
 func planned(plan cutPlan) int {
 	n := 0
@@ -299,20 +342,21 @@ func planned(plan cutPlan) int {
 }
 
 // byteExcess is how many bytes the channel's media is over history_max_bytes
-// by its last walk, and whether that walk may be used at all: only one that
-// began after the last deleting step, since a walk sets the figure it found
-// and so overwrites what was lost during it. Otherwise it asks for a walk,
-// once until a fresh one arrives.
+// by the tracker's figure, and whether that figure may be used at all: not
+// before a first walk, nor when the tracker says it is Overlapped (it may
+// count bytes already deleted). Then it asks for one walk, and again only
+// once a newer figure is unusable too. A usable figure is the walk's moved by
+// every segment written and removed since, so passes in a row at the limit
+// each cut only what was stored in between, and ask for no walk.
 func (h *historyTrimmer) byteExcess() (excess int64, ok bool) {
 	limit := h.hist.MaxBytesValue
 	if limit == 0 {
 		return 0, false
 	}
 	m, walked := h.usage.Measured(h.id)
-	if !walked || !m.WalkStart.After(h.lastStep) {
-		if !h.walkAsked {
-			h.walkAsked = true
-			h.usage.Request(h.id)
+	if !walked || m.Overlapped {
+		if !h.walkAsked || (walked && !m.WalkStart.Equal(h.askedOver)) {
+			h.askWalk()
 		}
 		return 0, false
 	}
@@ -322,6 +366,14 @@ func (h *historyTrimmer) byteExcess() (excess int64, ok bool) {
 		return 0, true
 	}
 	return media - int64(limit), true
+}
+
+// askWalk asks the tracker for a walk of the channel, remembering which
+// figure it found unusable.
+func (h *historyTrimmer) askWalk() {
+	m, _ := h.usage.Measured(h.id)
+	h.walkAsked, h.askedOver = true, m.WalkStart
+	h.usage.Request(h.id)
 }
 
 func (h *historyTrimmer) setOverLimit(over bool) {
@@ -338,9 +390,15 @@ func (h *historyTrimmer) setOverLimit(over bool) {
 // gather reads the index and the disk into periods in timeline order:
 // unlisted periods first, ordered by the age of their newest segment file
 // (period IDs say nothing about age), then the listed ones in the origin's
-// order. Segment files the index lacks join a Representation the index holds
-// as untimed. Nothing is stat'ed yet but each period's newest file.
-func (h *historyTrimmer) gather(listing historyListing) []*trimPeriod {
+// order, then the promoted ones by the age of their newest file. A period
+// the origin does not list is promoted unless its newest file is older than
+// the newest of the oldest listed period that has files. asListed is nil
+// with no promoted period; else it is the order the listing alone gives
+// (every unlisted period first, by mtime), as indexes into periods. Segment
+// files the index lacks join a Representation the index holds as untimed.
+// Nothing is stat'ed yet but each period's newest file. It checks ctx before
+// each Representation, so Stop never waits on a long plan.
+func (h *historyTrimmer) gather(ctx context.Context, listing historyListing) (periods []*trimPeriod, asListed []int, err error) {
 	type held struct {
 		ref index.RepRef
 		rep *index.RepresentationState
@@ -359,12 +417,17 @@ func (h *historyTrimmer) gather(listing historyListing) []*trimPeriod {
 		})
 		tp := &trimPeriod{id: id, listed: listing.has(id)}
 		for _, r := range reps {
+			if err := ctx.Err(); err != nil {
+				return nil, nil, err
+			}
 			tp.reps = append(tp.reps, h.gatherRep(r.ref, r.rep))
+		}
+		if tp.newest, err = h.newestFile(ctx, tp); err != nil {
+			return nil, nil, err
 		}
 		if tp.listed {
 			listed = append(listed, tp)
 		} else {
-			tp.newest = h.newestFile(tp)
 			unlisted = append(unlisted, tp)
 		}
 	}
@@ -382,7 +445,34 @@ func (h *historyTrimmer) gather(listing historyListing) []*trimPeriod {
 	slices.SortFunc(listed, func(a, b *trimPeriod) int {
 		return slices.Index(listing.order, a.id) - slices.Index(listing.order, b.id)
 	})
-	return append(unlisted, listed...)
+	var bound time.Time
+	for _, tp := range listed {
+		if !tp.newest.IsZero() {
+			bound = tp.newest
+			break
+		}
+	}
+	var older, promoted []*trimPeriod
+	for _, tp := range unlisted {
+		if !bound.IsZero() && tp.newest.Before(bound) {
+			older = append(older, tp)
+		} else {
+			tp.listed, tp.promoted = true, true
+			promoted = append(promoted, tp)
+		}
+	}
+	periods = slices.Concat(older, listed, promoted)
+	if len(promoted) == 0 {
+		return periods, nil, nil
+	}
+	at := make(map[*trimPeriod]int, len(periods))
+	for i, tp := range periods {
+		at[tp] = i
+	}
+	for _, tp := range slices.Concat(unlisted, listed) {
+		asListed = append(asListed, at[tp])
+	}
+	return periods, asListed, nil
 }
 
 // compareNumeric orders decimal IDs by value and anything else after them,
@@ -457,7 +547,7 @@ func cutKindOf(mediaType string) cutKind {
 // newestFile is the modification time of tp's newest segment file: the
 // reference Representation's highest held number, else any's. Zero when
 // none can be read.
-func (h *historyTrimmer) newestFile(tp *trimPeriod) time.Time {
+func (h *historyTrimmer) newestFile(ctx context.Context, tp *trimPeriod) (time.Time, error) {
 	reps := make([]cutRep, len(tp.reps))
 	for i, r := range tp.reps {
 		reps[i] = r.cut
@@ -470,18 +560,21 @@ func (h *historyTrimmer) newestFile(tp *trimPeriod) time.Time {
 		order = append(order, i)
 	}
 	for _, i := range order {
+		if err := ctx.Err(); err != nil {
+			return time.Time{}, err
+		}
 		segs := tp.reps[i].segs
 		for j := len(segs) - 1; j >= 0; j-- {
 			if !segs[j].inIndex {
 				continue
 			}
 			if info, err := h.lstat(segs[j].path); err == nil {
-				return info.ModTime()
+				return info.ModTime(), nil
 			}
 			break
 		}
 	}
-	return time.Time{}
+	return time.Time{}, nil
 }
 
 // stat fills in each segment's size and modification time, or that its file
@@ -489,8 +582,8 @@ func (h *historyTrimmer) newestFile(tp *trimPeriod) time.Time {
 // modified, which keeps it. Without the byte rule only the segments the age
 // rule could cut are stat'ed: a plan with every file taken as old cuts at
 // least as much as the real one, and the others keep a zero ModTime, which
-// planCut reads as just modified.
-func (h *historyTrimmer) stat(periods []*trimPeriod, in cutInput, all bool) {
+// planCut reads as just modified. It checks ctx before each Representation.
+func (h *historyTrimmer) stat(ctx context.Context, periods []*trimPeriod, in cutInput, all bool) error {
 	reach := make([][]int, len(in.Periods))
 	if !all {
 		optimistic := cutInput{MaxAge: in.MaxAge, Floor: in.Floor, Now: in.Now,
@@ -512,6 +605,9 @@ func (h *historyTrimmer) stat(periods []*trimPeriod, in cutInput, all bool) {
 	}
 	for p, per := range in.Periods {
 		for x, rep := range per.Reps {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			n := len(rep.Segs)
 			if !all {
 				n = reach[p][x]
@@ -521,6 +617,7 @@ func (h *historyTrimmer) stat(periods []*trimPeriod, in cutInput, all bool) {
 			}
 		}
 	}
+	return nil
 }
 
 func (h *historyTrimmer) statSeg(s *cutSeg, path string) {
@@ -604,12 +701,9 @@ func (h *historyTrimmer) apply(ctx context.Context, periods []*trimPeriod, plan 
 	return res, nil
 }
 
-// stepDone records a step that deleted something: the counters, when it
-// ended, and that the disk figure needs a walk.
+// stepDone records a step that deleted something in the counters. The disk
+// figure needs no walk: each file the step removed was reported lost.
 func (h *historyTrimmer) stepDone(r passResult) {
-	h.lastStep = time.Now()
-	h.walkAsked = true
-	h.usage.Request(h.id)
 	h.mu.Lock()
 	h.trimmedFiles += r.files
 	h.trimmedBytes += r.bytes
@@ -746,9 +840,7 @@ func (h *historyTrimmer) removePeriod(tp *trimPeriod) bool {
 			filepath.Join(tr.dir, store.InitFileName),
 			filepath.Join(tr.dir, store.SidecarFileName),
 		}, h.lost)
-		if err := store.RemoveTempFiles(tr.dir); err != nil {
-			slog.Warn("history trim: removing temp files", "id", h.id, "dir", tr.dir, "err", err)
-		}
+		h.removeTempFiles(tr.dir)
 		removeIfEmpty(tr.dir)
 	}
 	periodDir := ""
@@ -760,6 +852,24 @@ func (h *historyTrimmer) removePeriod(tp *trimPeriod) bool {
 		removeIfEmpty(periodDir)
 	}
 	return removed
+}
+
+// removeTempFiles removes the temp files (store.TempPrefix) of a killed or
+// abandoned write in dir, reporting each one lost: a walk may have counted
+// it. One never reported gained only makes the figure smaller, which keeps
+// more.
+func (h *historyTrimmer) removeTempFiles(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	var paths []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), store.TempPrefix) && e.Type().IsRegular() {
+			paths = append(paths, filepath.Join(dir, e.Name()))
+		}
+	}
+	store.RemoveFiles(paths, h.lost)
 }
 
 // removeIfEmpty removes dir if it is an empty directory. It never removes

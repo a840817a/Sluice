@@ -235,9 +235,11 @@ when either limit says so:
   tracks.
 - **Bytes:** the channel's `disk.data_bytes` (see [Disk use](#disk-use); every file but
   the Exports, less the decrypt conversion's staging directory) is over
-  `history_max_bytes`, on a walk of the directory that began after the last deletion. After
-  each deletion the gateway asks for a new walk and the byte limit waits for it. A channel
-  with no walk yet is not trimmed by bytes.
+  `history_max_bytes`. That figure is the last walk of the directory, moved by every segment
+  stored and deleted since (a walk takes off what was deleted while it ran). The byte limit
+  waits for a new walk when the channel starts, and after files were removed without being
+  counted, as the decrypt conversion's swap does; a channel with no walk yet is not trimmed
+  by bytes.
 
 A Representation always keeps its newest `window.depth` plus `window.safe_edge_buffer`
 of media (126 s by default), so a limit shorter than that acts as that window, and the
@@ -249,8 +251,10 @@ modification time ages. For the byte limit the guard is the live window alone.
 **What it never deletes.** The live window. Any channel that is not Live (static
 ingesting, transitioning, VOD, VOD failed), and a DASH channel before it has accepted an
 MPD. A period the origin still lists keeps its `init.mp4`, its `segments.jsonl` and its
-newest segment in each Representation; a period the origin no longer lists is removed
-whole: its segments, inits, sidecars and then its empty directories. Nothing else in the
+newest segment in each Representation, and so does one it omits whose newest segment
+is no older than the oldest listed period's (an MPD from a lagging edge may omit the
+current period); any other period the origin no longer lists is removed whole: its
+segments, inits, sidecars and then its empty directories. Nothing else in the
 channel directory is touched: `origin.mpd` (the channel's and each period's),
 `decrypt.json`, `keys.json`, `hls-source.json`, the Exports and the VOD's files stay.
 

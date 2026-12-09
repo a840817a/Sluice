@@ -326,7 +326,51 @@ func cutRows() []cutRow {
 			kept:  [][][]uint64{{nums(1, 20)}},
 			whole: []bool{false},
 			over:  true},
+
+		// The rebuilt shape: after a restart an fMP4 segment adjacent by
+		// number to the next ends where the next starts (store.RepLocation
+		// .Segments), so a jump or a rewind of the clock becomes one
+		// segment's duration.
+		{name: "rebuilt: well-behaved video, audio and text keep their newest 200 s, as in session",
+			in: input(200*sec, 60*sec, 0, period(true,
+				mkRep(cutVideo, rebuilt(plain())), mkRep(cutAudio, rebuilt(plain())), mkRep(cutText, rebuilt(plain())))),
+			kept:   [][][]uint64{{nums(200, 299), nums(200, 299), nums(200, 299)}},
+			whole:  []bool{false},
+			starts: true},
+		{name: "rebuilt: forward jump, 2200 s of media under a 1 h limit, nothing goes",
+			in: input(time.Hour, 60*sec, 0, period(true,
+				mkRep(cutVideo, rebuilt(jumped())), mkRep(cutAudio, rebuilt(jumped())))),
+			kept:  [][][]uint64{{nums(1, 1100), nums(1, 1100)}},
+			whole: []bool{false}},
+		{name: "rebuilt: a 30-minute gap with continuous numbers counts as one capped segment",
+			in: input(time.Hour, 60*sec, 0, period(true,
+				mkRep(cutVideo, rebuilt(slices.Concat(segRun(1, 1000, 0, 2), segRun(1001, 100, 3800, 2)))))),
+			kept:  [][][]uint64{{nums(1, 1100)}},
+			whole: []bool{false}},
+		{name: "rebuilt: rewind after an encoder restart, the rewinding segment counts 0 s",
+			in: input(30*sec, 10*sec, 0, period(true,
+				mkRep(cutVideo, rebuilt(rewound())), mkRep(cutAudio, rebuilt(rewound())), mkRep(cutText, rebuilt(rewound())))),
+			kept:  [][][]uint64{{nums(5, 20), nums(5, 20), nums(5, 20)}},
+			whole: []bool{false}},
+		{name: "rebuilt: a rewind from an epoch to 0 does not disable a 1 h limit",
+			in: input(time.Hour, 60*sec, 0, period(true,
+				mkRep(cutVideo, rebuilt(slices.Concat(segRun(1, 3000, 900000, 2), segRun(3001, 10, 0, 2)))),
+				mkRep(cutAudio, rebuilt(slices.Concat(segRun(1, 3000, 900000, 2), segRun(3001, 10, 0, 2)))))),
+			kept:  [][][]uint64{{nums(1210, 3010), nums(1210, 3010)}},
+			whole: []bool{false}},
 	}
+}
+
+// rebuilt is segs in the shape a restart's rebuild gives them: a timed
+// segment whose number is one below the next timed segment's ends where
+// that one starts.
+func rebuilt(segs []cutSeg) []cutSeg {
+	for i := 0; i+1 < len(segs); i++ {
+		if segs[i].Timed && segs[i+1].Timed && segs[i+1].SegNo == segs[i].SegNo+1 {
+			segs[i].End = segs[i+1].Start
+		}
+	}
+	return segs
 }
 
 // gone marks numbers a..b Gone, with a zero ModTime that would otherwise
@@ -472,6 +516,11 @@ func genCutInput(r *rand.Rand) cutInput {
 				rep.Segs = append(rep.Segs, s)
 				no++
 			}
+			if r.IntN(3) == 0 {
+				// As a restart rebuilds it: a jump or a rewind becomes the
+				// duration of the segment before it.
+				rep.Segs = rebuilt(rep.Segs)
+			}
 			per.Reps = append(per.Reps, rep)
 		}
 		in.Periods = append(in.Periods, per)
@@ -510,29 +559,52 @@ func propRef(reps []cutRep) int {
 	return -1
 }
 
+// propDur is the media one segment counts for, computed here and not by
+// the code under test: a timed segment's End-Start, at least 0 and at most
+// 4 times the lower median of its rep's positive timed durations (0 when
+// there is none); an untimed segment 0.
+func propDur(segs []cutSeg, i int) float64 {
+	s := segs[i]
+	if !s.Timed {
+		return 0
+	}
+	var pos []float64
+	for _, o := range segs {
+		if d := o.End - o.Start; o.Timed && d > 0 {
+			pos = append(pos, d)
+		}
+	}
+	if len(pos) == 0 {
+		return 0
+	}
+	slices.Sort(pos)
+	d := s.End - s.Start
+	if d < 0 {
+		return 0
+	}
+	return min(d, 4*pos[(len(pos)-1)/2])
+}
+
+// propCarry is each period's carry: the media of newer periods' references.
+// Every duration is a multiple of 0.5 s here, so float sums are exact in any
+// order.
 func propCarry(in cutInput) []float64 {
 	carry := make([]float64, len(in.Periods))
 	var sum float64
 	for p := len(in.Periods) - 1; p >= 0; p-- {
 		carry[p] = sum
 		if ref := propRef(in.Periods[p].Reps); ref >= 0 {
-			for _, s := range in.Periods[p].Reps[ref].Segs {
-				if s.Timed {
-					sum += s.End - s.Start
-				}
-			}
+			sum += newerMedia(in.Periods[p].Reps[ref].Segs, -1)
 		}
 	}
 	return carry
 }
 
-// newerMedia is the summed duration of rep's timed segments after index i.
+// newerMedia is the media of rep's segments after index i.
 func newerMedia(segs []cutSeg, i int) float64 {
 	var sum float64
-	for _, s := range segs[i+1:] {
-		if s.Timed {
-			sum += s.End - s.Start
-		}
+	for k := i + 1; k < len(segs); k++ {
+		sum += propDur(segs, k)
 	}
 	return sum
 }
@@ -580,6 +652,15 @@ func checkCutInvariants(in cutInput, plan cutPlan) error {
 			}
 			if n < len(rep.Segs) {
 				allGone = false
+			}
+			// k: under the age rule alone, what a rep keeps, with its newer
+			// periods' references, is at least MaxAge of media, or all of it:
+			// a gap or a rewind never counts as more than its clamp.
+			if maxAge > 0 && in.Excess == 0 {
+				kept, all := carry[p]+newerMedia(rep.Segs, n-1), carry[p]+newerMedia(rep.Segs, -1)
+				if kept < min(maxAge, all) {
+					return fmt.Errorf("k: P%d rep %d keeps %v s of media with carry, want at least min(%v, %v)", p, x, kept, maxAge, all)
+				}
 			}
 			if maxAge == 0 && in.Excess == 0 && n > 0 {
 				return fmt.Errorf("b: P%d rep %d deletes %d with no limit", p, x, n)
@@ -825,5 +906,38 @@ func TestPlanCutRewindBreaksMaxAgeMonotonicity(t *testing.T) {
 	low, high := planCut(mk(4*sec)), planCut(mk(30*sec))
 	if got := [2]int{low.Periods[0].Delete[1], high.Periods[0].Delete[1]}; got != [2]int{0, 5} {
 		t.Fatalf("audio deletes %v at MaxAge 4 s and 30 s, want [0 5]", got)
+	}
+}
+
+// segDurations clamps each timed duration to [0, 4 x the lower median of
+// the rep's positive durations], for reps of one and two segments, equal
+// durations and genuinely variable ones.
+func TestSegDurations(t *testing.T) {
+	timed := func(durs ...float64) []cutSeg {
+		var segs []cutSeg
+		clock := 0.0
+		for k, d := range durs {
+			segs = append(segs, cutSeg{SegNo: uint64(k), Timed: true, Start: clock, End: clock + d})
+			clock += max(d, 0)
+		}
+		return segs
+	}
+	for _, row := range []struct {
+		name string
+		segs []cutSeg
+		want []float64
+	}{
+		{"one segment", timed(6), []float64{6}},
+		{"two segments, one a 10 h gap", timed(36000, 2), []float64{8, 2}},
+		{"two segments, one a rewind", timed(-900000, 2), []float64{0, 2}},
+		{"all equal", timed(2, 2, 2, 2), []float64{2, 2, 2, 2}},
+		{"HLS 2-12 s, kept whole", timed(2, 12, 6, 4, 10, 8, 3, 12), []float64{2, 12, 6, 4, 10, 8, 3, 12}},
+		{"mostly 2 s with one 12 s: the 12 s counts 8 (keeps more)", timed(2, 2, 2, 12, 2), []float64{2, 2, 2, 8, 2}},
+		{"nothing positive counts nothing", timed(0, -5), []float64{0, 0}},
+		{"untimed counts nothing", append(timed(2, 2), cutSeg{SegNo: 9}), []float64{2, 2, 0}},
+	} {
+		if got := segDurations(row.segs); !slices.Equal(got, row.want) {
+			t.Errorf("%s: %v, want %v", row.name, got, row.want)
+		}
 	}
 }

@@ -458,8 +458,8 @@ func mediaBytes(t *testing.T, m *Manager) int64 {
 }
 
 // The byte rule cuts on a fresh walk until the figure is at most the limit,
-// and by less than one position of the three tracks more; on the figure
-// that walk set, after a step, it deletes nothing more.
+// and by less than one position of the three tracks more; on that walk's
+// figure moved by what the step lost, it deletes nothing more.
 func TestHistoryByteRuleCutsToTheLimit(t *testing.T) {
 	const limit = 200000
 	gw := trimGateway(t)
@@ -474,8 +474,8 @@ func TestHistoryByteRuleCutsToTheLimit(t *testing.T) {
 	if files == 0 {
 		t.Fatal("the byte rule deleted nothing")
 	}
-	// A second pass on the figure the walk set before the step deletes
-	// nothing, though the step's Lost moved it.
+	// A second pass deletes nothing: the figure the walk set, moved by
+	// what the step reported lost, is exact and within the limit.
 	mustPass(t, rt)
 	if got := rt.trimmer.counters().files; got != files {
 		t.Errorf("a pass on the unrefreshed figure deleted %d more", got-files)
@@ -513,34 +513,6 @@ func (f *fakeUsage) Request(string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.requests++
-}
-
-// A walk that began before the last deleting step ended does not count it,
-// so the byte rule waits for the next, asking for one walk only; one that
-// began after is used.
-func TestHistoryByteRuleWaitsForAWalkAfterTheLastStep(t *testing.T) {
-	gw := trimGateway(t)
-	_, rt := startDASHFixture(t, gw, limitedDASH("", "1000000B"), 300)
-	fake := &fakeUsage{walked: true}
-	rt.trimmer.usage = fake
-	rt.trimmer.lastStep = time.Now()
-	fake.m.Data = 10_000_000
-	fake.m.WalkStart = rt.trimmer.lastStep.Add(-time.Millisecond)
-
-	mustPass(t, rt)
-	mustPass(t, rt)
-	assertHeld(t, rt, gw.Store.DataDir, span(0, 299))
-	if fake.requests != 1 {
-		t.Errorf("%d walks asked for, want 1", fake.requests)
-	}
-	fake.m.WalkStart = time.Now()
-	mustPass(t, rt)
-	if rt.trimmer.counters().files == 0 {
-		t.Error("a walk begun after the last step was not used")
-	}
-	if fake.requests != 2 {
-		t.Errorf("%d walks asked for after a deleting step, want 2", fake.requests)
-	}
 }
 
 // Bytes the walk found in the decrypt staging directory are not media and
