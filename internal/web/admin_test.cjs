@@ -1988,14 +1988,14 @@ test('confirmations name the channel by title, and a restore says what its resol
 
   const limited = await restore({ mode: 'limited', max_age_seconds: 3600 });
   assert.equal(limited.destructive, true);
-  assert.equal(limited.warning, '這個頻道設定為「有上限」：還原後超過上限的舊片段會被刪除，無法復原。');
+  assert.equal(limited.warning, '這個頻道設定為「有上限」：還原後約一分鐘內，超過上限的舊片段就會被刪除，無法復原。');
   assert.deepEqual(plain(limited.body), ['頻道會重新開始擷取直播。'], 'no promise that recordings are kept');
 
   // Before the disk answer the page does not know store.cleanup and asks as
   // under on_expire; the answers per mode and cleanup are in their own test.
   const win = await restore({ mode: 'window' });
   assert.deepEqual(plain(win.body), ['頻道會重新開始擷取直播。'], 'no promise that recordings are kept');
-  assert.equal(win.warning, '還原後，滑動視窗以外的舊片段會立即刪除，無法復原。');
+  assert.equal(win.warning, '還原後，頻道一存入新片段，滑動視窗以外的舊片段就會被刪除，無法復原。');
   assert.doesNotMatch(win.warning, /保留所有片段/, 'the retired checkbox is not named');
 });
 
@@ -2110,9 +2110,9 @@ test('the restart preview and the error band label the history fields', () => {
 
 const H = (history = '', history_max_age = '', history_max_bytes = '') => ({ history, history_max_age, history_max_bytes });
 const DEF_ALL = H('all'), DEF_LIMITED = H('limited', '168h', '500GiB');
-const LIMITED_BODY = '「片段保留」改為「有上限」後，頻道重新啟動時就會刪除超過上限的舊片段。';
-const LOWERED_BODY = '降低上限後，頻道重新啟動時就會刪除超過新上限的舊片段。';
-const WINDOW_BODY = '「片段保留」改為「只保留滑動視窗」後，頻道重新啟動時就會刪除滑動視窗以外的舊片段。';
+const LIMITED_BODY = '「片段保留」改為「有上限」：頻道重新啟動後，約一分鐘內就會刪除超過上限的舊片段。';
+const LOWERED_BODY = '降低上限：頻道重新啟動後，約一分鐘內就會刪除超過新上限的舊片段。';
+const WINDOW_BODY = '「片段保留」改為「只保留滑動視窗」：頻道重新啟動後，一存入新片段就會刪除滑動視窗以外的舊片段。';
 const LIMITED_WARNING = '刪除後無法復原。直播視窗內的片段、金鑰與 Export 不會刪除。';
 const WINDOW_WARNING = '刪除後無法復原。金鑰與 Export 不會刪除。';
 
@@ -2120,6 +2120,8 @@ test('historyConfirm asks only when the resolved history comes to delete more', 
   const cases = [
     // [what, old, next, def, cleanup, asks: null | 'limited' | 'lowered' | 'window']
     ['all to limited', H('all'), H('limited', '1h'), DEF_ALL, 'disabled', 'limited'],
+    ['zero limits under all are no limit', H('all', '0', '0'), H('all'), DEF_ALL, 'disabled', null],
+    ['zero limits under window to all', H('window', '0s', '0B'), H('all', '0'), DEF_ALL, 'on_expire', null],
     ['window to limited', H('window'), H('limited', '1h'), DEF_ALL, 'disabled', 'limited'],
     ['window to limited, on_expire', H('window'), H('limited', '', '1GiB'), DEF_ALL, 'on_expire', 'limited'],
     ['inherit (all) to limited', H(), H('limited', '1h'), DEF_ALL, 'disabled', 'limited'],
@@ -2194,9 +2196,9 @@ test('historyConfirm asks only when the resolved history comes to delete more', 
 
 test('historyConfirm says when a VOD edit takes effect', () => {
   const vod = (old, next, def = DEF_ALL, cleanup = 'on_expire') => plain(channelForm.historyConfirm(old, next, def, cleanup, { name: 'V', vod: true }));
-  assert.deepEqual(vod(H('all'), H('limited', '1h')).body, ['「片段保留」改為「有上限」後，這個設定會在頻道還原成直播時生效，屆時就會刪除超過上限的舊片段。']);
-  assert.deepEqual(vod(H('limited', '2h'), H('limited', '1h')).body, ['降低上限後，這個設定會在頻道還原成直播時生效，屆時就會刪除超過新上限的舊片段。']);
-  assert.deepEqual(vod(H('all'), H('window')).body, ['「片段保留」改為「只保留滑動視窗」後，這個設定會在頻道還原成直播時生效，屆時就會刪除滑動視窗以外的舊片段。']);
+  assert.deepEqual(vod(H('all'), H('limited', '1h')).body, ['「片段保留」改為「有上限」：這個設定會在頻道還原成直播後生效，之後約一分鐘內就會刪除超過上限的舊片段。']);
+  assert.deepEqual(vod(H('limited', '2h'), H('limited', '1h')).body, ['降低上限：這個設定會在頻道還原成直播後生效，之後約一分鐘內就會刪除超過新上限的舊片段。']);
+  assert.deepEqual(vod(H('all'), H('window')).body, ['「片段保留」改為「只保留滑動視窗」：這個設定會在頻道還原成直播後生效，之後一存入新片段就會刪除滑動視窗以外的舊片段。']);
   const live = plain(channelForm.historyConfirm(H('all'), H('limited', '1h'), DEF_ALL, 'on_expire', { name: 'V' }));
   assert.deepEqual([vod(H('all'), H('limited', '1h')).title, vod(H('all'), H('limited', '1h')).warning, vod(H('all'), H('limited', '1h')).destructive],
     [live.title, live.warning, true], 'only the body differs');
@@ -2284,7 +2286,7 @@ test('a VOD edit asks with the wording of a restore, a live one with the live wo
   const vod = editHistory({ cfg: { history: 'all' }, mode: 'vod', answer: false });
   vod.set('history', 'window');
   await vod.save();
-  assert.deepEqual(plain(vod.asked[0].body), ['「片段保留」改為「只保留滑動視窗」後，這個設定會在頻道還原成直播時生效，屆時就會刪除滑動視窗以外的舊片段。']);
+  assert.deepEqual(plain(vod.asked[0].body), ['「片段保留」改為「只保留滑動視窗」：這個設定會在頻道還原成直播後生效，之後一存入新片段就會刪除滑動視窗以外的舊片段。']);
   const live = editHistory({ cfg: { history: 'all' }, mode: 'live', answer: false });
   live.set('history', 'window');
   await live.save();
@@ -2304,8 +2306,8 @@ test('restoring to live asks as the channel runs: a window deletes only under on
   };
   const KEPT = ['頻道會重新開始擷取直播，已錄下的片段不會刪除。'], PLAIN = ['頻道會重新開始擷取直播。'];
   const shape = d => [d.body, d.warning, d.destructive];
-  const WIN_WARNING = '還原後，滑動視窗以外的舊片段會立即刪除，無法復原。';
-  const LIM_WARNING = '這個頻道設定為「有上限」：還原後超過上限的舊片段會被刪除，無法復原。';
+  const WIN_WARNING = '還原後，頻道一存入新片段，滑動視窗以外的舊片段就會被刪除，無法復原。';
+  const LIM_WARNING = '這個頻道設定為「有上限」：還原後約一分鐘內，超過上限的舊片段就會被刪除，無法復原。';
   for (const cleanup of ['disabled', 'on_expire']) {
     assert.deepEqual(shape(await ask({ mode: 'all' }, cleanup)), [KEPT, '', false], `all, ${cleanup}`);
     assert.deepEqual(shape(await ask({ mode: 'limited', max_age_seconds: 3600 }, cleanup)), [PLAIN, LIM_WARNING, true], `limited, ${cleanup}`);
@@ -2363,6 +2365,8 @@ test('the restart note compares the history as the server does: parsed, and agai
   assert.match(note({}, { history: 'window' }), /片段保留 已變更/);
   assert.match(note({}, { history: '' }, DEF_ALL) || 'none', /none/);
   assert.match(note({ history: 'all' }, { history: '' }, DEF_LIMITED), /片段保留/, 'inherit that resolves to another mode is a change');
+  assert.equal(note({ history: 'all', history_max_age: '0', history_max_bytes: '0' }, { history_max_age: '' }), null, 'a zero limit under all is no limit');
+  assert.equal(note({ history: 'all' }, { history_max_age: '0s', history_max_bytes: '0B' }), null, 'and a limit typed under all is hidden, not a change');
   assert.match(note({ history: 'limited', history_max_age: 'banana' }, { history_max_age: '1h' }), /最長保存時間/, 'unparsable falls back to the spellings, as the server does');
 });
 

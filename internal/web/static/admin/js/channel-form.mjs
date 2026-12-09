@@ -208,7 +208,14 @@ const SAVE_AND_DELETE = '儲存並刪除';
 export function historyConfirm(old, next, def, cleanup, { name = '', vod = false } = {}) {
   const before = resolveHistory(old, def), after = resolveHistory(next, def);
   if (!before || !after) return null;
-  const later = vod ? '這個設定會在頻道還原成直播時生效，屆時就會刪除' : '頻道重新啟動時就會刪除';
+  // When the deletion comes: a limited channel's first trimming pass runs
+  // about a minute after it starts, and a window under on_expire deletes its
+  // surplus when the channel stores its next segment. A VOD does neither
+  // until it is restored to live.
+  const later = kind => {
+    const when = kind === 'window' ? '一存入新片段就會刪除' : '約一分鐘內就會刪除';
+    return vod ? `這個設定會在頻道還原成直播後生效，之後${when}` : `頻道重新啟動後，${when}`;
+  };
   const dialog = (body, warning = DELETE_WARNING) => ({
     title: `儲存「${name}」並刪除舊片段？`,
     body: [body],
@@ -217,14 +224,14 @@ export function historyConfirm(old, next, def, cleanup, { name = '', vod = false
     destructive: true,
   });
   if (after.mode === 'limited') {
-    if (before.mode !== 'limited') return dialog(`「片段保留」改為「有上限」後，${later}超過上限的舊片段。`);
+    if (before.mode !== 'limited') return dialog(`「片段保留」改為「有上限」：${later('limited')}超過上限的舊片段。`);
     if (tighter(before.age, after.age) || tighter(before.bytes, after.bytes)) {
-      return dialog(`降低上限後，${later}超過新上限的舊片段。`);
+      return dialog(`降低上限：${later('limited')}超過新上限的舊片段。`);
     }
     return null;
   }
   if (after.mode === 'window' && before.mode !== 'window' && cleanup !== 'disabled') {
-    return dialog(`「片段保留」改為「只保留滑動視窗」後，${later}滑動視窗以外的舊片段。`, '刪除後無法復原。金鑰與 Export 不會刪除。');
+    return dialog(`「片段保留」改為「只保留滑動視窗」：${later('window')}滑動視窗以外的舊片段。`, '刪除後無法復原。金鑰與 Export 不會刪除。');
   }
   return null;
 }

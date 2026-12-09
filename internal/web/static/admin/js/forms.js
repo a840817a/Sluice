@@ -512,9 +512,11 @@ export async function transitionToVOD(id) {
 export async function restoreToLive(id) {
   // The channel comes back under the history its status reports: a channel
   // that keeps everything resumes with all of it; a limited one is trimmed to
-  // its limits at once; a window deletes what falls out of it only under
-  // store.cleanup on_expire (channel.Manager.RestoreToLive). A cleanup the
-  // page has not heard of is asked about as on_expire, the safe side.
+  // its limits by its first pass, about a minute after it starts; a window
+  // deletes what falls out of it, when the channel stores its next segment,
+  // only under store.cleanup on_expire (channel.Manager.RestoreToLive). A
+  // cleanup the page has not heard of is asked about as on_expire, the safe
+  // side.
   const mode = (historyFor(id) || {}).mode;
   const limited = mode === 'limited';
   const trims = mode === 'window' && gwCleanup !== 'disabled';
@@ -524,8 +526,8 @@ export async function restoreToLive(id) {
       ? '頻道會重新開始擷取直播。'
       : '頻道會重新開始擷取直播，已錄下的片段不會刪除。'],
     warning: limited
-      ? '這個頻道設定為「有上限」：還原後超過上限的舊片段會被刪除，無法復原。'
-      : trims ? '還原後，滑動視窗以外的舊片段會立即刪除，無法復原。' : '',
+      ? '這個頻道設定為「有上限」：還原後約一分鐘內，超過上限的舊片段就會被刪除，無法復原。'
+      : trims ? '還原後，頻道一存入新片段，滑動視窗以外的舊片段就會被刪除，無法復原。' : '',
     confirmLabel: '還原成直播',
     destructive: limited || trims,
   });
