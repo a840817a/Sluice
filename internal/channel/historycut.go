@@ -2,6 +2,7 @@ package channel
 
 import (
 	"math"
+	"slices"
 	"sort"
 	"time"
 )
@@ -79,11 +80,14 @@ type cutPlan struct {
 //
 // Terms, for rep x of period p and its segment at index i:
 //
-//	back(x,i)   summed End-Start of x's timed segments after i; holes and
-//	            untimed segments add nothing, rewinds and jumps cost nothing
+//	dur(x,i)    End-Start of a timed segment, clamped to [0, 4 x the lower
+//	            median of x's positive timed durations]; 0 if untimed
+//	back(x,i)   summed dur of x's segments after i; holes and untimed
+//	            segments add nothing, a rewind adds 0 and a jump at most the
+//	            clamp (a rebuilt fMP4 segment ends where the next starts)
 //	reference   p's first video rep, else first audio; never text. None,
 //	            or one with no segments: p has no reference
-//	D(p)        the reference's summed timed duration, 0 without one
+//	D(p)        the reference's summed dur, 0 without one
 //	carry(p)    sum of D over newer periods; gaps between periods count 0
 //	aged        MaxAge > 0 and carry(p)+back(x,i) >= MaxAge
 //	floored     carry(p)+back(x,i) >= Floor
@@ -120,7 +124,8 @@ type cutPlan struct {
 // operator's two limits, ever raises a prefix; every other term lowers it.
 // An input that defeats the shared time (rewind, jump, lagging rep, other
 // epoch, hole, untimed file) fails End <= T early or adds nothing to back,
-// so it keeps more.
+// so it keeps more; only a jump inside a rebuilt run adds to back, and at
+// most one clamp, so it can cost that much media.
 func planCut(in cutInput) cutPlan {
 	plan := cutPlan{Periods: make([]periodCut, len(in.Periods))}
 	for p, per := range in.Periods {
@@ -199,12 +204,11 @@ func newCutter(in cutInput) *cutter {
 		c.back[p] = make([][]float64, len(per.Reps))
 		for x, rep := range per.Reps {
 			b := make([]float64, len(rep.Segs))
+			dur := segDurations(rep.Segs)
 			var sum float64
 			for i := len(rep.Segs) - 1; i >= 0; i-- {
 				b[i] = sum
-				if s := rep.Segs[i]; s.Timed {
-					sum += s.End - s.Start
-				}
+				sum += dur[i]
 			}
 			c.back[p][x] = b
 			if x == c.refs[p] {
@@ -220,6 +224,42 @@ func newCutter(in cutInput) *cutter {
 		}
 	}
 	return c
+}
+
+// segDurCapMedians is how many typical segment durations one segment may
+// count for at most.
+const segDurCapMedians = 4
+
+// segDurations is how much media each of segs counts for: a timed
+// segment's End-Start clamped to [0, cap], an untimed one 0. cap is
+// segDurCapMedians times the lower median of the rep's positive timed
+// durations, 0 when there is none. A rebuilt fMP4 segment ends where the
+// next one starts, so a jump of the clock between them is one huge duration
+// and a rewind a negative one; clamping only ever counts less media, which
+// keeps more.
+func segDurations(segs []cutSeg) []float64 {
+	dur := make([]float64, len(segs))
+	var positive []float64
+	for i, s := range segs {
+		if s.Timed {
+			dur[i] = s.End - s.Start
+			if dur[i] > 0 {
+				positive = append(positive, dur[i])
+			}
+		}
+	}
+	// Lower median: robust while under half the segments are gaps, and the
+	// shorter of two; 4x counts 2-12 s HLS segments whole once the median is
+	// 3 s or more, and undercounts (keeps more) when it is less.
+	var limit float64
+	if len(positive) > 0 {
+		slices.Sort(positive)
+		limit = segDurCapMedians * positive[(len(positive)-1)/2]
+	}
+	for i := range dur {
+		dur[i] = min(max(dur[i], 0), limit)
+	}
+	return dur
 }
 
 // referenceRep is the index of the first video rep, else of the first audio
