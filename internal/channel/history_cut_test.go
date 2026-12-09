@@ -1,0 +1,747 @@
+package channel
+
+import (
+	"fmt"
+	"math/rand/v2"
+	"reflect"
+	"slices"
+	"testing"
+	"time"
+)
+
+var (
+	cutNow = time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	cutOld = cutNow.Add(-1000 * time.Hour)
+)
+
+// segRun is count timed segments numbered from first, dur seconds each and
+// back to back from start, 1000 bytes each, last modified long ago.
+func segRun(first uint64, count int, start, dur float64) []cutSeg {
+	segs := make([]cutSeg, count)
+	for k := range segs {
+		s := start + float64(k)*dur
+		segs[k] = cutSeg{SegNo: first + uint64(k), Timed: true, Start: s, End: s + dur,
+			InIndex: true, Size: 1000, ModTime: cutOld}
+	}
+	return segs
+}
+
+// untimed is files the index lacks, numbered nos.
+func untimed(nos ...uint64) []cutSeg {
+	segs := make([]cutSeg, len(nos))
+	for k, no := range nos {
+		segs[k] = cutSeg{SegNo: no, Size: 1000, ModTime: cutOld}
+	}
+	return segs
+}
+
+func mkRep(kind cutKind, runs ...[]cutSeg) cutRep {
+	return cutRep{Kind: kind, Segs: slices.Concat(runs...)}
+}
+
+// sized sets every segment's Size.
+func sized(segs []cutSeg, size int64) []cutSeg {
+	for i := range segs {
+		segs[i].Size = size
+	}
+	return segs
+}
+
+// edit changes the segment numbered no.
+func edit(segs []cutSeg, no uint64, f func(*cutSeg)) []cutSeg {
+	for i := range segs {
+		if segs[i].SegNo == no {
+			f(&segs[i])
+			return segs
+		}
+	}
+	panic(fmt.Sprintf("no segment %d", no))
+}
+
+func modifiedAgo(d time.Duration) func(*cutSeg) {
+	return func(s *cutSeg) { s.ModTime = cutNow.Add(-d) }
+}
+
+// nums is a..b inclusive.
+func nums(a, b uint64) []uint64 {
+	var out []uint64
+	for n := a; n <= b; n++ {
+		out = append(out, n)
+	}
+	return out
+}
+
+func none() []uint64 { return nil }
+
+// keptNumbers is the numbers a plan keeps, per period and rep.
+func keptNumbers(in cutInput, plan cutPlan) [][][]uint64 {
+	out := make([][][]uint64, len(in.Periods))
+	for p, per := range in.Periods {
+		out[p] = make([][]uint64, len(per.Reps))
+		for x, rep := range per.Reps {
+			for _, s := range rep.Segs[plan.Periods[p].Delete[x]:] {
+				out[p][x] = append(out[p][x], s.SegNo)
+			}
+		}
+	}
+	return out
+}
+
+type cutRow struct {
+	name   string
+	in     cutInput
+	kept   [][][]uint64 // per period, per rep: the numbers that stay
+	whole  []bool
+	over   bool
+	starts bool // the last period's reps keep first segments that start equal
+}
+
+func period(listed bool, reps ...cutRep) cutPeriod { return cutPeriod{Listed: listed, Reps: reps} }
+
+func input(maxAge, floor time.Duration, excess int64, periods ...cutPeriod) cutInput {
+	return cutInput{Periods: periods, MaxAge: maxAge, Floor: floor, Excess: excess, Now: cutNow}
+}
+
+const sec = time.Second
+
+func cutRows() []cutRow {
+	rewound := func() []cutSeg { return slices.Concat(segRun(1, 10, 900000, 2), segRun(11, 10, 0, 2)) }
+	jumped := func() []cutSeg { return slices.Concat(segRun(1, 1000, 0, 2), segRun(1001, 100, 38000, 2)) }
+	plain := func() []cutSeg { return segRun(0, 300, 0, 2) }
+	return []cutRow{
+		{name: "well-behaved video, audio and text keep their newest 200 s, starting equal",
+			in: input(200*sec, 60*sec, 0, period(true,
+				mkRep(cutVideo, plain()), mkRep(cutAudio, plain()), mkRep(cutText, plain()))),
+			kept:   [][][]uint64{{nums(200, 299), nums(200, 299), nums(200, 299)}},
+			whole:  []bool{false},
+			starts: true},
+		{name: "rewind after an encoder restart: only pre-rewind numbers past 30 s go",
+			in: input(30*sec, 10*sec, 0, period(true,
+				mkRep(cutVideo, rewound()), mkRep(cutAudio, rewound()), mkRep(cutText, rewound()))),
+			kept:  [][][]uint64{{nums(6, 20), nums(6, 20), nums(6, 20)}},
+			whole: []bool{false}},
+		{name: "forward jump: 2200 s of media under a 1 h limit, nothing goes",
+			in: input(time.Hour, 60*sec, 0, period(true,
+				mkRep(cutVideo, jumped()), mkRep(cutAudio, jumped()))),
+			kept:  [][][]uint64{{nums(1, 1100), nums(1, 1100)}},
+			whole: []bool{false}},
+		{name: "lagging rendition: audio 3 h behind keeps its own newest 200 s",
+			in: input(200*sec, 60*sec, 0, period(true,
+				mkRep(cutVideo, segRun(0, 300, 10800, 2)), mkRep(cutAudio, segRun(0, 400, 0, 2)))),
+			kept:  [][][]uint64{{nums(200, 299), nums(300, 399)}},
+			whole: []bool{false}},
+		{name: "lagging rendition under the byte rule: audio goes down to its own floor, no further",
+			in: input(0, 60*sec, 50*1000, period(true,
+				mkRep(cutVideo, segRun(0, 300, 10800, 2)), mkRep(cutAudio, sized(segRun(0, 300, 0, 2), 100)))),
+			kept:  [][][]uint64{{nums(23, 299), nums(270, 299)}},
+			whole: []bool{false}},
+		{name: "text on an epoch behind keeps its newest 200 s",
+			in: input(200*sec, 60*sec, 0, period(true,
+				mkRep(cutVideo, segRun(0, 300, 1e6, 2)), mkRep(cutAudio, segRun(0, 300, 1e6, 2)),
+				mkRep(cutText, plain()))),
+			kept:  [][][]uint64{{nums(200, 299), nums(200, 299), nums(200, 299)}},
+			whole: []bool{false}},
+		{name: "text on an epoch ahead loses nothing",
+			in: input(200*sec, 60*sec, 0, period(true,
+				mkRep(cutVideo, plain()), mkRep(cutAudio, plain()), mkRep(cutText, segRun(0, 300, 1e7, 2)))),
+			kept:  [][][]uint64{{nums(200, 299), nums(200, 299), nums(0, 299)}},
+			whole: []bool{false}},
+		{name: "track with 50 numbers missing keeps 100 s more",
+			in: input(200*sec, 60*sec, 0, period(true,
+				mkRep(cutVideo, segRun(0, 250, 0, 2), segRun(300, 50, 600, 2)),
+				mkRep(cutAudio, segRun(0, 350, 0, 2)))),
+			kept:  [][][]uint64{{slices.Concat(nums(200, 249), nums(300, 349)), nums(200, 349)}},
+			whole: []bool{false}},
+		{name: "untimed track: kept whole in the newest period, gone at T = +Inf",
+			in: input(200*sec, 60*sec, 0,
+				period(false, mkRep(cutVideo, segRun(0, 10, 0, 2)), mkRep(cutAudio, untimed(0, 1, 2, 3, 4))),
+				period(true, mkRep(cutVideo, plain()), mkRep(cutAudio, untimed(0, 1, 2, 3, 4)))),
+			kept:  [][][]uint64{{none(), none()}, {nums(200, 299), nums(0, 4)}},
+			whole: []bool{true, false}},
+		{name: "untimed inside a run goes with the timed after it; trailing untimed stay",
+			in: input(10*sec, 0, 0, period(true,
+				mkRep(cutVideo, segRun(1, 2, 0, 2), untimed(3), segRun(4, 17, 6, 2), untimed(21, 22)))),
+			kept:  [][][]uint64{{nums(16, 22)}},
+			whole: []bool{false}},
+		{name: "untimed at the end of the aged run stays",
+			in: input(33*sec, 0, 0, period(true,
+				mkRep(cutVideo, segRun(1, 2, 0, 2), untimed(3), segRun(4, 17, 6, 2), untimed(21, 22)))),
+			kept:  [][][]uint64{{nums(3, 22)}},
+			whole: []bool{false}},
+		{name: "multi-period carry: the newer period's 200 s count, the gap between does not",
+			in: input(300*sec, 60*sec, 0,
+				period(false, mkRep(cutVideo, segRun(0, 100, 0, 2)), mkRep(cutAudio, segRun(0, 100, 0, 2))),
+				period(true, mkRep(cutVideo, segRun(0, 100, 1e6, 2)), mkRep(cutAudio, segRun(0, 100, 1e6, 2)))),
+			kept:  [][][]uint64{{nums(50, 99), nums(50, 99)}, {nums(0, 99), nums(0, 99)}},
+			whole: []bool{false, false}},
+		{name: "a listed period keeps its newest segment",
+			in: input(200*sec, 60*sec, 0,
+				period(true, mkRep(cutVideo, segRun(0, 10, 0, 2)), mkRep(cutAudio, segRun(0, 10, 0, 2))),
+				period(true, mkRep(cutVideo, plain()))),
+			kept:  [][][]uint64{{{9}, {9}}, {nums(200, 299)}},
+			whole: []bool{false, false}},
+		{name: "an unlisted period goes whole",
+			in: input(200*sec, 60*sec, 0,
+				period(false, mkRep(cutVideo, segRun(0, 10, 0, 2)), mkRep(cutAudio, segRun(0, 10, 0, 2)),
+					mkRep(cutText, segRun(0, 10, 0, 2))),
+				period(true, mkRep(cutVideo, plain()))),
+			kept:  [][][]uint64{{none(), none(), none()}, {nums(200, 299)}},
+			whole: []bool{true, false}},
+		{name: "a young file keeps an unlisted period from going whole",
+			in: input(200*sec, 60*sec, 0,
+				period(false, mkRep(cutVideo, edit(segRun(0, 10, 0, 2), 5, modifiedAgo(10*sec)))),
+				period(true, mkRep(cutVideo, plain()))),
+			kept:  [][][]uint64{{nums(5, 9)}, {nums(200, 299)}},
+			whole: []bool{false, false}},
+		{name: "the floor clamps the age rule across periods",
+			in: input(30*sec, 60*sec, 0,
+				period(false, mkRep(cutVideo, segRun(0, 10, 0, 2))),
+				period(true, mkRep(cutVideo, segRun(0, 20, 100, 2)))),
+			kept:  [][][]uint64{{nums(0, 9)}, {nums(0, 19)}},
+			whole: []bool{false, false}},
+		{name: "MaxAge shorter than Floor acts as Floor",
+			in:    input(100*sec, 300*sec, 0, period(true, mkRep(cutVideo, plain()), mkRep(cutAudio, plain()))),
+			kept:  [][][]uint64{{nums(150, 299), nums(150, 299)}},
+			whole: []bool{false}},
+		{name: "MaxAge shorter than Floor: a file modified within Floor stays (SPEC: guard is max(MaxAge, Floor))",
+			in: input(100*sec, 300*sec, 0, period(true,
+				mkRep(cutVideo, edit(plain(), 120, modifiedAgo(200*sec))), mkRep(cutAudio, plain()))),
+			kept:  [][][]uint64{{nums(120, 299), nums(150, 299)}},
+			whole: []bool{false}},
+		{name: "byte position: the first reference End whose cut frees Excess",
+			in: input(0, 60*sec, 55000, period(true,
+				mkRep(cutVideo, plain()), mkRep(cutAudio, sized(plain(), 100)))),
+			kept:  [][][]uint64{{nums(50, 299), nums(50, 299)}},
+			whole: []bool{false}},
+		{name: "byte position: one byte more takes one position more",
+			in: input(0, 60*sec, 55001, period(true,
+				mkRep(cutVideo, plain()), mkRep(cutAudio, sized(plain(), 100)))),
+			kept:  [][][]uint64{{nums(51, 299), nums(51, 299)}},
+			whole: []bool{false}},
+		{name: "the floor clamps the byte rule, and OverLimit says so",
+			in:    input(0, 60*sec, 1e9, period(true, mkRep(cutVideo, plain()))),
+			kept:  [][][]uint64{{nums(270, 299)}},
+			whole: []bool{false},
+			over:  true},
+		{name: "the byte rule takes older periods first",
+			in: input(0, 60*sec, 12000,
+				period(false, mkRep(cutVideo, segRun(0, 10, 0, 2))),
+				period(true, mkRep(cutVideo, plain()))),
+			kept:  [][][]uint64{{none()}, {nums(2, 299)}},
+			whole: []bool{true, false}},
+		{name: "the byte rule takes a period with no reference whole",
+			in: input(0, 60*sec, 5000,
+				period(false, mkRep(cutText, segRun(0, 10, 0, 2))),
+				period(true, mkRep(cutVideo, plain()))),
+			kept:  [][][]uint64{{none()}, {nums(0, 299)}},
+			whole: []bool{true, false}},
+		{name: "a young file inside an old prefix keeps itself and all after it",
+			in: input(200*sec, 60*sec, 0, period(true,
+				mkRep(cutVideo, edit(plain(), 100, modifiedAgo(10*sec))), mkRep(cutAudio, plain()))),
+			kept:  [][][]uint64{{nums(100, 299), nums(200, 299)}},
+			whole: []bool{false}},
+		{name: "inside nByte the mtime guard is Floor",
+			in: input(0, 60*sec, 50000, period(true,
+				mkRep(cutVideo, edit(edit(plain(), 10, modifiedAgo(100*sec)), 20, modifiedAgo(30*sec))))),
+			kept:  [][][]uint64{{nums(20, 299)}},
+			whole: []bool{false}},
+		{name: "outside nByte the mtime guard is MaxAge",
+			in: input(200*sec, 60*sec, 50000, period(true,
+				mkRep(cutVideo, edit(edit(plain(), 30, modifiedAgo(100*sec)), 120, modifiedAgo(100*sec))))),
+			kept:  [][][]uint64{{nums(120, 299)}},
+			whole: []bool{false}},
+		{name: "Gone files free nothing and no mtime guards them",
+			in: input(0, 60*sec, 55000, period(true,
+				mkRep(cutVideo, gone(plain(), 0, 9)), mkRep(cutAudio, sized(plain(), 100)))),
+			kept:  [][][]uint64{{nums(60, 299), nums(60, 299)}},
+			whole: []bool{false}},
+		{name: "a zero ModTime counts as just modified",
+			in: input(200*sec, 60*sec, 0, period(true,
+				mkRep(cutVideo, edit(plain(), 5, func(s *cutSeg) { s.ModTime = time.Time{} })),
+				mkRep(cutAudio, plain()))),
+			kept:  [][][]uint64{{nums(5, 299), nums(200, 299)}},
+			whole: []bool{false}},
+		{name: "no reference, carry past MaxAge: the period goes",
+			in: input(200*sec, 60*sec, 0,
+				period(false, mkRep(cutText, segRun(0, 10, 0, 2)), mkRep(cutOther, segRun(0, 10, 0, 2))),
+				period(true, mkRep(cutVideo, plain()))),
+			kept:  [][][]uint64{{none(), none()}, {nums(200, 299)}},
+			whole: []bool{true, false}},
+		{name: "no reference, carry short of MaxAge: the period stays whatever its own age",
+			in: input(200*sec, 60*sec, 0,
+				period(false, mkRep(cutText, segRun(0, 200, 0, 2))),
+				period(true, mkRep(cutVideo, segRun(0, 50, 0, 2)))),
+			kept:  [][][]uint64{{nums(0, 199)}, {nums(0, 49)}},
+			whole: []bool{false, false}},
+		{name: "a period with no Representation is never whole",
+			in: input(200*sec, 60*sec, 0,
+				period(false), period(true), period(true, mkRep(cutVideo, plain()))),
+			kept:  [][][]uint64{{}, {}, {nums(200, 299)}},
+			whole: []bool{false, false, false}},
+		{name: "an unlisted period of empty reps goes whole under a limit",
+			in: input(200*sec, 60*sec, 0,
+				period(false, mkRep(cutVideo)), period(true, mkRep(cutVideo, plain()))),
+			kept:  [][][]uint64{{none()}, {nums(200, 299)}},
+			whole: []bool{true, false}},
+		{name: "MaxAge 0 and Excess 0: nothing goes, nothing whole",
+			in: input(0, 60*sec, 0,
+				period(false, mkRep(cutVideo)),
+				period(false, mkRep(cutVideo, segRun(0, 10, 0, 2))),
+				period(true, mkRep(cutVideo, plain()))),
+			kept:  [][][]uint64{{none()}, {nums(0, 9)}, {nums(0, 299)}},
+			whole: []bool{false, false, false}},
+		{name: "an empty first video is no reference: audio stays (SPEC)",
+			in:    input(200*sec, 60*sec, 0, period(true, mkRep(cutVideo), mkRep(cutAudio, plain()))),
+			kept:  [][][]uint64{{none(), nums(0, 299)}},
+			whole: []bool{false}},
+		{name: "an untimed first video is the reference and holds its period",
+			in: input(200*sec, 60*sec, 0, period(true,
+				mkRep(cutVideo, untimed(0, 1, 2, 3, 4)), mkRep(cutAudio, plain()))),
+			kept:  [][][]uint64{{nums(0, 4), nums(0, 299)}},
+			whole: []bool{false}},
+		{name: "byte rule across a rewind: the pre-rewind run goes by position (SPEC)",
+			in:    input(0, 10*sec, 6000, period(true, mkRep(cutVideo, rewound()))),
+			kept:  [][][]uint64{{nums(7, 20)}},
+			whole: []bool{false}},
+		{name: "byte rule across a rewind never takes post-rewind numbers (SPEC)",
+			in:    input(0, 10*sec, 12000, period(true, mkRep(cutVideo, rewound()))),
+			kept:  [][][]uint64{{nums(1, 20)}},
+			whole: []bool{false},
+			over:  true},
+	}
+}
+
+// gone marks numbers a..b Gone, with a zero ModTime that would otherwise
+// guard them.
+func gone(segs []cutSeg, a, b uint64) []cutSeg {
+	for i := range segs {
+		if segs[i].SegNo >= a && segs[i].SegNo <= b {
+			segs[i].Gone = true
+			segs[i].ModTime = time.Time{}
+		}
+	}
+	return segs
+}
+
+func TestPlanCutTable(t *testing.T) {
+	for _, row := range cutRows() {
+		t.Run(row.name, func(t *testing.T) {
+			plan := planCut(row.in)
+			if got := keptNumbers(row.in, plan); !reflect.DeepEqual(normKept(got), normKept(row.kept)) {
+				t.Errorf("kept:\n got %v\nwant %v", ranges(got), ranges(row.kept))
+			}
+			var whole []bool
+			for _, pc := range plan.Periods {
+				whole = append(whole, pc.Whole)
+			}
+			if !reflect.DeepEqual(whole, row.whole) {
+				t.Errorf("whole = %v, want %v", whole, row.whole)
+			}
+			if plan.OverLimit != row.over {
+				t.Errorf("OverLimit = %v, want %v", plan.OverLimit, row.over)
+			}
+			if row.starts {
+				last := len(row.in.Periods) - 1
+				var starts []float64
+				for x, rep := range row.in.Periods[last].Reps {
+					starts = append(starts, rep.Segs[plan.Periods[last].Delete[x]].Start)
+				}
+				for _, s := range starts {
+					if s != starts[0] {
+						t.Errorf("first kept starts differ: %v", starts)
+						break
+					}
+				}
+			}
+		})
+	}
+}
+
+// normKept makes nil and empty rep lists compare equal.
+func normKept(k [][][]uint64) [][][]uint64 {
+	out := make([][][]uint64, len(k))
+	for p := range k {
+		out[p] = make([][]uint64, len(k[p]))
+		for x := range k[p] {
+			out[p][x] = append([]uint64{}, k[p][x]...)
+		}
+	}
+	return out
+}
+
+// ranges prints kept numbers as runs, so a failure reads "200-299".
+func ranges(k [][][]uint64) string {
+	s := ""
+	for p := range k {
+		s += fmt.Sprintf("P%d[", p)
+		for x, ns := range k[p] {
+			if x > 0 {
+				s += " | "
+			}
+			for i := 0; i < len(ns); {
+				j := i
+				for j+1 < len(ns) && ns[j+1] == ns[j]+1 {
+					j++
+				}
+				if i > 0 {
+					s += ","
+				}
+				s += fmt.Sprintf("%d-%d", ns[i], ns[j])
+				i = j + 1
+			}
+		}
+		s += "] "
+	}
+	return s
+}
+
+// --- property test ---
+
+const cutPropertySeed = 20261209
+
+// genCutInput builds a random input from r.
+func genCutInput(r *rand.Rand) cutInput {
+	in := cutInput{Now: cutNow}
+	if r.IntN(4) > 0 {
+		in.MaxAge = time.Duration(1+r.IntN(150)) * sec
+	}
+	in.Floor = time.Duration(r.IntN(61)) * sec
+	nPeriods := r.IntN(5)
+	unlisted := r.IntN(nPeriods + 1)
+	var total int64
+	for p := range nPeriods {
+		per := cutPeriod{Listed: p >= unlisted}
+		for range r.IntN(5) {
+			rep := cutRep{Kind: []cutKind{cutVideo, cutVideo, cutAudio, cutAudio, cutText, cutOther}[r.IntN(6)]}
+			epoch := 0.0
+			switch r.IntN(4) {
+			case 0:
+				epoch = float64(r.IntN(20000)) // ahead
+			case 1:
+				epoch = -float64(r.IntN(20000)) // behind
+			}
+			allUntimed := r.IntN(12) == 0
+			no := uint64(r.IntN(5))
+			clock := epoch
+			for range r.IntN(41) {
+				if r.IntN(10) == 0 {
+					no += uint64(1 + r.IntN(5)) // a hole
+				}
+				switch r.IntN(30) {
+				case 0:
+					clock = float64(r.IntN(10)) // rewind
+				case 1:
+					clock += float64(1000 + r.IntN(40000)) // forward jump
+				}
+				dur := []float64{1, 2, 2, 2, 2.5, 4, 6}[r.IntN(7)]
+				s := cutSeg{SegNo: no, Size: int64(r.IntN(5000)), InIndex: true}
+				if !allUntimed && r.IntN(10) > 0 {
+					s.Timed, s.Start, s.End = true, clock, clock+dur
+				} else {
+					s.InIndex = false
+				}
+				clock += dur
+				switch k := r.IntN(30); {
+				case k == 0:
+					// zero ModTime
+				case k < 4:
+					s.ModTime = cutNow.Add(-time.Duration(r.IntN(300)-10) * sec) // recent
+				default:
+					s.ModTime = cutNow.Add(-time.Duration(r.IntN(4000)) * sec)
+				}
+				s.Gone = r.IntN(20) == 0
+				total += s.Size
+				rep.Segs = append(rep.Segs, s)
+				no++
+			}
+			per.Reps = append(per.Reps, rep)
+		}
+		in.Periods = append(in.Periods, per)
+	}
+	if r.IntN(5) >= 2 && total > 0 {
+		in.Excess = 1 + r.Int64N(total+total/5)
+	}
+	return in
+}
+
+func cloneCutInput(in cutInput) cutInput {
+	out := in
+	out.Periods = slices.Clone(in.Periods)
+	for p, per := range in.Periods {
+		out.Periods[p].Reps = slices.Clone(per.Reps)
+		for x, rep := range per.Reps {
+			out.Periods[p].Reps[x] = cutRep{Kind: rep.Kind, Segs: slices.Clone(rep.Segs)}
+		}
+	}
+	return out
+}
+
+// propRef is the reference rep, computed here and not by the code under
+// test: the first video rep, else the first audio rep; an empty one is none.
+func propRef(reps []cutRep) int {
+	for _, k := range []cutKind{cutVideo, cutAudio} {
+		for x, rep := range reps {
+			if rep.Kind == k {
+				if len(rep.Segs) == 0 {
+					return -1
+				}
+				return x
+			}
+		}
+	}
+	return -1
+}
+
+func propCarry(in cutInput) []float64 {
+	carry := make([]float64, len(in.Periods))
+	var sum float64
+	for p := len(in.Periods) - 1; p >= 0; p-- {
+		carry[p] = sum
+		if ref := propRef(in.Periods[p].Reps); ref >= 0 {
+			for _, s := range in.Periods[p].Reps[ref].Segs {
+				if s.Timed {
+					sum += s.End - s.Start
+				}
+			}
+		}
+	}
+	return carry
+}
+
+// newerMedia is the summed duration of rep's timed segments after index i.
+func newerMedia(segs []cutSeg, i int) float64 {
+	var sum float64
+	for _, s := range segs[i+1:] {
+		if s.Timed {
+			sum += s.End - s.Start
+		}
+	}
+	return sum
+}
+
+// refMonotone is whether every period's reference never rewinds; the
+// rule is only monotone in MaxAge then (see the counter-example test).
+func refMonotone(in cutInput) bool {
+	for _, per := range in.Periods {
+		ref := propRef(per.Reps)
+		if ref < 0 {
+			continue
+		}
+		last := -1e300
+		for _, s := range per.Reps[ref].Segs {
+			if s.Timed {
+				if s.End < last {
+					return false
+				}
+				last = s.End
+			}
+		}
+	}
+	return true
+}
+
+func checkCutInvariants(in cutInput, plan cutPlan) error {
+	maxAge, floor := in.MaxAge.Seconds(), in.Floor.Seconds()
+	carry := propCarry(in)
+	if len(plan.Periods) != len(in.Periods) {
+		return fmt.Errorf("a: %d periods planned for %d", len(plan.Periods), len(in.Periods))
+	}
+	for p, per := range in.Periods {
+		pc := plan.Periods[p]
+		if len(pc.Delete) != len(per.Reps) {
+			return fmt.Errorf("a: P%d: %d prefixes for %d reps", p, len(pc.Delete), len(per.Reps))
+		}
+		allGone := len(per.Reps) > 0
+		for x, rep := range per.Reps {
+			n := pc.Delete[x]
+			if n < 0 || n > len(rep.Segs) {
+				return fmt.Errorf("a: P%d rep %d: prefix %d of %d", p, x, n, len(rep.Segs))
+			}
+			if per.Listed && len(rep.Segs) > 0 && n > len(rep.Segs)-1 {
+				return fmt.Errorf("a: P%d rep %d listed: prefix %d of %d", p, x, n, len(rep.Segs))
+			}
+			if n < len(rep.Segs) {
+				allGone = false
+			}
+			if maxAge == 0 && in.Excess == 0 && n > 0 {
+				return fmt.Errorf("b: P%d rep %d deletes %d with no limit", p, x, n)
+			}
+			for i, s := range rep.Segs[:n] {
+				media := carry[p] + newerMedia(rep.Segs, i)
+				if media < floor {
+					return fmt.Errorf("c: P%d rep %d seg %d deleted inside the floor (%v < %v)", p, x, s.SegNo, media, floor)
+				}
+				age := in.Now.Sub(s.ModTime)
+				if in.Excess == 0 {
+					if s.Timed && media < maxAge {
+						return fmt.Errorf("d: P%d rep %d seg %d deleted at %v s of media < MaxAge", p, x, s.SegNo, media)
+					}
+					if !s.Gone && (s.ModTime.IsZero() || age < in.MaxAge) {
+						return fmt.Errorf("d: P%d rep %d seg %d deleted, modified %v ago", p, x, s.SegNo, age)
+					}
+				} else if !s.Gone && (s.ModTime.IsZero() || age < in.Floor) {
+					return fmt.Errorf("e: P%d rep %d seg %d deleted, modified %v ago", p, x, s.SegNo, age)
+				}
+			}
+		}
+		if pc.Whole && (per.Listed || !allGone) {
+			return fmt.Errorf("f: P%d whole (listed %v, every rep gone %v)", p, per.Listed, allGone)
+		}
+		if maxAge == 0 && in.Excess == 0 && pc.Whole {
+			return fmt.Errorf("b: P%d whole with no limit", p)
+		}
+	}
+	return nil
+}
+
+// deletes reports whether b deletes a segment that a keeps.
+func deletesMore(a, b cutPlan) bool {
+	for p := range a.Periods {
+		for x := range a.Periods[p].Delete {
+			if b.Periods[p].Delete[x] > a.Periods[p].Delete[x] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// withoutRep is in with rep x of period p removed.
+func withoutRep(in cutInput, p, x int) cutInput {
+	out := cloneCutInput(in)
+	out.Periods[p].Reps = slices.Delete(out.Periods[p].Reps, x, x+1)
+	return out
+}
+
+func allUntimed(rep cutRep) bool {
+	for _, s := range rep.Segs {
+		if s.Timed {
+			return false
+		}
+	}
+	return true
+}
+
+func TestPlanCutProperties(t *testing.T) {
+	const inputs = 20000
+	t.Logf("seed %d, %d inputs; replay one with rand.NewPCG(seed, i)", cutPropertySeed, inputs)
+	start := time.Now()
+	var skippedG, deleting, wholes, over int
+	for i := range inputs {
+		in := genCutInput(rand.New(rand.NewPCG(cutPropertySeed, uint64(i))))
+		fail := func(format string, args ...any) {
+			t.Helper()
+			t.Fatalf("input %d (seed %d): %s\ninput: %+v", i, cutPropertySeed, fmt.Sprintf(format, args...), in)
+		}
+		before := cloneCutInput(in)
+		plan := planCut(in)
+		if !reflect.DeepEqual(in, before) {
+			fail("h: the input was mutated")
+		}
+		if again := planCut(in); !reflect.DeepEqual(plan, again) {
+			fail("h: not deterministic: %+v then %+v", plan, again)
+		}
+		if err := checkCutInvariants(in, plan); err != nil {
+			fail("%v\nplan: %+v", err, plan)
+		}
+		for _, pc := range plan.Periods {
+			if slices.ContainsFunc(pc.Delete, func(n int) bool { return n > 0 }) {
+				deleting++
+				break
+			}
+		}
+		for _, pc := range plan.Periods {
+			if pc.Whole {
+				wholes++
+				break
+			}
+		}
+		if plan.OverLimit {
+			over++
+		}
+
+		// g: a higher MaxAge never deletes more.
+		if in.MaxAge > 0 {
+			if refMonotone(in) {
+				higher := cloneCutInput(in)
+				higher.MaxAge += time.Duration(1+i%100) * sec
+				if hp := planCut(higher); deletesMore(plan, hp) {
+					fail("g: MaxAge %v -> %v deletes more\nplan: %+v\nhigher: %+v", in.MaxAge, higher.MaxAge, plan, hp)
+				}
+			} else {
+				skippedG++
+			}
+		}
+		// g: Excess 0 never deletes more.
+		if in.Excess > 0 {
+			zero := cloneCutInput(in)
+			zero.Excess = 0
+			if zp := planCut(zero); deletesMore(plan, zp) {
+				fail("g: Excess %d -> 0 deletes more\nplan: %+v\nzero: %+v", in.Excess, plan, zp)
+			}
+		}
+
+		// i: a text, other or untimed non-reference rep changes nothing for
+		// video and audio under the age rule; under the byte rule its bytes
+		// can only spare them (when positions are monotone).
+		for p, per := range in.Periods {
+			ref := propRef(per.Reps)
+			for x, rep := range per.Reps {
+				// An untimed video or audio rep counts only when it is
+				// not, and its removal does not make, the reference: an
+				// empty first video, say, is "no reference" and removing
+				// it promotes the audio.
+				side := rep.Kind == cutText || rep.Kind == cutOther
+				if !side && len(rep.Segs) > 0 && allUntimed(rep) && x != ref {
+					after := propRef(slices.Delete(slices.Clone(per.Reps), x, x+1))
+					side = after == ref || (ref > x && after == ref-1)
+				}
+				if !side {
+					continue
+				}
+				if in.Excess > 0 && !refMonotone(in) {
+					continue
+				}
+				wp := planCut(withoutRep(in, p, x))
+				for q, qper := range in.Periods {
+					for y, yrep := range qper.Reps {
+						if yrep.Kind != cutVideo && yrep.Kind != cutAudio || (q == p && y == x) {
+							continue
+						}
+						yy := y
+						if q == p && y > x {
+							yy--
+						}
+						got, want := wp.Periods[q].Delete[yy], plan.Periods[q].Delete[y]
+						if in.Excess == 0 && got != want {
+							fail("i: removing P%d rep %d moves P%d rep %d from %d to %d", p, x, q, y, want, got)
+						}
+						if in.Excess > 0 && got < want {
+							fail("i: removing P%d rep %d makes P%d rep %d delete %d, not %d", p, x, q, y, got, want)
+						}
+					}
+				}
+			}
+		}
+	}
+	t.Logf("%d inputs in %v: %d delete, %d have a whole period, %d over the limit; "+
+		"%d with a rewinding reference skipped for MaxAge monotonicity",
+		inputs, time.Since(start).Round(time.Millisecond), deleting, wholes, over, skippedG)
+}
+
+// TestPlanCutRewindBreaksMaxAgeMonotonicity pins the counter-example for
+// monotonicity in MaxAge: with a reference that rewinds, a lower MaxAge
+// puts T after the rewind, where it stops a rep that does not rewind; a
+// higher MaxAge puts T before it and lets that rep's aged segments go. Both
+// plans delete only segments each limit calls aged.
+func TestPlanCutRewindBreaksMaxAgeMonotonicity(t *testing.T) {
+	mk := func(maxAge time.Duration) cutInput {
+		return input(maxAge, 0, 0, period(true,
+			mkRep(cutVideo, segRun(1, 10, 900000, 2), segRun(11, 10, 0, 2)),
+			mkRep(cutAudio, segRun(1, 20, 900000, 2))))
+	}
+	low, high := planCut(mk(4*sec)), planCut(mk(30*sec))
+	if got := [2]int{low.Periods[0].Delete[1], high.Periods[0].Delete[1]}; got != [2]int{0, 5} {
+		t.Fatalf("audio deletes %v at MaxAge 4 s and 30 s, want [0 5]", got)
+	}
+}
