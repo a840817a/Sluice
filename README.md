@@ -422,8 +422,8 @@ store:
     warn: "10GiB"                  # Free space below this is reported; 0 = off
     stop: "2GiB"                   # Below this, ingest is held until free space is twice it; 0 = off
   history: "all"                   # all | limited | window; what a channel with no history of its own keeps
-  history_max_age: ""              # limited only: Go duration such as 168h; empty or 0 = no age limit
-  history_max_bytes: ""            # limited only: size such as 500GiB; empty or 0 = no byte limit
+  history_max_age: ""              # limited only (0 is accepted anywhere): Go duration such as 168h; empty or 0 = no age limit
+  history_max_bytes: ""            # limited only (0 is accepted anywhere): size such as 500GiB; empty or 0 = no byte limit
 
 window:
   depth: "120s"                    # Sliding window size (timeShiftBufferDepth)
@@ -615,7 +615,7 @@ Optional fields:
 | `license_headers` | Same shape, injected into DRM license proxy requests |
 | `forward_client_ip` | Pass `X-Forwarded-For` to the license server |
 | `history` | `all`, `limited` or `window`; left out or empty inherits the gateway's `store` history block (see [Bounded history](#bounded-history)) |
-| `history_max_age`, `history_max_bytes` | The limits of `limited`, as `168h` and `500GiB`; `limited` needs at least one, and either with another mode is refused. `0` or empty = no limit |
+| `history_max_age`, `history_max_bytes` | The limits of `limited`, as `168h` and `500GiB`; `limited` needs at least one that is not `0`, and a limit other than `0` with another mode is refused. `0` or empty = no limit |
 
 #### DASH decrypt mode
 

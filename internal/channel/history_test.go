@@ -35,6 +35,10 @@ func TestValidateHistory(t *testing.T) {
 		{name: "limited without a limit", cfg: Config{History: "limited"}, field: "history", code: "required"},
 		{name: "limited with zero limits", cfg: Config{History: "limited", HistoryMaxAge: "0", HistoryMaxBytes: "0B"},
 			field: "history", code: "required"},
+		{name: "zero limits under all", cfg: Config{History: "all", HistoryMaxAge: "0", HistoryMaxBytes: "0"}},
+		{name: "zero limits under window", cfg: Config{History: "window", HistoryMaxAge: "0s", HistoryMaxBytes: "0B"}},
+		{name: "zero limits under inherit", cfg: Config{HistoryMaxAge: "0", HistoryMaxBytes: "0"}},
+		{name: "garbage age under all", cfg: Config{History: "all", HistoryMaxAge: "7d"}, field: "history_max_age", code: "invalid_value"},
 		{name: "bad duration", cfg: Config{History: "limited", HistoryMaxAge: "7d"}, field: "history_max_age", code: "invalid_value"},
 		{name: "negative duration", cfg: Config{History: "limited", HistoryMaxAge: "-1h"}, field: "history_max_age", code: "invalid_value"},
 		{name: "bad size", cfg: Config{History: "limited", HistoryMaxBytes: "lots"}, field: "history_max_bytes", code: "invalid_value"},
@@ -154,6 +158,10 @@ func TestHistoryRestartRules(t *testing.T) {
 		c.History, c.HistoryMaxAge, c.HistoryMaxBytes = "limited", age, bytes
 		return c
 	}
+	withLimits := func(c Config, age, bytes string) Config {
+		c.HistoryMaxAge, c.HistoryMaxBytes = age, bytes
+		return c
+	}
 	cases := []struct {
 		name      string
 		old, next Config
@@ -169,6 +177,7 @@ func TestHistoryRestartRules(t *testing.T) {
 		{"age zero spellings", lim("0s", "1GiB"), lim("", "1GiB"), nil},
 		{"bytes respelled", lim("1h", "1024MiB"), lim("1h", "1GiB"), nil},
 		{"bytes zero spellings", lim("1h", "0"), lim("1h", ""), nil},
+		{"zero limit under all is no limit", withLimits(withHistory(base(), "all"), "0", "0"), withHistory(base(), "all"), nil},
 		{"unchanged", lim("1h", "1GiB"), lim("1h", "1GiB"), nil},
 	}
 	for _, tc := range cases {
@@ -403,5 +412,31 @@ func TestInheritToTheDefaultDoesNotRestart(t *testing.T) {
 	res = edit(func(c *Config) { c.History, c.HistoryMaxAge = "all", "" })
 	if !res.Restarted || !slices.Equal(res.RestartFields, []string{"history", "history_max_age"}) {
 		t.Errorf("to all: %+v", res)
+	}
+}
+
+// status.history.max_age_seconds is whole seconds rounded up, so a limit
+// under one second is never reported as unset.
+func TestHistoryStatusMaxAgeRoundsUp(t *testing.T) {
+	for _, tc := range []struct {
+		age  string
+		want int64 // 0: left out
+	}{
+		{"500ms", 1}, {"1ns", 1}, {"1s", 1}, {"1001ms", 2}, {"90m", 5400}, {"168h", 604800},
+	} {
+		h, err := gocfg.ParseHistory("", gocfg.HistoryConfig{History: gocfg.HistoryLimited, MaxAge: tc.age})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.age, err)
+		}
+		got := historyStatus(h).MaxAgeSeconds
+		if got == nil {
+			t.Errorf("%s: max_age_seconds left out, want %d", tc.age, tc.want)
+		} else if *got != tc.want {
+			t.Errorf("%s: max_age_seconds = %d, want %d", tc.age, *got, tc.want)
+		}
+	}
+	h, _ := gocfg.ParseHistory("", gocfg.HistoryConfig{History: gocfg.HistoryLimited, MaxBytes: "1GiB"})
+	if got := historyStatus(h).MaxAgeSeconds; got != nil {
+		t.Errorf("no age limit: max_age_seconds = %d, want left out", *got)
 	}
 }

@@ -17,7 +17,7 @@ import (
 	"github.com/a840817a/sluice/internal/store"
 )
 
-// orphanChannel is channel "ch" under keep_all_segments: false and the given
+// orphanChannel is channel "ch" under history: window and the given
 // cleanup mode, with a window deep enough that nothing expires by time: only
 // the 120-segment ring bounds the index.
 func orphanConfig(dir string, cleanup config.CleanupMode) config.Config {
