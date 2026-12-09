@@ -21,6 +21,7 @@ import (
 
 	"github.com/a840817a/sluice/internal/export"
 	"github.com/a840817a/sluice/internal/metrics"
+	"github.com/a840817a/sluice/internal/store"
 )
 
 const (
@@ -41,6 +42,24 @@ type SpaceFunc func(path string) (free, total uint64, err error)
 // else, including temp files and staging directories.
 type Figures struct {
 	Data, Export int64
+}
+
+// Measured is what one walk of a directory found, with what the trimmer needs
+// to judge it: when the walk began, and how much of Data it found in the
+// decrypt conversion's staging directory.
+type Measured struct {
+	// Figures are as Tracker.Figures reports them: the walk's, moved by the
+	// segments written and removed since.
+	Figures
+	// WalkStart is when the walk that set Data began, taken before it
+	// measured anything. A change made before it is in Data (a Lost
+	// reported during the walk is overwritten by the walk's own count).
+	WalkStart time.Time
+	// Staging is the part of Data the same walk found under the staging
+	// directory (store.StagingDirName) of the directory. It is not media
+	// and goes without a Lost report, so a byte limit must not count it.
+	// Segments written and removed since do not move it.
+	Staging int64
 }
 
 // Leftover is a top-level directory of the data directory that is not the
@@ -70,6 +89,8 @@ type Tracker struct {
 	space      SpaceFunc
 	// spaceEvery is how often the filesystem gauges are refreshed.
 	spaceEvery time.Duration
+	// now reads the clock; tests replace it.
+	now func() time.Time
 	// onSpace, when set, is handed every reading of the space, failed or not.
 	onSpace func(free, total uint64, err error)
 
@@ -87,6 +108,10 @@ type Tracker struct {
 type entry struct {
 	figures Figures
 	walked  bool
+	// walkStart and staging are the last walk's: when it began, and the
+	// bytes of Data it found in the staging directory.
+	walkStart time.Time
+	staging   int64
 	// channel is whether the last walk found the directory to be a
 	// configured channel's. A segment's bytes go by it rather than asking
 	// again, so that storing a segment never waits on the channel store.
@@ -102,6 +127,7 @@ func New(dataDir string, configured func() []string, isChannel func(string) bool
 		isChannel:  isChannel,
 		space:      space,
 		spaceEvery: spaceInterval,
+		now:        time.Now,
 		dirs:       make(map[string]*entry),
 		pending:    make(map[string]struct{}),
 		wake:       make(chan struct{}, 1),
@@ -248,7 +274,10 @@ func (t *Tracker) Walk(name string) { t.walk(context.Background(), name) }
 // walk is Walk, abandoned when ctx ends: half a sum is not a measurement, so
 // the figures stay as they were and walk reports false.
 func (t *Tracker) walk(ctx context.Context, name string) bool {
-	fig, exists, err := measure(ctx, filepath.Join(t.dataDir, name))
+	// Taken before anything is measured: a step that ended before this
+	// instant is in the figure the walk sets.
+	start := t.now()
+	fig, staging, exists, err := measure(ctx, filepath.Join(t.dataDir, name))
 	if err != nil {
 		return false
 	}
@@ -260,6 +289,7 @@ func (t *Tracker) walk(ctx context.Context, name string) bool {
 	} else {
 		e := t.entryLocked(name)
 		e.figures, e.walked, e.channel = fig, true, channel
+		e.walkStart, e.staging = start, staging
 	}
 	t.publishLocked(name)
 	return true
@@ -324,6 +354,18 @@ func (t *Tracker) Figures(name string) (Figures, bool) {
 		return Figures{}, false
 	}
 	return e.figures, true
+}
+
+// Measured is Figures with what the last walk of name says of itself, and
+// false until the first walk of it has finished.
+func (t *Tracker) Measured(name string) (Measured, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e := t.dirs[name]
+	if e == nil || !e.walked {
+		return Measured{}, false
+	}
+	return Measured{Figures: e.figures, WalkStart: e.walkStart, Staging: e.staging}, true
 }
 
 // Report returns the gateway's disk use. The filesystem's space is read now.
@@ -393,15 +435,17 @@ func (t *Tracker) refreshSpace() {
 	}
 }
 
-// measure sums the regular files under dir. A symlink is not followed, and a
-// file or directory that vanishes mid-walk is skipped. exists is false when
-// dir is not a directory. The only error is ctx's, when it ends before the
-// sum is complete.
-func measure(ctx context.Context, dir string) (f Figures, exists bool, err error) {
+// measure sums the regular files under dir, and reports how many of the bytes
+// in Data lie under its decrypt staging directory. A symlink is not followed,
+// and a file or directory that vanishes mid-walk is skipped. exists is false
+// when dir is not a directory. The only error is ctx's, when it ends before
+// the sum is complete.
+func measure(ctx context.Context, dir string) (f Figures, staging int64, exists bool, err error) {
 	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
-		return Figures{}, false, nil
+		return Figures{}, 0, false, nil
 	}
 	exports := export.DirName + string(filepath.Separator)
+	stagingDir := store.StagingDirName + string(filepath.Separator)
 	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
@@ -427,11 +471,14 @@ func measure(ctx context.Context, dir string) (f Figures, exists bool, err error
 			f.Export += info.Size()
 		} else {
 			f.Data += info.Size()
+			if strings.HasPrefix(rel, stagingDir) {
+				staging += info.Size()
+			}
 		}
 		return nil
 	})
 	if err != nil {
-		return Figures{}, false, err
+		return Figures{}, 0, false, err
 	}
-	return f, true, nil
+	return f, staging, true, nil
 }
