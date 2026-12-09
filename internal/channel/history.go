@@ -368,12 +368,33 @@ func (h *historyTrimmer) warnUntimed(r trimRep) {
 
 // warnAhead logs once per runtime a Representation that keeps segments past
 // the age limit, old enough to go, only because their timestamps run ahead
-// of the reference track's (plan's HeldBack).
+// of the reference track's (plan's HeldBack). Two healthy tracks' segment
+// boundaries never line up: a healthy track holds back its end lead (up to
+// one segment) + the cut's shortfall (under a reference segment) + the
+// straddler (one of its own). It warns only past twice a reference segment
+// plus one of its own, margin for uneven segments. held_back stays the count.
 func (h *historyTrimmer) warnAhead(periods []*trimPeriod, plan cutPlan) {
 	for p, pc := range plan.Periods {
+		reps := periods[p].reps
+		cuts := make([]cutRep, len(reps))
+		for x, r := range reps {
+			cuts[x] = r.cut
+		}
+		ref := referenceRep(cuts)
 		for x, held := range pc.HeldBack {
-			r := periods[p].reps[x].ref
-			if held == 0 || h.aheadWarned[r] {
+			r := reps[x].ref
+			if held == 0 || ref < 0 || h.aheadWarned[r] {
+				continue
+			}
+			segs := reps[x].cut.Segs
+			dur := segDurations(segs)
+			var media float64
+			for i := pc.Delete[x]; i < pc.reach[x]; i++ {
+				if segs[i].Timed {
+					media += dur[i]
+				}
+			}
+			if media <= 2*(typicalDuration(reps[ref].cut.Segs)+typicalDuration(segs)) {
 				continue
 			}
 			if h.aheadWarned == nil {
@@ -384,6 +405,22 @@ func (h *historyTrimmer) warnAhead(periods []*trimPeriod, plan cutPlan) {
 				"id", h.id, "period", r.PeriodID, "as", r.ASID, "rep", r.RepID, "held_back", held)
 		}
 	}
+}
+
+// typicalDuration is the lower median of segs' believed positive durations,
+// 0 when there is none.
+func typicalDuration(segs []cutSeg) float64 {
+	var positive []float64
+	for _, d := range segDurations(segs) {
+		if d > 0 {
+			positive = append(positive, d)
+		}
+	}
+	if len(positive) == 0 {
+		return 0
+	}
+	slices.Sort(positive)
+	return positive[(len(positive)-1)/2]
 }
 
 // planned is how many segments plan deletes.
