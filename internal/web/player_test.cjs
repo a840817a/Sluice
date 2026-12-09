@@ -82,7 +82,11 @@ class Player extends Events {
   attachHandler = async () => {};
   loadHandler = async () => {};
   async attach(video) { this.video = video; await this.attachHandler(); }
-  configure(config) { this.configs.push(config); }
+  configure(config) {
+    this.configs.push(config);
+    if (config.abr) this.abrEnabled = config.abr.enabled;
+    if (config.preferredAudio) this.preferredAudio = config.preferredAudio;
+  }
   tracks = [];
   selections = [];
   tracksError = null;
@@ -100,6 +104,46 @@ class Player extends Events {
   }
   selectVariantTrack(track, clearBuffer, safeMargin) {
     this.selections.push({ track, clearBuffer, safeMargin });
+    if (this.av) { this.activate(track); this.emit('variantchanged'); }
+  }
+  // Audio tracks as Shaka lists them. With av (see avStream) the audio and the
+  // variants are one model, as in Shaka 5.3.7: a load starts on the audio the
+  // preferred language and role mean, else the first, at the highest height,
+  // and an audio switch keeps the playing height; audioResetsHeight makes it
+  // drop to the lowest one instead, for a Shaka that did.
+  audioTracks = [];
+  audioSelections = [];
+  audioError = null;
+  av = false;
+  abrEnabled = true;
+  preferredAudio = null;
+  audioResetsHeight = false;
+  ignoresPreferredAudio = false;
+  getAudioTracks() { if (this.audioError) throw this.audioError; return this.audioTracks; }
+  selectAudioTrack(track) {
+    const index = this.audioTracks.indexOf(track);
+    if (index < 0) throw new Error('not a track of this player');
+    this.audioSelections.push(index);
+    if (!this.av) { this.audioTracks.forEach((a, i) => { a.active = i === index; }); this.emit('variantchanged'); this.emit('audiotrackschanged'); return; }
+    const heights = this.tracks.map(v => v.height);
+    const height = this.audioResetsHeight ? Math.min(...heights) : this.tracks.find(v => v.active).height;
+    this.activate(this.tracks.find(v => v.audio === index && v.height === height));
+    this.emit('variantchanged'); this.emit('audiotrackschanged');
+  }
+  activate(variant) {
+    for (const v of this.tracks) v.active = v === variant;
+    if (this.av) this.audioTracks.forEach((a, i) => { a.active = i === variant.audio; });
+  }
+  startVariants() {
+    // Shaka takes the first preference that some track meets: its language and, when it names one, its role.
+    let found = null;
+    for (const want of this.ignoresPreferredAudio ? [] : this.preferredAudio || []) {
+      found = this.audioTracks.find(a => (a.language || '').toLowerCase().split('-')[0] === want.language.toLowerCase().split('-')[0]
+        && (!want.role || a.roles.includes(want.role)));
+      if (found) break;
+    }
+    const audio = this.audioTracks.indexOf(found || this.audioTracks[0]);
+    this.activate(this.tracks.find(v => v.audio === audio && v.height === Math.max(...this.tracks.map(x => x.height))));
   }
   isLive() { return this.live; }
   seekRange() { return this.range; }
@@ -108,12 +152,13 @@ class Player extends Events {
     this.emit('manifestparsed');
     for (const t of this.textTracks) t.active = false;
     await this.loadHandler(this.loads.length);
+    if (this.av) this.startVariants();
     this.video.currentTime = start ?? 0;
   }
   async unload() { this.unloads++; this.video.pause(); for (const t of this.textTracks) t.active = false; }
   async destroy() { this.destroys++; }
 }
-async function harness(t, { live = false, source, onEvent, tracks } = {}) {
+async function harness(t, { live = false, source, onEvent, tracks, quality } = {}) {
   const { createPlayback } = await playbackModule;
   t.mock.method(console, 'warn', () => {});
   t.mock.method(console, 'error', () => {});
@@ -122,7 +167,7 @@ async function harness(t, { live = false, source, onEvent, tracks } = {}) {
     dragging() { return this.isDragging; }, hidden() { return this.isHidden; } };
   player.live = live;
   const playback = createPlayback({
-    player, video, clock, context, ...(tracks && { tracks }),
+    player, video, clock, context, ...(tracks && { tracks }), ...(quality && { quality }),
     source: source || (async () => ({ manifestURL: '/channel/master.m3u8', drmServers: {} })),
     onEvent: event => { events.push(event); if (onEvent) onEvent(event); },
   });
@@ -462,7 +507,7 @@ function eventTarget() {
 async function pageHarness(t, {
   health = { title: 'Channel One', running: true, manifest_url: '/v1/channels/c1/manifest.m3u8', drm: { playready: false, widevine: false } },
   healthFails = false, supported = true, pip = false, real = false, deferStart = false, refusePlay = false,
-  storage = mapStorage(), textTracks = () => [],
+  storage = mapStorage(), textTracks = () => [], audioTracks = () => [],
 } = {}) {
   const { SourceUnavailable } = await playbackModule, timeline = await timelineModule;
   const { createSurfaceTaps } = await tapsModule, { createShortcuts } = await keysModule;
@@ -569,6 +614,7 @@ async function pageHarness(t, {
         seek(to) { calls.push(['seek', to]); video.currentTime = to; },
         chooseQuality(height) { calls.push(['chooseQuality', height]); },
         chooseText(id) { calls.push(['chooseText', id]); },
+        chooseAudio(key) { calls.push(['chooseAudio', key]); },
         toggleText() { calls.push(['toggleText']); },
         visibilityChanged() { calls.push(['visibilityChanged']); },
         dispose() { calls.push(['dispose']); return Promise.resolve(); },
@@ -588,7 +634,7 @@ async function pageHarness(t, {
   let laterHealth;
   const answerHealth = h => { laterHealth = h; };
   const shaka = { polyfill: { installAll() {} },
-    Player: class extends Player { static isBrowserSupported() { return supported; } constructor() { super(); players.push(this); this.textTracks = textTracks(); } } };
+    Player: class extends Player { static isBrowserSupported() { return supported; } constructor() { super(); players.push(this); this.textTracks = textTracks(); this.audioTracks = audioTracks(); } } };
   const navigator = { mediaSession: { handlers: {}, setActionHandler(action, fn) { this.handlers[action] = fn; } } };
   const location = { pathname: '/player/c1', reloads: 0, reload() { this.reloads++; } };
   domHarness('player/page.js', {
@@ -2312,6 +2358,20 @@ test('a track is named by its language in Traditional Chinese, with what the ori
   assert.equal(await nameOf(textTrack(1, 'xx')), 'xx');
 });
 
+test('the underscore and plural spellings of a role or kind are named like the ones with a hyphen or in the singular', async () => {
+  assert.equal(await nameOf(textTrack(1, 'en', { roles: ['forced_subtitle'] })), '英文（強制）');
+  assert.equal(await nameOf(textTrack(1, 'en', { roles: [], kind: 'forced_subtitle' })), '英文（強制）');
+  assert.equal(await nameOf(textTrack(1, 'en', { roles: ['forced-subtitle', 'forced_subtitle'] })), '英文（強制）', 'said once');
+  assert.equal(await nameOf(textTrack(1, 'en', { roles: [], kind: 'captions' })), '英文（隱藏式字幕）');
+  assert.equal(await nameOf(textTrack(1, 'en', { roles: ['captions'] })), '英文（隱藏式字幕）');
+  assert.equal(await nameOf(textTrack(1, 'en', { roles: [], kind: 'subtitles' })), '英文');
+  assert.equal(await nameOf(textTrack(1, 'en', { roles: ['subtitles'], kind: 'subtitles' })), '英文');
+  const { wantOf, matchText } = await tracksModule;
+  assert.deepEqual(wantOf(textTrack(1, 'en', { roles: ['forced_subtitle'] })), { language: 'en', role: 'forced' });
+  const forced = textTrack(1, 'en', { roles: ['forced_subtitle'] }), plain = textTrack(2, 'en');
+  assert.equal(matchText([forced, plain], { language: 'en', role: 'caption' }).id, 2, 'a forced track is not the first choice');
+});
+
 test('tracks whose names come out the same are numbered in order, and the others are not', async () => {
   assert.deepEqual(await namesOf(textTrack(1, 'ja'), textTrack(2, 'en'), textTrack(3, 'ja')), ['日文 1', '英文', '日文 2']);
   assert.deepEqual(await namesOf(textTrack(1, 'ja'), textTrack(2, 'ja', { roles: ['commentary'] })), ['日文', '日文（解說）']);
@@ -2401,6 +2461,15 @@ test('a Track preference means the track with its language and role, else its la
   assert.deepEqual(wantOf(textTrack(1, null)), { language: 'und', role: 'subtitle' });
 });
 
+test('the exact-language step of a Track preference ignores case, so the exact track beats a base-language one', async () => {
+  const { matchText } = await tracksModule;
+  const find = (tracks, language) => matchText(tracks, { language, role: 'subtitle' })?.id ?? null;
+  // zh-Hans comes first: only an exact match that ignores case reaches zh-HANT.
+  assert.equal(find([textTrack(1, 'zh-Hans'), textTrack(2, 'zh-HANT')], 'zh-Hant'), 2);
+  assert.equal(find([textTrack(1, 'en-GB'), textTrack(2, 'en-US')], 'en-us'), 2);
+  assert.equal(find([textTrack(1, 'en-GB'), textTrack(2, 'en-US')], 'EN-gb'), 1);
+});
+
 test('the tracks menu has a 字幕 section with 關閉 first and the current track checked, and no section with nothing to choose', async () => {
   const { menuModel } = await tracksModule;
   assert.deepEqual(menuModel({ text: [] }), { sections: [] });
@@ -2418,6 +2487,161 @@ test('the tracks menu has a 字幕 section with 關閉 first and the current tra
   assert.equal(menuModel({ text: [textTrack(1, 'en')] }).sections[0].items.length, 2);
   // Names are numbered across the section.
   assert.deepEqual(menuModel({ text: [textTrack(1, 'ja'), textTrack(2, 'ja')] }).sections[0].items.map(i => i.label), ['關閉', '日文 1', '日文 2']);
+});
+
+// ── Audio: names, the audio half of the preference, the menu's second section ──
+// An audio track as Shaka lists it: no id, and what the gateway serves may lack
+// the label, the channels and the codec.
+const audioTrack = (language, more = {}) => ({
+  language, label: null, roles: [], channelsCount: null, codecs: 'mp4a.40.2', mimeType: 'audio/mp4',
+  audioSamplingRate: null, active: false, primary: false, ...more,
+});
+const audioNamesOf = async (...tracks) => (await tracksModule).audioNames(tracks);
+const audioNameOf = async track => (await audioNamesOf(track))[0];
+
+test('an audio track is named by its language, with what the origin adds in full-width parentheses', async () => {
+  // Main, alternate and no role add nothing.
+  assert.equal(await audioNameOf(audioTrack('en', { roles: ['main'] })), '英文');
+  assert.equal(await audioNameOf(audioTrack('ja', { roles: ['alternate'] })), '日文');
+  assert.equal(await audioNameOf(audioTrack('ja', { roles: [] })), '日文');
+  assert.equal(await audioNameOf(audioTrack('ja', { roles: undefined })), '日文');
+  assert.equal(await audioNameOf(audioTrack('en-US')), '英文（美國）');
+  // Roles in the viewer's words; one the table lacks is shown as it came.
+  for (const [role, said] of [['commentary', '解說'], ['description', '口述影像'], ['dub', '配音'], ['karaoke', 'karaoke'], ['Commentary', '解說']]) {
+    assert.equal(await audioNameOf(audioTrack('en', { roles: [role] })), `英文（${said}）`, role);
+  }
+  assert.equal(await audioNameOf(audioTrack('en', { roles: ['main', 'commentary'] })), '英文（解說）');
+  // Odd casing is the playlist's, not the viewer's; no language is unknown.
+  for (const code of ['zh-HANT', 'zh-hant', 'zh-Hant']) assert.equal(await audioNameOf(audioTrack(code)), '繁體中文', code);
+  for (const language of [undefined, null, '', 'und']) assert.equal(await audioNameOf(audioTrack(language)), '未知語言', String(language));
+  assert.equal(await audioNameOf(audioTrack(null, { roles: ['dub'] })), '未知語言（配音）');
+  // A label that only restates the language adds nothing; one that says more is shown, before the roles.
+  for (const [language, label] of [['en', 'English'], ['ja', 'Japanese'], ['ja', '日本語'], ['en', 'EN'], ['en', ' english ']]) {
+    assert.equal(await audioNameOf(audioTrack(language, { label })), await audioNameOf(audioTrack(language)), `${language} / ${label}`);
+  }
+  assert.equal(await audioNameOf(audioTrack('en', { label: 'Director' })), '英文（Director）');
+  assert.equal(await audioNameOf(audioTrack('en', { label: 'Director', roles: ['commentary'] })), '英文（Director、解說）');
+  // The channel layout and the codec say nothing while the names differ already.
+  assert.deepEqual(await audioNamesOf(audioTrack('en', { channelsCount: 6 }), audioTrack('ja', { channelsCount: 2, codecs: 'ac-3' })), ['英文', '日文']);
+  assert.deepEqual(await audioNamesOf(), []);
+});
+
+test('audio tracks with the same name get the channel layout, else the codec family, and are numbered only when nothing tells them apart', async () => {
+  const en = more => audioTrack('en', more);
+  // The channel layout first.
+  assert.deepEqual(await audioNamesOf(en({ channelsCount: 2 }), en({ channelsCount: 6 })), ['英文（立體聲）', '英文（5.1 聲道）']);
+  assert.deepEqual(await audioNamesOf(en({ channelsCount: 1 }), en({ channelsCount: 8 }), en({ channelsCount: 4 })),
+    ['英文（單聲道）', '英文（7.1 聲道）', '英文（4 聲道）']);
+  // Even when the codecs differ as well.
+  assert.deepEqual(await audioNamesOf(en({ channelsCount: 2, codecs: 'mp4a.40.2' }), en({ channelsCount: 6, codecs: 'ec-3' })), ['英文（立體聲）', '英文（5.1 聲道）']);
+  // Else the codec family.
+  assert.deepEqual(await audioNamesOf(en({ codecs: 'mp4a.40.2' }), en({ codecs: 'ac-3' }), en({ codecs: 'ec-3' }), en({ codecs: 'opus' })),
+    ['英文（AAC）', '英文（Dolby Digital）', '英文（Dolby Digital Plus）', '英文（Opus）']);
+  assert.deepEqual(await audioNamesOf(en({ codecs: 'xyz.1.2' }), en({ codecs: 'mp4a.40.5' })), ['英文（xyz）', '英文（AAC）']);
+  // It goes inside the parentheses the name already has.
+  assert.deepEqual(await audioNamesOf(en({ roles: ['commentary'], channelsCount: 2 }), en({ roles: ['commentary'], channelsCount: 6 })),
+    ['英文（解說、立體聲）', '英文（解說、5.1 聲道）']);
+  // A track that does not say gets nothing, and still differs from one that does.
+  assert.deepEqual(await audioNamesOf(en({ channelsCount: 2 }), en({ channelsCount: null })), ['英文（立體聲）', '英文']);
+  // Only the tracks that tie get a detail.
+  assert.deepEqual(await audioNamesOf(en({ channelsCount: 2 }), audioTrack('ja', { channelsCount: 2 }), en({ channelsCount: 6 })),
+    ['英文（立體聲）', '日文', '英文（5.1 聲道）']);
+  // What the channels leave tied, the codec separates.
+  assert.deepEqual(await audioNamesOf(en({ channelsCount: 2, codecs: 'mp4a.40.2' }), en({ channelsCount: 2, codecs: 'ac-3' }), en({ channelsCount: 6, codecs: 'ac-3' })),
+    ['英文（立體聲、AAC）', '英文（立體聲、Dolby Digital）', '英文（5.1 聲道）']);
+  // Nothing tells them apart: numbered in order, the same family does not count as a difference.
+  assert.deepEqual(await audioNamesOf(audioTrack('ja'), en(), audioTrack('ja')), ['日文 1', '英文', '日文 2']);
+  assert.deepEqual(await audioNamesOf(en({ codecs: 'mp4a.40.2' }), en({ codecs: 'mp4a.40.5' })), ['英文 1', '英文 2']);
+  assert.deepEqual(await audioNamesOf(en({ channelsCount: 2 }), en({ channelsCount: 2 }), en({ channelsCount: 6 })),
+    ['英文（立體聲） 1', '英文（立體聲） 2', '英文（5.1 聲道）']);
+  assert.deepEqual(await audioNamesOf(en({ codecs: null }), en({ codecs: null })), ['英文 1', '英文 2']);
+});
+
+test('an audio track has a row key that holds across a new list of the same tracks and tells identical tracks apart by position', async () => {
+  const { audioKeys } = await tracksModule;
+  const list = () => [audioTrack('en', { roles: ['main'], active: true }), audioTrack('ja', { roles: ['alternate'] }), audioTrack('en', { roles: ['commentary'] })];
+  const keys = audioKeys(list());
+  assert.equal(new Set(keys).size, 3);
+  assert.deepEqual(audioKeys(list().map(t => ({ ...t, active: !t.active }))), keys, 'which one plays is not part of it');
+  assert.deepEqual(audioKeys(list().reverse()), [...keys].reverse(), 'it follows the track, not the place');
+  assert.deepEqual(audioKeys([audioTrack('zh-HANT'), audioTrack('zh-hant')]).length, 2);
+  assert.equal(new Set(audioKeys([audioTrack('ja'), audioTrack('ja'), audioTrack('ja')])).size, 3, 'identical tracks get one key each');
+  assert.deepEqual(audioKeys([audioTrack('ja'), audioTrack('ja')]), audioKeys([audioTrack('ja'), audioTrack('ja')]));
+  assert.notDeepEqual(audioKeys([audioTrack('en', { channelsCount: 2 })]), audioKeys([audioTrack('en', { channelsCount: 6 })]));
+});
+
+test('the audio half of the Track preference is the track language and role, and unknown keys are dropped', async () => {
+  const { parsePreference, serialisePreference, wantOf } = await tracksModule;
+  assert.deepEqual(wantOf(audioTrack('en', { roles: ['main'] })), { language: 'en', role: 'main' });
+  assert.deepEqual(wantOf(audioTrack('ja', { roles: ['alternate'] })), { language: 'ja', role: 'alternate' });
+  assert.deepEqual(wantOf(audioTrack('en', { roles: ['Commentary'] })), { language: 'en', role: 'commentary' });
+  assert.deepEqual(wantOf(audioTrack('en', { roles: [] })), { language: 'en', role: '' });
+  assert.deepEqual(wantOf(audioTrack('zh-HANT')), { language: 'zh-HANT', role: '' });
+  assert.deepEqual(wantOf(audioTrack(null)), { language: 'und', role: '' });
+  assert.deepEqual(parsePreference('{"audio":{"language":"ja","role":"alternate","label":"x","other":1},"extra":2}'), { audio: { language: 'ja', role: 'alternate' } });
+  assert.deepEqual(parsePreference('{"audio":{"language":"ja"}}'), { audio: { language: 'ja', role: '' } });
+  const text = { language: 'en', role: 'subtitle' }, audio = { language: 'ja', role: 'alternate' };
+  assert.equal(serialisePreference({ text, textOn: text, audio }), '{"text":{"language":"en","role":"subtitle"},"textOn":{"language":"en","role":"subtitle"},"audio":{"language":"ja","role":"alternate"}}');
+  assert.equal(serialisePreference({ audio }), '{"audio":{"language":"ja","role":"alternate"}}');
+  assert.deepEqual(parsePreference(serialisePreference({ audio })), { audio });
+});
+
+test('a remembered audio choice means the track with its language and role, else its language, else its base language, in any case', async () => {
+  const { matchText } = await tracksModule;
+  const find = (tracks, language, role = '') => { const m = matchText(tracks, { language, role }); return m ? tracks.indexOf(m) : null; };
+  const enMain = audioTrack('en', { roles: ['main'] }), ja = audioTrack('ja', { roles: ['alternate'] }), enCom = audioTrack('en', { roles: ['commentary'] });
+  const tracks = [enMain, ja, enCom];
+  // The role tells the two English tracks apart, whatever the order.
+  assert.equal(find(tracks, 'en', 'commentary'), 2);
+  assert.equal(find(tracks, 'en', 'main'), 0);
+  assert.equal(find([enCom, enMain], 'en', 'main'), 1);
+  assert.equal(find(tracks, 'ja', 'alternate'), 1);
+  // The language alone when the role is not there: the first of the language.
+  assert.equal(find(tracks, 'ja', 'main'), 1);
+  assert.equal(find(tracks, 'en', 'dub'), 0);
+  assert.equal(find(tracks, 'en', ''), 0);
+  // An HLS channel has no roles: a role remembered from DASH still finds its language.
+  const hls = [audioTrack('en'), audioTrack('ja')];
+  assert.equal(find(hls, 'ja', 'alternate'), 1);
+  assert.equal(find(hls, 'en', 'commentary'), 0);
+  // Case, and the script's spelling; an exact language beats a base one; a base one is used when that is all there is.
+  assert.equal(find([audioTrack('zh-Hans'), audioTrack('zh-HANT')], 'zh-hant'), 1);
+  assert.equal(find([audioTrack('en-GB'), audioTrack('en-US')], 'EN-us'), 1);
+  assert.equal(find([audioTrack('en-US'), audioTrack('en')], 'en'), 1);
+  assert.equal(find([ja, audioTrack('en-US')], 'en'), 1);
+  assert.equal(find([ja, audioTrack('en')], 'en-GB'), 1);
+  // No such language: nothing, so the stream's own default plays.
+  assert.equal(find(tracks, 'fr'), null);
+  assert.equal(find([], 'en'), null);
+});
+
+test('the tracks menu has a 音軌 section below 字幕, only when the stream has more than one audio track', async () => {
+  const { menuModel, audioKeys } = await tracksModule;
+  const audio = [audioTrack('en', { roles: ['main'], active: true }), audioTrack('ja', { roles: ['alternate'] }), audioTrack('en', { roles: ['commentary'] })];
+  const keys = audioKeys(audio);
+  const section = { key: 'audio', title: '音軌', items: [
+    { label: '英文', id: keys[0], checked: true }, { label: '日文', id: keys[1], checked: false }, { label: '英文（解說）', id: keys[2], checked: false }] };
+  // Only audio.
+  assert.deepEqual(menuModel({ audio }), { sections: [section] });
+  assert.deepEqual(menuModel({ text: [], audio }), { sections: [section] });
+  // Both, text first.
+  const text = [textTrack(10, 'en')];
+  assert.deepEqual(menuModel({ text, audio }).sections.map(s => s.key), ['text', 'audio']);
+  assert.deepEqual(menuModel({ text, audio }).sections[1], section);
+  // Only text, and nothing at all: one audio track or none is no choice.
+  for (const few of [[], [audioTrack('en', { active: true })]]) {
+    assert.deepEqual(menuModel({ text, audio: few }).sections.map(s => s.key), ['text']);
+    assert.deepEqual(menuModel({ audio: few }), { sections: [] });
+    assert.deepEqual(menuModel({ text: [], audio: few }), { sections: [] });
+  }
+  // Which one is checked follows the active track, and the list under another Period keeps its keys.
+  const second = audio.map((t, i) => ({ ...t, active: i === 2 }));
+  assert.deepEqual(menuModel({ audio: second }).sections[0].items.map(i => i.checked), [false, false, true]);
+  assert.deepEqual(menuModel({ audio: second.map(t => ({ ...t })) }).sections[0].items.map(i => i.id), keys);
+  assert.deepEqual(menuModel({ audio: audio.map(t => ({ ...t, active: false })) }).sections[0].items.map(i => i.checked), [false, false, false]);
+  // Names are the audio names: the channels tell two English tracks apart.
+  const two = [audioTrack('en', { channelsCount: 2, active: true }), audioTrack('en', { channelsCount: 6 })];
+  assert.deepEqual(menuModel({ audio: two }).sections[0].items.map(i => i.label), ['英文（立體聲）', '英文（5.1 聲道）']);
 });
 
 // Through createPlayback on the fake Shaka: the choice is Playback's, kept
@@ -2571,8 +2795,8 @@ test('C turns subtitles on with the remembered language, else the first track, a
   h.playback.toggleText();
   assert.equal(activeText(h), 12);
   assert.deepEqual(toasts(h), ['字幕：日文', '字幕：關閉', '字幕：日文']);
-  // No remembered language, or one the channel lacks: the first track, which is then the choice.
-  for (const stored of [undefined, JSON.stringify({ text: 'off', textOn: { language: 'fr', role: '' } }), 'not json']) {
+  // No remembered language: the first track, which is then the choice.
+  for (const stored of [undefined, 'not json']) {
     const g = await textHarness(t, { stored });
     await g.playback.start();
     g.playback.toggleText();
@@ -2584,6 +2808,59 @@ test('C turns subtitles on with the remembered language, else the first track, a
   await on.playback.start();
   on.playback.toggleText();
   assert.equal(activeText(on), null);
+});
+
+test('C on a channel that lacks the remembered language shows the first track and leaves what is remembered alone', async t => {
+  const toasts = h => h.events.filter(e => e.type === 'toast').map(e => e.message);
+  const ZH = { language: 'zh-Hant', role: 'subtitle' };
+  for (const stored of [JSON.stringify({ text: ZH, textOn: ZH }), JSON.stringify({ text: 'off', textOn: ZH }),
+    JSON.stringify({ text: { language: 'fr', role: '' } })]) {
+    const h = await textHarness(t, { stored, tracks: [textTrack(10, 'en'), textTrack(12, 'ja')] });
+    await h.playback.start();
+    h.playback.toggleText();
+    assert.equal(activeText(h), 10, stored);
+    assert.equal(h.storage.getItem(TKEY), stored, 'nothing is written');
+    assert.equal(toasts(h).at(-1), '字幕：英文');
+    assert.equal(trackEvents(h).at(-1).view.sections[0].items[1].checked, true);
+    // It stays on through a recovery reload of the same visit, and through a Period change.
+    h.player.emit('error', { severity: 2 });
+    await h.clock.advance(1000);
+    assert.deepEqual([h.player.loads.length, activeText(h)], [2, 10]);
+    h.player.textTracks = [textTrack(20, 'en'), textTrack(22, 'ja')];
+    h.player.emit('trackschanged');
+    assert.equal(activeText(h), 20);
+    h.playback.toggleText();
+    assert.equal(activeText(h), null);
+    assert.equal(h.storage.getItem(TKEY), stored, 'off is not written either');
+    assert.equal(toasts(h).at(-1), '字幕：關閉');
+    // Off, it stays off through a reload: what is remembered is not on this channel.
+    h.player.emit('error', { severity: 2 });
+    await h.clock.advance(1000);
+    assert.equal(activeText(h), null);
+    // A menu choice is a choice: it is remembered, and replaces the temporary track.
+    h.playback.toggleText();
+    h.playback.chooseText(22);
+    assert.deepEqual(storedTracks(h.storage), { text: JA, textOn: JA });
+    h.player.emit('error', { severity: 2 });
+    await h.clock.advance(3000);
+    assert.equal(activeText(h), 22);
+    // And off from the menu replaces it too.
+    const g = await textHarness(t, { stored, tracks: [textTrack(10, 'en')] });
+    await g.playback.start();
+    g.playback.toggleText();
+    g.playback.chooseText(null);
+    g.player.emit('error', { severity: 2 });
+    await g.clock.advance(1000);
+    assert.equal(activeText(g), null);
+    assert.equal(storedTracks(g.storage).text, 'off');
+  }
+  // The visit after: the channel that has the language shows it, and C turns it off and on again.
+  const stored = JSON.stringify({ text: ZH, textOn: ZH });
+  const later = await textHarness(t, { stored, tracks: [textTrack(10, 'en'), textTrack(14, 'zh-HANT')] });
+  await later.playback.start();
+  assert.equal(activeText(later), 14);
+  later.playback.toggleText(); later.playback.toggleText();
+  assert.equal(activeText(later), 14);
 });
 
 test('C on a channel without subtitles says so, and does nothing before the channel has loaded or after the page is gone', async t => {
@@ -2627,6 +2904,24 @@ test('the audio half of the Track preference is kept when the text choice is sav
   assert.deepEqual(storedTracks(h.storage), { text: JA, textOn: JA, audio });
 });
 
+test('a subtitle save keeps a canonical audio half byte for byte and drops one that is malformed or carries other keys', async t => {
+  const canonical = '{"text":{"language":"en","role":"subtitle"},"textOn":{"language":"en","role":"subtitle"},"audio":{"language":"ja","role":"alternate"}}';
+  const h = await textHarness(t, { stored: canonical });
+  await h.playback.start();
+  h.playback.chooseText(10);
+  assert.equal(h.storage.getItem(TKEY), canonical);
+  for (const audio of ['"ja"', '{"language":7,"role":"x"}', '{"language":""}', 'null']) {
+    const g = await textHarness(t, { stored: `{"text":"off","audio":${audio}}` });
+    await g.playback.start();
+    g.playback.chooseText(10);
+    assert.equal(g.storage.getItem(TKEY), '{"text":{"language":"en","role":"subtitle"},"textOn":{"language":"en","role":"subtitle"}}', audio);
+  }
+  const extra = await textHarness(t, { stored: '{"text":"off","audio":{"language":"ja","role":"alternate","label":"x"}}' });
+  await extra.playback.start();
+  extra.playback.chooseText(10);
+  assert.deepEqual(storedTracks(extra.storage).audio, { language: 'ja', role: 'alternate' });
+});
+
 test('text tracks that cannot be read give no view and no exception, and the player events that change the view produce one, until dispose', async t => {
   const h = await textHarness(t);
   await h.playback.start();
@@ -2645,6 +2940,268 @@ test('text tracks that cannot be read give no view and no exception, and the pla
   const after = trackEvents(h).length;
   h.player.emit('trackschanged'); h.player.emit('textchanged');
   assert.equal(trackEvents(h).length, after);
+});
+
+// ── Audio through createPlayback ────────────────────────────────────────────
+// avStream gives the fake Shaka the DASH test stream's audio (en main, ja
+// alternate, en commentary) in two heights, as one model: see Player.
+const DASH_AUDIO = () => [audioTrack('en', { roles: ['main'], primary: true }), audioTrack('ja', { roles: ['alternate'] }), audioTrack('en', { roles: ['commentary'] })];
+function avStream(player, { audio = DASH_AUDIO(), heights = [54, 90] } = {}) {
+  player.av = true;
+  player.audioTracks = audio;
+  player.tracks = audio.flatMap((a, i) => heights.map(height => ({
+    id: i * 10 + height, height, bandwidth: height * 1000 + i, language: a.language, audioRoles: a.roles,
+    label: a.label, channelsCount: a.channelsCount, audio: i, active: false })));
+  player.startVariants();
+}
+async function audioHarness(t, { stored, storage = mapStorage(stored === undefined ? {} : { [TKEY]: stored }), audio, pinned, text = [], flags = {} } = {}) {
+  const quality = { storage, key: QKEY };
+  if (pinned) storage.setItem(QKEY, String(pinned));
+  const h = await harness(t, { tracks: { storage, key: TKEY }, quality });
+  avStream(h.player, { audio });
+  h.player.textTracks = text;
+  Object.assign(h.player, flags);
+  h.storage = storage;
+  return h;
+}
+const audioView = h => trackEvents(h).at(-1).view.sections.find(section => section.key === 'audio');
+const idOf = (h, label) => audioView(h).items.find(item => item.label === label).id;
+const playing = h => { const v = h.player.tracks.find(x => x.active); return [v.audio, v.height]; };
+const preferred = h => h.player.configs.filter(c => c.preferredAudio).map(c => c.preferredAudio);
+const JA_AUDIO = { language: 'ja', role: 'alternate' };
+
+test('with no audio choice stored the stream plays its own audio: nothing is selected and no language is configured', async t => {
+  for (const stored of [undefined, JSON.stringify({ text: EN, textOn: EN }), 'not json']) {
+    const h = await audioHarness(t, { stored, text: subtitleTracks() });
+    await h.playback.start();
+    assert.deepEqual([playing(h), h.player.audioSelections, preferred(h)], [[0, 90], [], []], String(stored));
+    assert.deepEqual(audioView(h).items.map(i => [i.label, i.checked]), [['英文', true], ['日文', false], ['英文（解說）', false]]);
+    assert.deepEqual(trackEvents(h).at(-1).view.sections.map(s => s.key), ['text', 'audio']);
+    // A reload and a Period change leave it alone too.
+    h.player.emit('error', { severity: 2 });
+    await h.clock.advance(1000);
+    avStream(h.player);
+    h.player.emit('trackschanged');
+    assert.deepEqual([playing(h), h.player.audioSelections, preferred(h)], [[0, 90], [], []]);
+    assert.equal(h.storage.getItem(TKEY), stored === undefined ? null : stored, 'nothing is saved');
+  }
+  // One audio track is no menu section, and nothing else changes.
+  const one = await audioHarness(t, { audio: [audioTrack('en', { roles: ['main'] })] });
+  await one.playback.start();
+  assert.deepEqual(trackEvents(one).at(-1).view, { sections: [] });
+});
+
+test('choosing an audio row selects the track and remembers its language and role', async t => {
+  const h = await audioHarness(t);
+  const early = h.playback.start();
+  h.playback.chooseAudio('x');
+  await early;
+  assert.deepEqual(h.player.audioSelections, [], 'not before the load is over');
+  h.playback.chooseAudio(idOf(h, '日文'));
+  assert.deepEqual([playing(h), h.player.audioSelections, storedTracks(h.storage)], [[1, 90], [1], { audio: JA_AUDIO }]);
+  assert.deepEqual(audioView(h).items.map(i => i.checked), [false, true, false]);
+  assert.deepEqual(preferred(h), [[{ language: 'ja', role: 'alternate' }, { language: 'ja' }]], 'the next load starts on it');
+  h.playback.chooseAudio(idOf(h, '英文（解說）'));
+  assert.deepEqual([playing(h), storedTracks(h.storage)], [[2, 90], { audio: { language: 'en', role: 'commentary' } }]);
+  // The track that plays is not selected again; one that is gone is not chosen.
+  const before = h.player.audioSelections.length;
+  h.playback.chooseAudio(idOf(h, '英文（解說）'));
+  h.playback.chooseAudio('no|such|track#1');
+  assert.equal(h.player.audioSelections.length, before);
+  assert.deepEqual(storedTracks(h.storage), { audio: { language: 'en', role: 'commentary' } });
+  await h.playback.dispose();
+  h.playback.chooseAudio(idOf(h, '日文'));
+  assert.equal(h.player.audioSelections.length, before);
+});
+
+test('an audio choice leaves the text half of the Track preference as it was, and a subtitle choice leaves the audio half', async t => {
+  const text = `{"text":${JSON.stringify(EN)},"textOn":${JSON.stringify(EN)}}`;
+  const h = await audioHarness(t, { stored: text, text: subtitleTracks() });
+  await h.playback.start();
+  h.playback.chooseAudio(idOf(h, '日文'));
+  assert.equal(h.storage.getItem(TKEY), `${text.slice(0, -1)},"audio":${JSON.stringify(JA_AUDIO)}}`, 'the text half byte for byte');
+  h.playback.chooseText(12);
+  assert.deepEqual(storedTracks(h.storage), { text: JA, textOn: JA, audio: JA_AUDIO });
+  h.playback.chooseText(null);
+  assert.deepEqual(storedTracks(h.storage), { text: 'off', textOn: JA, audio: JA_AUDIO });
+  assert.equal(h.player.textTracks.find(x => x.active), undefined);
+});
+
+test('a remembered audio choice is told to Shaka before the first load and plays from the start; a role it does not honour is corrected after the load', async t => {
+  const h = await audioHarness(t, { stored: JSON.stringify({ audio: JA_AUDIO }) });
+  const seen = [];
+  h.player.loadHandler = async () => { seen.push(preferred(h)); };
+  await h.playback.start();
+  assert.deepEqual(seen, [[[{ language: 'ja', role: 'alternate' }, { language: 'ja' }]]], 'configured before load');
+  assert.deepEqual([playing(h), h.player.audioSelections], [[1, 90], []], 'Shaka started on it: nothing to correct');
+  assert.deepEqual(audioView(h).items.map(i => i.checked), [false, true, false]);
+  // Shaka that does not honour the preference: corrected once, after the load.
+  const late = await audioHarness(t, { stored: JSON.stringify({ audio: { language: 'en', role: 'commentary' } }), flags: { ignoresPreferredAudio: true } });
+  const during = [];
+  late.player.loadHandler = async () => { late.player.emit('trackschanged'); during.push(late.player.audioSelections.length); };
+  await late.playback.start();
+  assert.deepEqual([during, late.player.audioSelections, playing(late)], [[0], [2], [2, 90]]);
+  assert.equal(audioView(late).items[2].checked, true);
+  // A stream without roles (HLS) starts on the language, the role being only the first choice.
+  const hls = await audioHarness(t, { stored: JSON.stringify({ audio: JA_AUDIO }), audio: [audioTrack('en'), audioTrack('ja')] });
+  await hls.playback.start();
+  assert.deepEqual([playing(hls), hls.player.audioSelections], [[1, 90], []]);
+  const bare = await audioHarness(t, { stored: JSON.stringify({ audio: { language: 'ja', role: '' } }) });
+  await bare.playback.start();
+  assert.deepEqual(preferred(bare), [[{ language: 'ja' }]]);
+  // 'und' is no language to tell Shaka.
+  const und = await audioHarness(t, { stored: JSON.stringify({ audio: { language: 'und', role: '' } }) });
+  await und.playback.start();
+  assert.deepEqual(preferred(und), []);
+});
+
+test('the audio choice survives a recovery reload, also when Shaka does not honour the preference', async t => {
+  for (const flags of [{}, { ignoresPreferredAudio: true }]) {
+    const h = await audioHarness(t, { flags });
+    await h.playback.start();
+    h.playback.chooseAudio(idOf(h, '日文'));
+    const during = [];
+    h.player.loadHandler = async () => { h.player.emit('trackschanged'); during.push(h.player.audioSelections.length); };
+    h.player.emit('error', { severity: 2 });
+    await h.clock.advance(1000);
+    assert.equal(h.player.loads.length, 2);
+    assert.deepEqual(during, [1], 'nothing is selected before the load is over');
+    assert.deepEqual(playing(h), [1, 90], JSON.stringify(flags));
+    assert.equal(audioView(h).items[1].checked, true);
+    h.player.emit('error', { severity: 2 });
+    await h.clock.advance(3000);
+    assert.deepEqual([h.player.loads.length, playing(h)], [3, [1, 90]]);
+  }
+});
+
+test('the audio choice follows a Period change to new track objects, and a role the channel lacks falls back to the language', async t => {
+  const h = await audioHarness(t, { flags: { ignoresPreferredAudio: true } });
+  await h.playback.start();
+  h.playback.chooseAudio(idOf(h, '英文（解說）'));
+  // The new Period: the same languages as new objects, and Shaka back on its own.
+  avStream(h.player);
+  assert.deepEqual(playing(h), [0, 90]);
+  h.player.emit('trackschanged');
+  assert.deepEqual(playing(h), [2, 90]);
+  assert.equal(audioView(h).items[2].checked, true);
+  // The event that announces audio alone does it too.
+  avStream(h.player);
+  h.player.emit('audiotrackschanged');
+  assert.deepEqual(playing(h), [2, 90]);
+  // A Period without that role: the language. Without the language: Shaka's own pick, and the choice is kept.
+  avStream(h.player, { audio: [audioTrack('ja', { roles: ['alternate'] }), audioTrack('en', { roles: ['main'] })] });
+  h.player.emit('trackschanged');
+  assert.deepEqual(playing(h), [1, 90], 'the English that is there');
+  avStream(h.player, { audio: [audioTrack('fr'), audioTrack('ja', { roles: ['alternate'] })] });
+  h.playback.chooseAudio(idOf(h, '日文'));
+  avStream(h.player, { audio: [audioTrack('fr'), audioTrack('de')] });
+  h.player.emit('trackschanged');
+  assert.deepEqual(playing(h), [0, 90]);
+  assert.deepEqual(storedTracks(h.storage), { audio: JA_AUDIO });
+  // A Period with one track has no section, and the choice is kept.
+  avStream(h.player, { audio: [audioTrack('ja')] });
+  h.player.emit('trackschanged');
+  assert.deepEqual(trackEvents(h).at(-1).view, { sections: [] });
+});
+
+test('a remembered language the channel lacks leaves its own audio playing and the stored choice as it was', async t => {
+  const stored = JSON.stringify({ text: EN, audio: { language: 'fr', role: 'dub' } });
+  const h = await audioHarness(t, { stored });
+  const writes = [];
+  const setItem = h.storage.setItem;
+  h.storage.setItem = (k, v) => { writes.push(k); setItem(k, v); };
+  await h.playback.start();
+  h.player.emit('trackschanged'); h.player.emit('audiotrackschanged');
+  h.player.emit('error', { severity: 2 });
+  await h.clock.advance(1000);
+  assert.deepEqual([playing(h), h.player.audioSelections, writes, h.storage.getItem(TKEY)], [[0, 90], [], [], stored]);
+  // Choosing replaces it.
+  h.playback.chooseAudio(idOf(h, '日文'));
+  assert.deepEqual(storedTracks(h.storage), { text: EN, audio: JA_AUDIO });
+});
+
+test('a remembered audio choice means the language and role first, then the language alone', async t => {
+  const cases = [[{ language: 'en', role: 'commentary' }, 2], [{ language: 'en', role: 'main' }, 0], [{ language: 'ja', role: 'main' }, 1],
+    [{ language: 'en', role: '' }, 0], [{ language: 'EN', role: 'COMMENTARY' }, 2], [{ language: 'ja-JP', role: '' }, 1]];
+  for (const [audio, index] of cases) {
+    const h = await audioHarness(t, { stored: JSON.stringify({ audio }), flags: { ignoresPreferredAudio: true } });
+    await h.playback.start();
+    assert.equal(playing(h)[0], index, JSON.stringify(audio));
+  }
+  // HLS has no roles: a role remembered from DASH finds the language.
+  const hls = await audioHarness(t, { stored: JSON.stringify({ audio: { language: 'en', role: 'commentary' } }), audio: [audioTrack('ja'), audioTrack('en')], flags: { ignoresPreferredAudio: true } });
+  await hls.playback.start();
+  assert.equal(playing(hls)[0], 1);
+  // Two tracks that are the same to the choice: the one that plays stays, and a menu pick of the other holds.
+  const twins = await audioHarness(t, { audio: [audioTrack('ja'), audioTrack('ja', { channelsCount: 6 })] });
+  await twins.playback.start();
+  twins.playback.chooseAudio(audioView(twins).items[1].id);
+  assert.equal(playing(twins)[0], 1);
+  twins.player.emit('trackschanged'); twins.player.emit('audiotrackschanged');
+  assert.deepEqual([playing(twins)[0], twins.player.audioSelections], [1, [1]]);
+});
+
+test('the Quality preference and the audio choice both hold, in every order', async t => {
+  const qualityOf = h => h.player.abrEnabled;
+  for (const flags of [{}, { audioResetsHeight: true }]) {
+    const label = JSON.stringify(flags);
+    // Pin, then audio; then another height; then automatic.
+    const h = await audioHarness(t, { flags });
+    await h.playback.start();
+    h.playback.chooseQuality(54);
+    h.playback.chooseAudio(idOf(h, '日文'));
+    assert.deepEqual([playing(h), qualityOf(h)], [[1, 54], false], label);
+    h.playback.chooseQuality(90);
+    assert.deepEqual([playing(h), qualityOf(h)], [[1, 90], false], label);
+    h.playback.chooseAudio(idOf(h, '英文（解說）'));
+    assert.deepEqual([playing(h), qualityOf(h)], [[2, 90], false], label);
+    h.playback.chooseQuality(null);
+    assert.deepEqual([playing(h)[0], qualityOf(h)], [2, true], label);
+    // Audio, then quality.
+    const g = await audioHarness(t, { flags });
+    await g.playback.start();
+    g.playback.chooseAudio(idOf(g, '日文'));
+    g.playback.chooseQuality(54);
+    assert.deepEqual([playing(g), qualityOf(g)], [[1, 54], false], label);
+    // Both stored: the first load, a recovery, and a Period change keep both.
+    for (const honours of [{}, { ignoresPreferredAudio: true }]) {
+      const r = await audioHarness(t, { stored: JSON.stringify({ audio: JA_AUDIO }), pinned: 54, flags: { ...flags, ...honours } });
+      await r.playback.start();
+      assert.deepEqual([playing(r), qualityOf(r)], [[1, 54], false], label + JSON.stringify(honours));
+      r.player.emit('error', { severity: 2 });
+      await r.clock.advance(1000);
+      assert.deepEqual([r.player.loads.length, playing(r), qualityOf(r)], [2, [1, 54], false], label + JSON.stringify(honours));
+      avStream(r.player, { audio: DASH_AUDIO() });
+      r.player.emit('trackschanged');
+      assert.deepEqual(playing(r), [1, 54], label + JSON.stringify(honours));
+    }
+  }
+});
+
+test('the audio choice survives a reload on a storage that throws, or none, and tracks that cannot be read leave the text menu alone', async t => {
+  const broken = { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('full'); }, removeItem() { throw new Error('blocked'); } };
+  for (const storage of [broken, null]) {
+    const h = await audioHarness(t, { storage, flags: { ignoresPreferredAudio: true } });
+    await h.playback.start();
+    h.playback.chooseAudio(idOf(h, '日文'));
+    h.player.emit('error', { severity: 2 });
+    await h.clock.advance(1000);
+    assert.deepEqual(playing(h), [1, 90]);
+  }
+  const h = await audioHarness(t, { text: subtitleTracks() });
+  await h.playback.start();
+  h.player.audioError = new Error('no manifest');
+  h.player.emit('trackschanged');
+  assert.deepEqual(trackEvents(h).at(-1).view.sections.map(s => s.key), ['text']);
+  h.playback.chooseAudio('x');
+  h.player.audioError = null;
+  const count = trackEvents(h).length;
+  h.player.emit('variantchanged');
+  h.player.emit('audiotrackschanged');
+  assert.equal(trackEvents(h).length, count + 2, 'a change of variant or of audio publishes the menu');
+  await h.playback.dispose();
+  h.player.emit('variantchanged'); h.player.emit('audiotrackschanged');
+  assert.equal(trackEvents(h).length, count + 2);
 });
 
 // ── The page: the tracks button and menu, and the C key ─────────────────────
@@ -2814,6 +3371,122 @@ test('tracks that go away close an open menu and take the button with them; the 
   assert.equal(pg.document.activeElement, pg.el('btn-fs'));
 });
 
+const AUDIO_ROWS = [{ label: '英文', id: 'a0', checked: true }, { label: '日文', id: 'a1', checked: false }, { label: '英文（解說）', id: 'a2', checked: false }];
+const bothView = (text = SUBS, audio = AUDIO_ROWS) => ({ sections: [{ key: 'text', title: '字幕', items: text }, { key: 'audio', title: '音軌', items: audio }] });
+const dashAudio = () => [audioTrack('en', { roles: ['main'], active: true }), audioTrack('ja', { roles: ['alternate'] }), audioTrack('en', { roles: ['commentary'] })];
+
+test('the tracks button and the 字幕 and 音軌 sections show for each combination of subtitles and audio tracks', async t => {
+  const cases = [[false, 1, false, []], [true, 1, true, ['字幕']], [false, 2, true, ['音軌']], [true, 2, true, ['字幕', '音軌']]];
+  for (const [subs, audios, button, sections] of cases) {
+    const pg = await pageHarness(t, { real: true, textTracks: () => (subs ? subtitleTracks() : []), audioTracks: () => dashAudio().slice(0, audios) });
+    assert.equal(pg.el('trk-wrap').style.display, button ? '' : 'none', `${subs} / ${audios}`);
+    assert.deepEqual(pg.el('trk-menu').children.map(g => g.getAttribute('aria-label')), sections);
+  }
+  const pg = await pageHarness(t, { real: true, textTracks: subtitleTracks, audioTracks: dashAudio });
+  assert.deepEqual(rowsOf(pg).map(r => r.firstElementChild.textContent), ['關閉', '英文', '日文', '繁體中文（強制）', '英文', '日文', '英文（解說）']);
+  assert.deepEqual(rowsOf(pg).map(r => r.getAttribute('aria-checked')), ['true', 'false', 'false', 'false', 'true', 'false', 'false']);
+});
+
+test('each section is a radio group of its own, with the group named by its title and one row checked in each', async t => {
+  const pg = await trackPage(t);
+  pg.playback.emit({ type: 'tracks', view: bothView() });
+  const groups = pg.el('trk-menu').children;
+  assert.deepEqual(groups.map(g => [g.getAttribute('role'), g.getAttribute('aria-label')]), [['group', '字幕'], ['group', '音軌']]);
+  assert.deepEqual(groups.map(g => g.querySelectorAll('.qi').map(r => r.getAttribute('role'))), [Array(3).fill('menuitemradio'), Array(3).fill('menuitemradio')]);
+  assert.deepEqual(groups.map(g => g.querySelectorAll('.qi').filter(r => r.getAttribute('aria-checked') === 'true').length), [1, 1]);
+  // The title is seen, not read twice.
+  assert.deepEqual(groups.map(g => [g.children[0].textContent, g.children[0].getAttribute('aria-hidden')]), [['字幕', 'true'], ['音軌', 'true']]);
+  // One tab stop in the menu, on the first checked row.
+  assert.deepEqual(rowsOf(pg).map(r => r.tabIndex), [0, -1, -1, -1, -1, -1]);
+});
+
+test('the keys walk through both sections in order, wrapping, and Home and End go to the first and the last row', async t => {
+  const pg = await trackPage(t), button = pg.el('trk-btn');
+  pg.playback.emit({ type: 'tracks', view: bothView() });
+  const names = () => rowsOf(pg).indexOf(pg.document.activeElement);
+  const key = name => pg.fire(pg.document.activeElement, 'keydown', keydown(name));
+  pg.fire(button, 'keydown', keydown('ArrowDown')); pg.runFrames();
+  assert.equal(names(), 0);
+  for (const expected of [1, 2, 3, 4, 5, 0]) { key('ArrowDown'); assert.equal(names(), expected); }
+  key('ArrowUp'); assert.equal(names(), 5);
+  key('End'); assert.equal(names(), 5);
+  key('ArrowUp'); key('ArrowUp'); key('ArrowUp'); assert.equal(names(), 2);
+  key('ArrowDown'); assert.equal(names(), 3, 'across the border of the sections');
+  key('Home'); assert.equal(names(), 0);
+  key('Escape');
+  assert.deepEqual([isOpen(pg, 'trk-menu'), pg.document.activeElement], [false, button]);
+});
+
+test('choosing an audio row asks playback for that track by its key, and the menu closes and gives the focus back like for a subtitle row', async t => {
+  const pg = await trackPage(t), button = pg.el('trk-btn');
+  pg.playback.emit({ type: 'tracks', view: bothView() });
+  for (const [index, call] of [[4, ['chooseAudio', 'a1']], [3, ['chooseAudio', 'a0']], [1, ['chooseText', 10]]]) {
+    pg.fire(button, 'click');
+    pg.fire(rowsOf(pg)[index], 'click');
+    assert.deepEqual(pg.playback.calls.filter(c => c[0] === call[0]).at(-1), call);
+    assert.deepEqual([isOpen(pg, 'trk-menu'), button.getAttribute('aria-expanded'), pg.document.activeElement], [false, 'false', button]);
+  }
+  assert.equal(pg.playback.calls.filter(c => c[0] === 'chooseAudio').length, 2);
+  // Space on an audio row is the row's, as on a subtitle row.
+  pg.fire(button, 'click');
+  assert.equal(pg.fire(rowsOf(pg)[5], 'keydown', keydown(' ')).defaultPrevented, false);
+});
+
+test('on the real playback an audio row switches the audio, and the checked row follows what Shaka reports', async t => {
+  const pg = await pageHarness(t, { real: true, textTracks: subtitleTracks, audioTracks: dashAudio });
+  const checked = () => rowsOf(pg).slice(4).map(r => r.getAttribute('aria-checked'));
+  assert.deepEqual(checked(), ['true', 'false', 'false']);
+  pg.fire('trk-btn', 'click');
+  pg.fire(rowsOf(pg)[5], 'click');
+  assert.deepEqual(pg.shakaPlayer.audioSelections, [1]);
+  assert.deepEqual(checked(), ['false', 'true', 'false']);
+  assert.deepEqual(JSON.parse(pg.storage.getItem(TKEY)), { audio: { language: 'ja', role: 'alternate' } });
+  // Where nothing is remembered Shaka moves the audio by itself (a Period change): the check follows it.
+  const free = await pageHarness(t, { real: true, audioTracks: dashAudio });
+  const freeChecked = () => rowsOf(free).map(r => r.getAttribute('aria-checked'));
+  free.shakaPlayer.audioTracks.forEach((a, i) => { a.active = i === 2; });
+  free.shakaPlayer.emit('audiotrackschanged');
+  assert.deepEqual(freeChecked(), ['false', 'false', 'true']);
+  free.shakaPlayer.audioTracks.forEach((a, i) => { a.active = i === 0; });
+  free.shakaPlayer.emit('variantchanged');
+  assert.deepEqual(freeChecked(), ['true', 'false', 'false']);
+  // The subtitle choice and C are as before.
+  pg.fire(pg.el('wrap'), 'keydown', keydown('c'));
+  assert.equal(pg.shakaPlayer.textTracks.find(x => x.active)?.id, 10);
+  assert.equal(pg.el('seek-toast').textContent, '字幕：英文');
+});
+
+test('a track list that changes under the open menu rebuilds it and keeps the focus in the section it was in', async t => {
+  const pg = await trackPage(t), button = pg.el('trk-btn');
+  pg.playback.emit({ type: 'tracks', view: bothView() });
+  pg.fire(button, 'click');
+  const groupOf = el => pg.el('trk-menu').children.findIndex(g => g.contains(el));
+  rowsOf(pg)[5].focus();
+  // The same tracks again, another one checked (ABR changes the variant): nothing is rebuilt and the focus stays.
+  const before = rowsOf(pg);
+  pg.playback.emit({ type: 'tracks', view: bothView(SUBS, AUDIO_ROWS.map(i => ({ ...i, checked: i.id === 'a1' }))) });
+  assert.deepEqual(rowsOf(pg).map((r, i) => r === before[i]), Array(6).fill(true));
+  assert.equal(pg.document.activeElement, before[5]);
+  // New audio tracks (another Period): rebuilt, and the focus is on the checked row of the audio section.
+  pg.playback.emit({ type: 'tracks', view: bothView(SUBS, [{ label: '日文', id: 'b0', checked: false }, { label: '法文', id: 'b1', checked: true }]) });
+  assert.equal(isOpen(pg, 'trk-menu'), true);
+  assert.deepEqual([groupOf(pg.document.activeElement), pg.document.activeElement.firstElementChild.textContent], [1, '法文']);
+  // The audio section goes away with the focus in it: the focus goes to the text section.
+  rowsOf(pg)[4].focus();
+  pg.playback.emit({ type: 'tracks', view: tracksView(SUBS) });
+  assert.equal(isOpen(pg, 'trk-menu'), true);
+  assert.equal(groupOf(pg.document.activeElement), 0);
+  // The subtitles go with the focus in them: the audio is all there is.
+  pg.playback.emit({ type: 'tracks', view: bothView() });
+  rowsOf(pg)[1].focus();
+  pg.playback.emit({ type: 'tracks', view: { sections: [bothView().sections[1]] } });
+  assert.deepEqual(rowsOf(pg).map(r => r.firstElementChild.textContent), ['英文', '日文', '英文（解說）']);
+  assert.ok(rowsOf(pg).includes(pg.document.activeElement));
+  // Nothing left: the menu goes and the focus is not left on it.
+  pg.playback.emit({ type: 'tracks', view: { sections: [] } });
+  assert.deepEqual([isOpen(pg, 'trk-menu'), pg.el('trk-wrap').style.display], [false, 'none']);
+});
+
 test('C asks playback to toggle the subtitles and shows the controls, and leaves the key alone with a modifier, in a text field, or held down', async t => {
   const pg = await keyboardPage(t);
   const toggles = () => pg.playback.calls.filter(c => c[0] === 'toggleText').length;
@@ -2832,6 +3505,21 @@ test('C asks playback to toggle the subtitles and shows the controls, and leaves
   assert.deepEqual(pg.press('c', { prevented: true }), { did: [], prevented: false });
   // Clicked on a button with the mouse, the key still reaches the player.
   pg.press('c', { target: pg.el('btn-mute') }); assert.equal(toggles(), 3);
+});
+
+test('through the page, C on a channel without the remembered language leaves the storage alone, and the next channel with it shows it', async t => {
+  const stored = JSON.stringify({ text: { language: 'zh-Hant', role: 'subtitle' }, textOn: { language: 'zh-Hant', role: 'subtitle' } });
+  const storage = mapStorage({ [TKEY]: stored });
+  const first = await pageHarness(t, { real: true, storage, textTracks: () => [textTrack(10, 'en'), textTrack(12, 'ja')] });
+  assert.equal(first.shakaPlayer.textTracks.find(x => x.active), undefined);
+  first.fire(first.el('wrap'), 'keydown', keydown('c'));
+  assert.equal(first.shakaPlayer.textTracks.find(x => x.active)?.id, 10);
+  assert.equal(first.el('seek-toast').textContent, '字幕：英文');
+  first.fire(first.el('wrap'), 'keydown', keydown('c'));
+  assert.equal(first.shakaPlayer.textTracks.find(x => x.active), undefined);
+  assert.equal(storage.getItem(TKEY), stored);
+  const second = await pageHarness(t, { real: true, storage, textTracks: () => [textTrack(10, 'en'), textTrack(14, 'zh-HANT')] });
+  assert.equal(second.shakaPlayer.textTracks.find(x => x.active)?.id, 14);
 });
 
 test('on the real playback, C says so on a channel without subtitles and toggles one with, through the page', async t => {
