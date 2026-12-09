@@ -189,10 +189,8 @@ func Generate(
 	if err != nil {
 		return nil, err
 	}
-	for _, origPeriod := range orig.Periods {
-		if run.dropped[origPeriod.ID] {
-			continue
-		}
+	for _, served := range servedOutline(orig, run) {
+		origPeriod := served.period
 		period := &gompeg.Period{}
 		if origPeriod.ID != "" {
 			period.ID = &origPeriod.ID
@@ -216,20 +214,14 @@ func Generate(
 			}
 		}
 
-		for _, origAS := range origPeriod.AdaptationSets {
-			as, err := buildAdaptationSet(orig, origAS, origPeriod, run, cfg, slots)
+		for _, set := range served.sets {
+			as, err := buildAdaptationSet(orig, set, origPeriod, run, cfg, slots)
 			if err != nil {
 				return nil, err
 			}
-			if as == nil {
-				continue
-			}
 			period.AdaptationSets = append(period.AdaptationSets, as)
 		}
-
-		if len(period.AdaptationSets) > 0 {
-			m.Period = append(m.Period, period)
-		}
+		m.Period = append(m.Period, period)
 	}
 
 	if layoutEnd > 0 {
@@ -275,14 +267,72 @@ func adaptationSetMimeType(as *imdp.ParsedAdaptationSet) string {
 	return mime
 }
 
+// outlinePeriod is a period of the origin description that a manifest lists,
+// with the AdaptationSets of it that it lists.
+type outlinePeriod struct {
+	period *imdp.ParsedPeriod
+	sets   []outlineSet
+}
+
+// outlineSet is an AdaptationSet a manifest lists, with the Representations of
+// it that it lists.
+type outlineSet struct {
+	as   *imdp.ParsedAdaptationSet
+	reps []*imdp.ParsedRepresentation
+}
+
+// servedOutline is what of orig a manifest over run lists: every
+// Representation repServed keeps, every AdaptationSet left with one, and
+// every period run does not drop that is left with one. Generate writes
+// exactly this, and SignalledDRM reads its ContentProtection from it.
+func servedOutline(orig *imdp.ParsedMPD, run servedRun) []outlinePeriod {
+	var out []outlinePeriod
+	for _, period := range orig.Periods {
+		if run.dropped[period.ID] {
+			continue
+		}
+		sp := outlinePeriod{period: period}
+		for _, as := range period.AdaptationSets {
+			set := outlineSet{as: as}
+			for _, rep := range as.Representations {
+				if repServed(orig, rep, as, period, run) {
+					set.reps = append(set.reps, rep)
+				}
+			}
+			if len(set.reps) > 0 {
+				sp.sets = append(sp.sets, set)
+			}
+		}
+		if len(sp.sets) > 0 {
+			out = append(out, sp)
+		}
+	}
+	return out
+}
+
+// repServed reports whether a manifest over run lists origRep: it does when
+// run lists published segments of it, and otherwise announces it from the
+// origin's SegmentTemplate, unless run cuts its period. A cut period announces
+// nothing that way: it would number segments the gateway never stored under
+// the numbers it did. The other addressing schemes name no segment the
+// gateway could serve, so such a Representation waits for one to be stored.
+func repServed(orig *imdp.ParsedMPD, origRep *imdp.ParsedRepresentation, origAS *imdp.ParsedAdaptationSet,
+	origPeriod *imdp.ParsedPeriod, run servedRun) bool {
+	if published := run.lists[repKey{origPeriod.ID, origAS.ID, origRep.ID}].segs; len(published) > 0 && published[0].Timescale > 0 {
+		return true
+	}
+	return !run.cut[origPeriod.ID] && orig.Addressing("", origPeriod, origAS, origRep).Scheme() == imdp.SchemeTemplate
+}
+
 func buildAdaptationSet(
 	orig *imdp.ParsedMPD,
-	origAS *imdp.ParsedAdaptationSet,
+	set outlineSet,
 	origPeriod *imdp.ParsedPeriod,
 	run servedRun,
 	cfg GeneratorConfig,
 	slots *passthrough,
 ) (*gompeg.AdaptationSet, error) {
+	origAS := set.as
 	as := &gompeg.AdaptationSet{
 		MimeType: adaptationSetMimeType(origAS),
 		Role:     origAS.Roles,
@@ -295,13 +345,10 @@ func buildAdaptationSet(
 		as.Lang = &origAS.Lang
 	}
 
-	for _, origRep := range origAS.Representations {
+	for _, origRep := range set.reps {
 		rep, segTmpl, err := buildRepresentation(orig, origRep, origAS, origPeriod, run, cfg)
 		if err != nil {
 			return nil, err
-		}
-		if rep == nil {
-			continue
 		}
 		// Attach SegmentTemplate at rep level
 		rep.SegmentTemplate = segTmpl
@@ -309,9 +356,6 @@ func buildAdaptationSet(
 		as.Representations = append(as.Representations, *rep)
 	}
 
-	if len(as.Representations) == 0 {
-		return nil, nil
-	}
 	as.ContentProtections = slots.contentProtections(origAS.ParsedContentProtections)
 	// go-mpd has no Accessibility element: its slots sit in the Role list,
 	// ahead of the source Roles, where the schema puts Accessibility.
@@ -356,20 +400,9 @@ func buildRepresentation(
 		return rep, timelineTemplate(cfg, origPeriod.ID, origAS.ID, origRep.ID, published, list.anchorPTS), nil
 	}
 
-	// A cut period announces nothing from the origin's template: it would
-	// number segments the gateway never stored under the numbers it did.
-	if run.cut[origPeriod.ID] {
-		return nil, nil, nil
-	}
-
-	// Nothing published yet. Only a SegmentTemplate origin has something to
-	// announce meanwhile; the other schemes name no segment the gateway could
-	// serve, so the representation is left out until one is stored.
-	addr := orig.Addressing("", origPeriod, origAS, origRep)
-	if addr.Scheme() != imdp.SchemeTemplate {
-		return nil, nil, nil
-	}
-	timing := addr.Timing()
+	// Nothing published yet: repServed admitted it only for an origin
+	// SegmentTemplate to announce it from.
+	timing := orig.Addressing("", origPeriod, origAS, origRep).Timing()
 	mediaPath, initPath := templatePaths(cfg, origPeriod.ID, origAS.ID, origRep.ID)
 	st := &gompeg.SegmentTemplate{
 		Media:          &mediaPath,
@@ -517,13 +550,13 @@ func servesContentProtection(cp imdp.ParsedContentProtection, cfg GeneratorConfi
 	return cp.SchemeIDURI != "" && contentProtectionAllowed(cp.SchemeIDURI, cfg)
 }
 
-// SignalledDRM reports which of PlayReady and Widevine a manifest generated
-// from p under cfg signals, in any period: a system is signalled by its own
+// SignalledDRM reports which of PlayReady and Widevine the manifest Generate
+// writes from p, snap and cfg signals: a system is signalled by its own
 // ContentProtection or by the common mp4protection one, which both systems
-// key on, as long as cfg leaves that system on. It reads the description
-// rather than a generated manifest, so it also counts an AdaptationSet that
-// has no published segment yet. A nil p signals neither.
-func SignalledDRM(p *imdp.ParsedMPD, cfg GeneratorConfig) (playReady, widevine bool) {
+// key on, as long as cfg leaves that system on. It decides what is written
+// as Generate does (serveRun, servedOutline, servesContentProtection) without
+// rendering anything. A nil p signals neither.
+func SignalledDRM(p *imdp.ParsedMPD, snap index.Snapshot, cfg GeneratorConfig) (playReady, widevine bool) {
 	if p == nil {
 		return false, false
 	}
@@ -543,10 +576,10 @@ func SignalledDRM(p *imdp.ParsedMPD, cfg GeneratorConfig) (playReady, widevine b
 			}
 		}
 	}
-	for _, period := range p.Periods {
-		for _, as := range period.AdaptationSets {
-			mark(as.ParsedContentProtections)
-			for _, rep := range as.Representations {
+	for _, period := range servedOutline(p, serveRun(p, snap, cfg)) {
+		for _, set := range period.sets {
+			mark(set.as.ParsedContentProtections)
+			for _, rep := range set.reps {
 				mark(rep.ParsedContentProtections)
 			}
 		}

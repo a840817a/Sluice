@@ -123,17 +123,21 @@ func (g *Generator) dashInput(ch Channel, snap index.Snapshot) (*imdp.ParsedMPD,
 }
 
 // DRM reports which of PlayReady and Widevine ch's served manifests signal:
-// manifest.SignalledDRM of the description and switches DASH generates from.
-// The other outputs signal neither: an HLS source's DASH manifest is described
-// without ContentProtection, and HLS playlists carry only AES-128 keys.
-func DRM(ch Channel) (playReady, widevine bool) {
-	if ch.IsHLSSource {
+// manifest.SignalledDRM of what DASH would generate the manifest from now,
+// the same description, snapshot and configuration (dashInput). The other
+// outputs signal neither: an HLS source's DASH manifest is described without
+// ContentProtection (and describing it reads init files, which a health
+// check should not), and HLS playlists carry only AES-128 keys.
+func (g *Generator) DRM(ch Channel) (playReady, widevine bool) {
+	if ch.IsHLSSource || ch.Index == nil {
 		return false, false
 	}
-	return manifest.SignalledDRM(ch.ParsedMPD, manifest.GeneratorConfig{
-		DisablePlayReady: !ch.PlayReady,
-		DisableWidevine:  !ch.Widevine,
-	})
+	snap := ch.Index.Snapshot()
+	p, cfg, err := g.dashInput(ch, snap)
+	if err != nil || p == nil {
+		return false, false
+	}
+	return manifest.SignalledDRM(p, snap, cfg)
 }
 
 // describeHLSTracks lays out the tracks of an fMP4 HLS channel, or nil
