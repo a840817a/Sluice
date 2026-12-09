@@ -242,10 +242,12 @@
       <div class="field">
         <label class="inline-checkbox"><input type="checkbox" name="enable_playready">PlayReady</label>
         <input name="playready_license_url" class="mono" placeholder="https://drm.example.com/pr">
+        <span class="hint" data-role="playready-hint" hidden>PlayReady 尚未啟用：manifest 不會標示它，授權請求也會被拒絕。勾選上方的 PlayReady 即可啟用。</span>
       </div>
       <div class="field">
         <label class="inline-checkbox"><input type="checkbox" name="enable_widevine">Widevine</label>
         <input name="widevine_license_url" class="mono" placeholder="https://drm.example.com/wv">
+        <span class="hint" data-role="widevine-hint" hidden>Widevine 尚未啟用：manifest 不會標示它，授權請求也會被拒絕。勾選上方的 Widevine 即可啟用。</span>
       </div>
     </div>
     <label class="inline-checkbox">

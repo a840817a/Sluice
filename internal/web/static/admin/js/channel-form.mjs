@@ -23,8 +23,11 @@ const DRM_FIELDS = [
   'forward_client_ip',
 ];
 
-// The DRM switches. An edit keeps them where the DRM section does not apply.
+// The DRM section's settings other than its licence headers, as an edit
+// carries them where the section does not apply: the switches and the box are
+// booleans, the licence servers strings.
 const DRM_SWITCHES = ['enable_playready', 'enable_widevine'];
+const DRM_SERVERS = ['playready_license_url', 'widevine_license_url'];
 
 // The values channelBody takes as lists rather than as form fields.
 const LISTS = ['content_keys', 'fetch_headers', 'license_headers'];
@@ -99,6 +102,22 @@ export function fieldVisibility({ source_type, key_mode, history }) {
   };
 }
 
+/**
+ * Which hints under the licence URLs show, by their data-role: one shows when
+ * its URL is filled in while its system's box is unticked, which the server
+ * saves but never signals in the manifest, and whose licence requests it
+ * refuses. A source without a DRM section has none. values holds what
+ * channelBody takes.
+ */
+export function drmHints(values) {
+  const drm = fieldVisibility(values)['drm-section'];
+  const unlit = (box, url) => drm && !values[box] && String(values[url] || '').trim() !== '';
+  return {
+    'playready-hint': unlit('enable_playready', 'playready_license_url'),
+    'widevine-hint': unlit('enable_widevine', 'widevine_license_url'),
+  };
+}
+
 // The fields of the history-limits block.
 const HISTORY_LIMITS = ['history_max_age', 'history_max_bytes'];
 
@@ -111,9 +130,10 @@ const HISTORY_LIMITS = ['history_max_age', 'history_max_bytes'];
  * as [{name, value}]. keepEmptyHeaders keeps empty fields and lists, as an edit
  * must: an omitted list would leave the old headers in place, making it
  * impossible to remove the last one. stored is the channel an edit is for, as
- * loaded: where the DRM section does not apply, an edit sends its DRM
- * switches as stored, since the request replaces the config and a switch left
- * out would take the default.
+ * loaded: where the DRM section does not apply, an edit sends the section's
+ * settings as stored (switches, licence servers, licence headers and
+ * forward_client_ip), since the request replaces the config and anything left
+ * out would be cleared or take the default.
  */
 export function channelBody(values, { keepEmptyHeaders, stored = null }) {
   const show = fieldVisibility(values);
@@ -135,7 +155,9 @@ export function channelBody(values, { keepEmptyHeaders, stored = null }) {
     if (typeof values[name] === 'boolean' && applies(name)) body[name] = values[name];
   });
   if (stored && !show['drm-section']) {
-    for (const name of DRM_SWITCHES) if (typeof stored[name] === 'boolean') body[name] = stored[name];
+    for (const name of [...DRM_SWITCHES, 'forward_client_ip']) if (typeof stored[name] === 'boolean') body[name] = stored[name];
+    for (const name of DRM_SERVERS) if (stored[name]) body[name] = stored[name];
+    if (stored.license_headers && stored.license_headers.length) body.license_headers = stored.license_headers;
   }
   // A source without licence servers sends no licence headers.
   [['fetch_headers', true], ['license_headers', show['drm-section']]].forEach(([name, send]) => {

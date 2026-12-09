@@ -3,7 +3,7 @@
 import * as api from './api.js';
 import { configFor, fillError, historyFor, modeFor, restartFieldsFor } from './cards.js';
 import {
-  CHECKBOXES, FormSession, HISTORY_FIELDS, channelBody, fieldError, fieldLabel, fieldVisibility,
+  CHECKBOXES, FormSession, HISTORY_FIELDS, channelBody, drmHints, fieldError, fieldLabel, fieldVisibility,
   historyConfirm, historyDefaultLabel, keyModeDescription, parseKeyLines, restartFields, sourceURLPlaceholder,
 } from './channel-form.mjs';
 import { confirmAction } from './dialog.js';
@@ -92,6 +92,8 @@ function mountFields(form, prefix, { showRestart, editing = false }) {
     'key-mode-desc': `${prefix}KeyModeDesc`,
     'keys-field': `${prefix}KeysField`,
     'drm-section': `${prefix}DrmSection`,
+    'playready-hint': `${prefix}PlayReadyHint`,
+    'widevine-hint': `${prefix}WidevineHint`,
     'history': `${prefix}History`,
     'history-limits': `${prefix}HistoryLimits`,
   };
@@ -144,12 +146,34 @@ function applyVisibility(prefix) {
   limits.querySelectorAll('input').forEach(el => { el.disabled = limits.hidden; });
   const desc = document.getElementById(`${prefix}KeyModeDesc`);
   if (desc) desc.textContent = keyModeDescription(keyMode);
+  applyDrmHints(prefix);
+}
+
+/**
+ * Shows the hint under a licence URL that is filled in while its system's box
+ * is unticked (drmHints). It is only a hint: the form still saves.
+ */
+function applyDrmHints(prefix) {
+  const el = document.getElementById(`${prefix}Form`).elements;
+  const hints = drmHints({
+    source_type: el['source_type'].value,
+    enable_playready: el['enable_playready'].checked,
+    playready_license_url: el['playready_license_url'].value,
+    enable_widevine: el['enable_widevine'].checked,
+    widevine_license_url: el['widevine_license_url'].value,
+  });
+  for (const [role, id] of [['playready-hint', 'PlayReadyHint'], ['widevine-hint', 'WidevineHint']]) {
+    document.getElementById(`${prefix}${id}`).hidden = !hints[role];
+  }
 }
 
 function bindVisibility(prefix) {
   ['SourceType', 'KeyMode', 'History'].forEach(name => {
     document.getElementById(`${prefix}${name}`).addEventListener('change', () => applyVisibility(prefix));
   });
+  // The hints follow what is typed and ticked as it happens.
+  const form = document.getElementById(`${prefix}Form`);
+  ['input', 'change'].forEach(type => form.addEventListener(type, () => applyDrmHints(prefix)));
   applyVisibility(prefix);
 }
 
