@@ -124,7 +124,7 @@ class Player extends Events {
     const index = this.audioTracks.indexOf(track);
     if (index < 0) throw new Error('not a track of this player');
     this.audioSelections.push(index);
-    if (!this.av) { this.audioTracks.forEach((a, i) => { a.active = i === index; }); return; }
+    if (!this.av) { this.audioTracks.forEach((a, i) => { a.active = i === index; }); this.emit('variantchanged'); this.emit('audiotrackschanged'); return; }
     const heights = this.tracks.map(v => v.height);
     const height = this.audioResetsHeight ? Math.min(...heights) : this.tracks.find(v => v.active).height;
     this.activate(this.tracks.find(v => v.audio === index && v.height === height));
@@ -503,7 +503,7 @@ function eventTarget() {
 async function pageHarness(t, {
   health = { title: 'Channel One', running: true, manifest_url: '/v1/channels/c1/manifest.m3u8', drm: { playready: false, widevine: false } },
   healthFails = false, supported = true, pip = false, real = false, deferStart = false, refusePlay = false,
-  storage = mapStorage(), textTracks = () => [],
+  storage = mapStorage(), textTracks = () => [], audioTracks = () => [],
 } = {}) {
   const { SourceUnavailable } = await playbackModule, timeline = await timelineModule;
   const { createSurfaceTaps } = await tapsModule, { createShortcuts } = await keysModule;
@@ -610,6 +610,7 @@ async function pageHarness(t, {
         seek(to) { calls.push(['seek', to]); video.currentTime = to; },
         chooseQuality(height) { calls.push(['chooseQuality', height]); },
         chooseText(id) { calls.push(['chooseText', id]); },
+        chooseAudio(key) { calls.push(['chooseAudio', key]); },
         toggleText() { calls.push(['toggleText']); },
         visibilityChanged() { calls.push(['visibilityChanged']); },
         dispose() { calls.push(['dispose']); return Promise.resolve(); },
@@ -629,7 +630,7 @@ async function pageHarness(t, {
   let laterHealth;
   const answerHealth = h => { laterHealth = h; };
   const shaka = { polyfill: { installAll() {} },
-    Player: class extends Player { static isBrowserSupported() { return supported; } constructor() { super(); players.push(this); this.textTracks = textTracks(); } } };
+    Player: class extends Player { static isBrowserSupported() { return supported; } constructor() { super(); players.push(this); this.textTracks = textTracks(); this.audioTracks = audioTracks(); } } };
   const navigator = { mediaSession: { handlers: {}, setActionHandler(action, fn) { this.handlers[action] = fn; } } };
   const location = { pathname: '/player/c1', reloads: 0, reload() { this.reloads++; } };
   domHarness('player/page.js', {
@@ -3357,6 +3358,122 @@ test('tracks that go away close an open menu and take the button with them; the 
   pg.el('btn-fs').focus();
   pg.playback.emit({ type: 'tracks', view: { sections: [] } });
   assert.equal(pg.document.activeElement, pg.el('btn-fs'));
+});
+
+const AUDIO_ROWS = [{ label: '英文', id: 'a0', checked: true }, { label: '日文', id: 'a1', checked: false }, { label: '英文（解說）', id: 'a2', checked: false }];
+const bothView = (text = SUBS, audio = AUDIO_ROWS) => ({ sections: [{ key: 'text', title: '字幕', items: text }, { key: 'audio', title: '音軌', items: audio }] });
+const dashAudio = () => [audioTrack('en', { roles: ['main'], active: true }), audioTrack('ja', { roles: ['alternate'] }), audioTrack('en', { roles: ['commentary'] })];
+
+test('the tracks button and the 字幕 and 音軌 sections show for each combination of subtitles and audio tracks', async t => {
+  const cases = [[false, 1, false, []], [true, 1, true, ['字幕']], [false, 2, true, ['音軌']], [true, 2, true, ['字幕', '音軌']]];
+  for (const [subs, audios, button, sections] of cases) {
+    const pg = await pageHarness(t, { real: true, textTracks: () => (subs ? subtitleTracks() : []), audioTracks: () => dashAudio().slice(0, audios) });
+    assert.equal(pg.el('trk-wrap').style.display, button ? '' : 'none', `${subs} / ${audios}`);
+    assert.deepEqual(pg.el('trk-menu').children.map(g => g.getAttribute('aria-label')), sections);
+  }
+  const pg = await pageHarness(t, { real: true, textTracks: subtitleTracks, audioTracks: dashAudio });
+  assert.deepEqual(rowsOf(pg).map(r => r.firstElementChild.textContent), ['關閉', '英文', '日文', '繁體中文（強制）', '英文', '日文', '英文（解說）']);
+  assert.deepEqual(rowsOf(pg).map(r => r.getAttribute('aria-checked')), ['true', 'false', 'false', 'false', 'true', 'false', 'false']);
+});
+
+test('each section is a radio group of its own, with the group named by its title and one row checked in each', async t => {
+  const pg = await trackPage(t);
+  pg.playback.emit({ type: 'tracks', view: bothView() });
+  const groups = pg.el('trk-menu').children;
+  assert.deepEqual(groups.map(g => [g.getAttribute('role'), g.getAttribute('aria-label')]), [['group', '字幕'], ['group', '音軌']]);
+  assert.deepEqual(groups.map(g => g.querySelectorAll('.qi').map(r => r.getAttribute('role'))), [Array(3).fill('menuitemradio'), Array(3).fill('menuitemradio')]);
+  assert.deepEqual(groups.map(g => g.querySelectorAll('.qi').filter(r => r.getAttribute('aria-checked') === 'true').length), [1, 1]);
+  // The title is seen, not read twice.
+  assert.deepEqual(groups.map(g => [g.children[0].textContent, g.children[0].getAttribute('aria-hidden')]), [['字幕', 'true'], ['音軌', 'true']]);
+  // One tab stop in the menu, on the first checked row.
+  assert.deepEqual(rowsOf(pg).map(r => r.tabIndex), [0, -1, -1, -1, -1, -1]);
+});
+
+test('the keys walk through both sections in order, wrapping, and Home and End go to the first and the last row', async t => {
+  const pg = await trackPage(t), button = pg.el('trk-btn');
+  pg.playback.emit({ type: 'tracks', view: bothView() });
+  const names = () => rowsOf(pg).indexOf(pg.document.activeElement);
+  const key = name => pg.fire(pg.document.activeElement, 'keydown', keydown(name));
+  pg.fire(button, 'keydown', keydown('ArrowDown')); pg.runFrames();
+  assert.equal(names(), 0);
+  for (const expected of [1, 2, 3, 4, 5, 0]) { key('ArrowDown'); assert.equal(names(), expected); }
+  key('ArrowUp'); assert.equal(names(), 5);
+  key('End'); assert.equal(names(), 5);
+  key('ArrowUp'); key('ArrowUp'); key('ArrowUp'); assert.equal(names(), 2);
+  key('ArrowDown'); assert.equal(names(), 3, 'across the border of the sections');
+  key('Home'); assert.equal(names(), 0);
+  key('Escape');
+  assert.deepEqual([isOpen(pg, 'trk-menu'), pg.document.activeElement], [false, button]);
+});
+
+test('choosing an audio row asks playback for that track by its key, and the menu closes and gives the focus back like for a subtitle row', async t => {
+  const pg = await trackPage(t), button = pg.el('trk-btn');
+  pg.playback.emit({ type: 'tracks', view: bothView() });
+  for (const [index, call] of [[4, ['chooseAudio', 'a1']], [3, ['chooseAudio', 'a0']], [1, ['chooseText', 10]]]) {
+    pg.fire(button, 'click');
+    pg.fire(rowsOf(pg)[index], 'click');
+    assert.deepEqual(pg.playback.calls.filter(c => c[0] === call[0]).at(-1), call);
+    assert.deepEqual([isOpen(pg, 'trk-menu'), button.getAttribute('aria-expanded'), pg.document.activeElement], [false, 'false', button]);
+  }
+  assert.equal(pg.playback.calls.filter(c => c[0] === 'chooseAudio').length, 2);
+  // Space on an audio row is the row's, as on a subtitle row.
+  pg.fire(button, 'click');
+  assert.equal(pg.fire(rowsOf(pg)[5], 'keydown', keydown(' ')).defaultPrevented, false);
+});
+
+test('on the real playback an audio row switches the audio, and the checked row follows what Shaka reports', async t => {
+  const pg = await pageHarness(t, { real: true, textTracks: subtitleTracks, audioTracks: dashAudio });
+  const checked = () => rowsOf(pg).slice(4).map(r => r.getAttribute('aria-checked'));
+  assert.deepEqual(checked(), ['true', 'false', 'false']);
+  pg.fire('trk-btn', 'click');
+  pg.fire(rowsOf(pg)[5], 'click');
+  assert.deepEqual(pg.shakaPlayer.audioSelections, [1]);
+  assert.deepEqual(checked(), ['false', 'true', 'false']);
+  assert.deepEqual(JSON.parse(pg.storage.getItem(TKEY)), { audio: { language: 'ja', role: 'alternate' } });
+  // Where nothing is remembered Shaka moves the audio by itself (a Period change): the check follows it.
+  const free = await pageHarness(t, { real: true, audioTracks: dashAudio });
+  const freeChecked = () => rowsOf(free).map(r => r.getAttribute('aria-checked'));
+  free.shakaPlayer.audioTracks.forEach((a, i) => { a.active = i === 2; });
+  free.shakaPlayer.emit('audiotrackschanged');
+  assert.deepEqual(freeChecked(), ['false', 'false', 'true']);
+  free.shakaPlayer.audioTracks.forEach((a, i) => { a.active = i === 0; });
+  free.shakaPlayer.emit('variantchanged');
+  assert.deepEqual(freeChecked(), ['true', 'false', 'false']);
+  // The subtitle choice and C are as before.
+  pg.fire(pg.el('wrap'), 'keydown', keydown('c'));
+  assert.equal(pg.shakaPlayer.textTracks.find(x => x.active)?.id, 10);
+  assert.equal(pg.el('seek-toast').textContent, '字幕：英文');
+});
+
+test('a track list that changes under the open menu rebuilds it and keeps the focus in the section it was in', async t => {
+  const pg = await trackPage(t), button = pg.el('trk-btn');
+  pg.playback.emit({ type: 'tracks', view: bothView() });
+  pg.fire(button, 'click');
+  const groupOf = el => pg.el('trk-menu').children.findIndex(g => g.contains(el));
+  rowsOf(pg)[5].focus();
+  // The same tracks again, another one checked (ABR changes the variant): nothing is rebuilt and the focus stays.
+  const before = rowsOf(pg);
+  pg.playback.emit({ type: 'tracks', view: bothView(SUBS, AUDIO_ROWS.map(i => ({ ...i, checked: i.id === 'a1' }))) });
+  assert.deepEqual(rowsOf(pg).map((r, i) => r === before[i]), Array(6).fill(true));
+  assert.equal(pg.document.activeElement, before[5]);
+  // New audio tracks (another Period): rebuilt, and the focus is on the checked row of the audio section.
+  pg.playback.emit({ type: 'tracks', view: bothView(SUBS, [{ label: '日文', id: 'b0', checked: false }, { label: '法文', id: 'b1', checked: true }]) });
+  assert.equal(isOpen(pg, 'trk-menu'), true);
+  assert.deepEqual([groupOf(pg.document.activeElement), pg.document.activeElement.firstElementChild.textContent], [1, '法文']);
+  // The audio section goes away with the focus in it: the focus goes to the text section.
+  rowsOf(pg)[4].focus();
+  pg.playback.emit({ type: 'tracks', view: tracksView(SUBS) });
+  assert.equal(isOpen(pg, 'trk-menu'), true);
+  assert.equal(groupOf(pg.document.activeElement), 0);
+  // The subtitles go with the focus in them: the audio is all there is.
+  pg.playback.emit({ type: 'tracks', view: bothView() });
+  rowsOf(pg)[1].focus();
+  pg.playback.emit({ type: 'tracks', view: { sections: [bothView().sections[1]] } });
+  assert.deepEqual(rowsOf(pg).map(r => r.firstElementChild.textContent), ['英文', '日文', '英文（解說）']);
+  assert.ok(rowsOf(pg).includes(pg.document.activeElement));
+  // Nothing left: the menu goes and the focus is not left on it.
+  pg.playback.emit({ type: 'tracks', view: { sections: [] } });
+  assert.deepEqual([isOpen(pg, 'trk-menu'), pg.el('trk-wrap').style.display], [false, 'none']);
 });
 
 test('C asks playback to toggle the subtitles and shows the controls, and leaves the key alone with a modifier, in a text field, or held down', async t => {

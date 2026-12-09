@@ -802,11 +802,13 @@ function renderQuality(view) {
 // of the view is a group of rows. Playback owns the choice and its rules. The
 // rows are rebuilt only when the sections or their tracks change.
 const tracksMenu = createPopupMenu({ button: trkBtn, menu: trkMenu });
-const CHOOSE_TRACK = { text: id => playback.chooseText(id) };
+const CHOOSE_TRACK = { text: id => playback.chooseText(id), audio: key => playback.chooseAudio(key) };
 
 function renderTracks(view) {
   const shape = JSON.stringify(view.sections.map(section => [section.key, section.items.map(item => item.id)]));
   const hadFocus = trkMenu.contains(document.activeElement);
+  // The section the focus was in: it goes back to that one when the rows are rebuilt.
+  const focusSection = hadFocus ? view.sections.findIndex((_, i) => trkMenu.children[i]?.contains(document.activeElement)) : -1;
   trkWrap.style.display = view.sections.length ? '' : 'none';
   if (!view.sections.length) {
     tracksMenu.setOpen(false);
@@ -816,7 +818,8 @@ function renderTracks(view) {
     if (hadFocus) qualBtn.focus();
     return;
   }
-  if (trkMenu.dataset.shape !== shape) {
+  const rebuilt = trkMenu.dataset.shape !== shape;
+  if (rebuilt) {
     trkMenu.dataset.shape = shape;
     trkMenu.innerHTML = '';
     for (const section of view.sections) {
@@ -834,7 +837,12 @@ function renderTracks(view) {
     }
   }
   tracksMenu.markRows(view.sections.flatMap(section => section.items));
-  if (hadFocus) tracksMenu.checkedRow()?.focus();
+  // An update that only moves a check (ABR changes the variant while the viewer
+  // walks the menu) leaves the focus where the viewer put it.
+  if (hadFocus && rebuilt) {
+    const rows = Array.from(trkMenu.children[focusSection]?.querySelectorAll('.qi') || []);
+    (rows.find(el => el.classList.contains('active')) || rows[0] || tracksMenu.checkedRow())?.focus();
+  }
 }
 
 // ── Fullscreen ────────────────────────────────────────────────────────────
