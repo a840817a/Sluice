@@ -229,7 +229,8 @@ func newRegistry(dataDir, channelID string, keys cenc.KeySet) *Registry {
 // whose VOD holds all of it, passes 0.
 //
 // bound is only a safety cap per representation, past which the oldest
-// withheld are dropped with a warning: it must exceed what the index can
+// withheld are dropped, with one warning when dropping begins and one line
+// when the record is under the cap again: it must exceed what the index can
 // hold. Withheld segments commit nothing, so they push no stored segment
 // out of the ring, and while nothing in the period stores, nothing expires
 // by time either: the VOD holds the stored segments before such a run, and

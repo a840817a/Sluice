@@ -271,7 +271,8 @@ func TestWithheldRunLongerThanTheRingLeavesNoHoleInTheVOD(t *testing.T) {
 
 // The record still has a ceiling, so a stall that never ends cannot grow
 // decrypt.json without bound: past withheldSafetyCap the oldest withheld
-// records are dropped, with a warning that names them.
+// records are dropped. The first drop of an episode over the cap warns once,
+// naming it; the later ones are not logged.
 func TestWithheldRecordStopsAtTheSafetyCap(t *testing.T) {
 	var logs bytes.Buffer
 	prev := slog.Default()
@@ -299,13 +300,25 @@ func TestWithheldRecordStopsAtTheSafetyCap(t *testing.T) {
 			warns = append(warns, line)
 		}
 	}
-	if len(warns) != 5 {
-		t.Fatalf("%d withheld warnings for 5 drops, want one each:\n%s", len(warns), strings.Join(warns, "\n"))
+	if len(warns) != 1 {
+		t.Fatalf("%d withheld warnings for 5 drops, want one for the episode:\n%s", len(warns), strings.Join(warns, "\n"))
 	}
-	for _, want := range []string{"channel=c", "period=p0", "as=0", "rep=v0", "dropped=1", "first=2", "last=2"} {
+	for _, want := range []string{"channel=c", "period=p0", "as=0", "rep=v0", "dropped=1", "first=2", "last=2", "cap=1200"} {
 		if !strings.Contains(warns[0], want) {
 			t.Errorf("first warning lacks %q:\n%s", want, warns[0])
 		}
+	}
+	// The key arrives for the newest, which the origin offers again and the
+	// channel stores: the record is under its cap, and the episode ends.
+	c.storeVideo(last, d)
+	var ends int
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(line, "back under its safety cap") && strings.Contains(line, "dropped=5 first=2 last=6") {
+			ends++
+		}
+	}
+	if ends != 1 {
+		t.Errorf("%d lines ending the episode with 5 dropped, 2..6, want 1:\n%s", ends, logs.String())
 	}
 }
 
