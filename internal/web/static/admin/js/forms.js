@@ -553,15 +553,24 @@ function channelName(id) {
 }
 
 export async function restartChannel(id) {
-  const ok = await confirmAction({
-    title: `重啟「${channelName(id)}」？`,
-    body: ['播放會短暫中斷，頻道會重新連上來源。'],
-    confirmLabel: '重啟',
-  });
+  // The restart action is also how a channel that is not running starts; the
+  // status has no mode for one, and nothing is interrupted by starting it.
+  const starting = !modeFor(id);
+  const ok = await confirmAction(starting
+    ? {
+      title: `啟動「${channelName(id)}」？`,
+      body: ['頻道會開始擷取來源，之後 gateway 重新啟動時也會自動啟動它。'],
+      confirmLabel: '啟動',
+    }
+    : {
+      title: `重啟「${channelName(id)}」？`,
+      body: ['播放會短暫中斷，頻道會重新連上來源。'],
+      confirmLabel: '重啟',
+    });
   if (!ok) return;
   try {
     await api.restartChannel(id);
-    showMsg('已重啟', 'ok');
+    showMsg(starting ? '已啟動' : '已重啟', 'ok');
     onChanged();
   } catch (err) {
     toastFailure('重啟失敗', err);

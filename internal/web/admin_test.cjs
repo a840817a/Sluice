@@ -2186,6 +2186,26 @@ test('stopping asks first, says what stays, and sends the stop only once confirm
   assert.deepEqual(h.messages.at(-1), ['已停止', 'ok']);
 });
 
+test('the restart action starts a channel that is not running, and says so', async () => {
+  const h = formsDom();
+  const asked = [], sent = [];
+  h.ctx.configFor = () => ({ title: '體育台' });
+  h.ctx.api.restartChannel = async id => { sent.push(id); };
+  h.ctx.confirmAction = async o => { asked.push(o); return true; };
+  // The status of a channel with no runtime has no mode.
+  h.setMode('');
+  await h.ctx.restartChannel('ch1');
+  assert.equal(asked[0].title, '啟動「體育台」？');
+  assert.equal(asked[0].confirmLabel, '啟動');
+  assert.ok(!asked[0].body.join('').includes('中斷'), 'nothing is interrupted by a start');
+  assert.deepEqual(sent, ['ch1']);
+  assert.deepEqual(h.messages.at(-1), ['已啟動', 'ok']);
+  h.setMode('live');
+  await h.ctx.restartChannel('ch1');
+  assert.equal(asked[1].title, '重啟「體育台」？');
+  assert.deepEqual(h.messages.at(-1), ['已重啟', 'ok']);
+});
+
 test('a refused stop says why in the words of its error code', async () => {
   for (const [code, text] of [
     ['wrong_mode', /不能做這個操作/], ['export_active', /匯出/], ['channel_not_running', /沒有在執行/],
@@ -2227,6 +2247,7 @@ test('confirmations name the channel by title, and a restore says what its resol
   h.ctx.api.restoreToLive = h.ctx.api.restartChannel;
   h.ctx.api.transitionToVOD = h.ctx.api.restartChannel;
   h.setHistory({ mode: 'window' });
+  h.setMode('live'); // a running channel: restart, not start
   await h.ctx.restartChannel('ch1');
   await h.ctx.restoreToLive('ch1');
   await h.ctx.transitionToVOD('ch1');
