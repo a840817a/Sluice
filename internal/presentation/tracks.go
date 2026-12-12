@@ -1,6 +1,8 @@
 package presentation
 
 import (
+	"strconv"
+
 	"github.com/a840817a/sluice/internal/hlsdesc"
 	imdp "github.com/a840817a/sluice/internal/mpd"
 )
@@ -74,6 +76,9 @@ func TracksFromMPD(p *imdp.ParsedMPD) Tracks {
 	pr := Tracks{ServesHLS: true, ServesDASH: true, Ready: true}
 	seen := map[string]bool{}
 	hasAudio := false
+	// counts is the channel count of each rendition listed, 0 when none is
+	// stated.
+	var counts []int
 
 	for _, period := range p.Periods {
 		for _, as := range period.AdaptationSets {
@@ -94,6 +99,7 @@ func TracksFromMPD(p *imdp.ParsedMPD) Tracks {
 					})
 				case imdp.MediaAudio:
 					hasAudio = true
+					counts = append(counts, audioChannelCount(rep.ChannelConfigurations, as.ChannelConfigurations))
 					pr.Renditions = append(pr.Renditions, hlsdesc.Rendition{
 						RepID:    rep.ID,
 						GroupID:  dashAudioGroup,
@@ -117,7 +123,25 @@ func TracksFromMPD(p *imdp.ParsedMPD) Tracks {
 			pr.Variants[i].AudioGroup = dashAudioGroup
 		}
 	}
+	// A player may leave the renditions without a channel count out of its
+	// default choice, so they state one only when every rendition listed
+	// has one (as servesChannelConfigurations does for the DASH manifest).
+	if allCounted(counts) {
+		for i, n := range counts {
+			pr.Renditions[i].Channels = strconv.Itoa(n)
+		}
+	}
 	return pr
+}
+
+// allCounted reports whether counts is not empty and holds no 0.
+func allCounted(counts []int) bool {
+	for _, n := range counts {
+		if n == 0 {
+			return false
+		}
+	}
+	return len(counts) > 0
 }
 
 // dashRenditionName gives an audio rendition a human name: the text of the
