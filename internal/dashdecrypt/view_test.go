@@ -199,3 +199,32 @@ func TestWarningsReportsHLSClosed(t *testing.T) {
 		t.Error("hls_closed reported without a served MPD")
 	}
 }
+
+// The copies Serve makes of a decrypted AdaptationSet and its Representations
+// keep what the origin said of the track besides its protection: Label and
+// AudioChannelConfiguration, as they keep lang and Role.
+func TestServeKeepsLabelsAndChannelConfigurations(t *testing.T) {
+	r := newRegistry(t.TempDir(), "c", keySet(t, videoKey, audioKey))
+	p := fixtureMPD(t)
+	video := p.Periods[0].AdaptationSets[0]
+	video.Labels = []imdp.Label{{ID: "1", Lang: "en", Text: "Main"}}
+	video.ChannelConfigurations = []imdp.ChannelConfiguration{{SchemeIDURI: "urn:x", Value: "2"}}
+	video.Representations[0].ChannelConfigurations = []imdp.ChannelConfiguration{{SchemeIDURI: "urn:x", Value: "6"}}
+	// Serve copies a Representation only when it carries ContentProtection.
+	rep := video.Representations[0]
+	rep.ParsedContentProtections = append(rep.ParsedContentProtections, video.ParsedContentProtections...)
+
+	if err := prepare(r, p, "0", video.Representations[0].ID, "video", videoInit(t)); err != nil {
+		t.Fatal(err)
+	}
+	got := r.Serve(p).Periods[0].AdaptationSets[0]
+	if got == video || got.Protected() {
+		t.Fatal("the video AdaptationSet was not served as a clear copy")
+	}
+	if !slices.Equal(got.Labels, video.Labels) || !slices.Equal(got.ChannelConfigurations, video.ChannelConfigurations) {
+		t.Errorf("the clear AdaptationSet has %+v %+v", got.Labels, got.ChannelConfigurations)
+	}
+	if !slices.Equal(got.Representations[0].ChannelConfigurations, video.Representations[0].ChannelConfigurations) {
+		t.Errorf("the clear Representation has %+v", got.Representations[0].ChannelConfigurations)
+	}
+}

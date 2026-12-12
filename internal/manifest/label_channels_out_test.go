@@ -261,3 +261,26 @@ func TestSourceWithoutLabelsServesAsBefore(t *testing.T) {
 		t.Errorf("the elements are not the only difference:\n%s\nwant\n%s", stripped, without)
 	}
 }
+
+// In a Representation, and in a set, the configuration stands ahead of the
+// ContentProtection of the same level, and a protected source's
+// ContentProtection is served as it was.
+func TestChannelConfigurationStandsAheadOfContentProtection(t *testing.T) {
+	cp := `<ContentProtection schemeIdUri="urn:mpeg:dash:mp4protection:2011" value="cenc"/>`
+	raw := strings.Replace(labelOrigin, `<AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="2"/>`,
+		cp+`<AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="2"/>`, 1)
+	raw = strings.Replace(raw, `<Accessibility schemeIdUri="urn:tva:metadata:cs:AudioPurposeCS:2007" value="1"/>`,
+		`<Accessibility schemeIdUri="urn:tva:metadata:cs:AudioPurposeCS:2007" value="1"/>`+cp, 1)
+	xml := serveOrigin(t, raw, "v0", "a0", "a1", "a2", "t0")
+
+	rep := asBlock(t, xml, "a2")
+	rep = rep[strings.Index(rep, `<Representation id="a2"`):]
+	acc, prot := strings.Index(rep, "<AudioChannelConfiguration"), strings.Index(rep, "<ContentProtection")
+	if acc < 0 || prot < 0 || acc > prot || prot > strings.Index(rep, "<SegmentTemplate") {
+		t.Errorf("Representation a2 is not configuration, ContentProtection, SegmentTemplate:\n%s", rep)
+	}
+	set := asBlock(t, xml, "a0")
+	if strings.Count(set, "<ContentProtection") != 1 || strings.Index(set, "<AudioChannelConfiguration") > strings.Index(set, "<ContentProtection") {
+		t.Errorf("set a0: the configurations are not ahead of its ContentProtection:\n%s", set)
+	}
+}
