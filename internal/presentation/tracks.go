@@ -120,9 +120,13 @@ func TracksFromMPD(p *imdp.ParsedMPD) Tracks {
 	return pr
 }
 
-// dashRenditionName gives an audio rendition a human name, preferring the
-// AdaptationSet language.
+// dashRenditionName gives an audio rendition a human name: the text of the
+// AdaptationSet's first Label when an HLS quoted-string can hold it, else its
+// language, else the Representation's id.
 func dashRenditionName(as *imdp.ParsedAdaptationSet, rep *imdp.ParsedRepresentation) string {
+	if len(as.Labels) > 0 && quotable(as.Labels[0].Text) {
+		return as.Labels[0].Text
+	}
 	if as.Lang != "" {
 		return as.Lang
 	}
