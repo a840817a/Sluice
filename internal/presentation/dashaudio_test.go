@@ -171,10 +171,19 @@ func TestRenditionNameFromLabel(t *testing.T) {
 		"no label no language":   {nil, "", "a0"},
 		"quote falls back":       {[]string{`The "best"`}, "en", "en"},
 		"newline falls back":     {[]string{"English\ncommentary"}, "en", "en"},
-		"CR falls back":          {[]string{"English\r"}, "en", "en"},
+		"CR falls back":          {[]string{"Eng\rlish"}, "en", "en"},
 		"unusable first only":    {[]string{`bad"`, "Good"}, "en", "en"},
 		"non-ASCII":              {[]string{"日本語（解説）"}, "ja", "日本語（解説）"},
-		"whitespace kept":        {[]string{"  English "}, "en", "  English "},
+		"spaces trimmed":         {[]string{"  English "}, "en", "English"},
+		"pretty-printed":         {[]string{"\n\t\t\tEnglish commentary\n\t\t"}, "en", "English commentary"},
+		"leading U+3000 trimmed": {[]string{"\u3000\u3000English\u3000"}, "en", "English"},
+		"NBSP trimmed":           {[]string{"\u00a0English\u00a0"}, "en", "English"},
+		"white space only":       {[]string{" \n\t "}, "en", "en"},
+		"inner newline":          {[]string{"English\n  commentary"}, "en", "en"},
+		"inner tab":              {[]string{"English\tcommentary"}, "en", "en"},
+		"quote after trimming":   {[]string{"  \"English\"  "}, "en", "en"},
+		"inner U+3000 kept":      {[]string{" 日本語\u3000解説 "}, "ja", "日本語\u3000解説"},
+		"usable only trimmed":    {[]string{"English\n"}, "en", "English"},
 		"backslash":              {[]string{`back\slash`}, "en", `back\slash`},
 		"ideographic space":      {[]string{"日本語\u3000解説"}, "ja", "日本語\u3000解説"},
 		"empty falls back":       {[]string{""}, "en", "en"},
@@ -292,6 +301,22 @@ func TestMasterNameWrittenAsItIs(t *testing.T) {
 		`#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="日本語` + "\u3000" + `解説",LANGUAGE="ja",DEFAULT=YES,AUTOSELECT=YES,URI="http://gw/v1/channels/ch/media/a0.m3u8"` + "\n",
 		`#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="back\slash",LANGUAGE="en",URI="http://gw/v1/channels/ch/media/a1.m3u8"` + "\n",
 		`#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="x,CHANNELS=9` + "\u200b" + `",LANGUAGE="en",URI="http://gw/v1/channels/ch/media/a2.m3u8"` + "\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("master lacks %q:\n%s", want, got)
+		}
+	}
+}
+
+// A pretty-printed Label is written as its text alone, on one line.
+func TestMasterTrimsLabelWhiteSpace(t *testing.T) {
+	tr := tracksOf(
+		audioSet("en", "a0", []string{"\n\t\t\tEnglish\n\t\t"}, nil, nil),
+		audioSet("ja", "a1", []string{"\u3000日本語\u3000解説\u3000"}, nil, nil))
+	got := master(tr)
+	for _, want := range []string{
+		`#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="http://gw/v1/channels/ch/media/a0.m3u8"` + "\n",
+		`#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="日本語` + "\u3000" + `解説",LANGUAGE="ja",URI="http://gw/v1/channels/ch/media/a1.m3u8"` + "\n",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("master lacks %q:\n%s", want, got)

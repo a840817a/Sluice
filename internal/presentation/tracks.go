@@ -2,6 +2,7 @@ package presentation
 
 import (
 	"strconv"
+	"strings"
 
 	"github.com/a840817a/sluice/internal/hlsdesc"
 	imdp "github.com/a840817a/sluice/internal/mpd"
@@ -145,11 +146,13 @@ func allCounted(counts []int) bool {
 }
 
 // dashRenditionName gives an audio rendition a human name: the text of the
-// AdaptationSet's first Label when an HLS quoted-string can hold it, else its
-// language, else the Representation's id.
+// AdaptationSet's first Label, without the white space around it, when an HLS
+// quoted-string can hold it, else its language, else the Representation's id.
 func dashRenditionName(as *imdp.ParsedAdaptationSet, rep *imdp.ParsedRepresentation) string {
-	if len(as.Labels) > 0 && quotable(as.Labels[0].Text) {
-		return as.Labels[0].Text
+	if len(as.Labels) > 0 {
+		if text := strings.TrimSpace(as.Labels[0].Text); quotable(text) {
+			return text
+		}
 	}
 	if as.Lang != "" {
 		return as.Lang

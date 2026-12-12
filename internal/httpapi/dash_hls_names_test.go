@@ -159,3 +159,25 @@ func TestDASHSourceHLSMasterFollowsTheOriginsNewestMPD(t *testing.T) {
 		t.Errorf("the restored VOD's master names %q, want Final/1", got)
 	}
 }
+
+// The master's NAME has no white space around the Label's text, and the DASH
+// manifest still carries the Label as the origin wrote it.
+func TestDASHSourceLabelWhiteSpaceIsTrimmedOnlyInTheMaster(t *testing.T) {
+	const raw = "\n      Main　track  \n    "
+	origin := liveAudioVideoOrigin(t, func() string { return "<Label>" + raw + "</Label>" })
+	const id = "pretty"
+	f := newFixture(t, withDataDir(t.TempDir()),
+		withConfig(func(c *config.Config) {
+			c.Worker = config.WorkerConfig{FetchWorkers: 2, MaxRetriesStatic: 2}
+		}),
+		withStoredChannel(id, ch.Config{SourceURL: origin.URL + "/manifest.mpd", Enabled: true}))
+	f.waitPlaylist("/v1/channels/"+id+"/media/a0.m3u8", 1)
+
+	waitFor(t, "the master to name the track", func() bool {
+		lines := f.masterAudio(id)
+		return len(lines) == 1 && strings.Contains(lines[0], "NAME=\"Main　track\",")
+	})
+	if got := f.servedTracks(id)["p0"][1].Labels; len(got) != 1 || got[0] != "|"+raw {
+		t.Errorf("served Labels = %q, want the origin's text %q", got, "|"+raw)
+	}
+}
