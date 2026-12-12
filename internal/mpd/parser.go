@@ -70,6 +70,18 @@ type Accessibility struct {
 	ID, SchemeIDURI, Value string
 }
 
+// Label is one <Label> element of an AdaptationSet: the text a player shows
+// for the track, and the id and lang the origin gave it.
+type Label struct {
+	ID, Lang, Text string
+}
+
+// ChannelConfiguration is one <AudioChannelConfiguration> descriptor, of an
+// AdaptationSet or of a Representation.
+type ChannelConfiguration struct {
+	ID, SchemeIDURI, Value string
+}
+
 // ParsedAdaptationSet is one AdaptationSet.
 type ParsedAdaptationSet struct {
 	ID          string
@@ -83,6 +95,13 @@ type ParsedAdaptationSet struct {
 	// Accessibility holds the source's <Accessibility> elements (audio
 	// description, CEA-608 caption signalling). go-mpd does not model them.
 	Accessibility []Accessibility
+	// Labels holds the source's <Label> elements in document order, those
+	// with no text left out. go-mpd does not model them.
+	Labels []Label
+	// ChannelConfigurations holds the AdaptationSet's own
+	// <AudioChannelConfiguration> elements, those without a schemeIdUri
+	// left out. A Representation's are on the Representation.
+	ChannelConfigurations []ChannelConfiguration
 	// ParsedContentProtections are the AdaptationSet's own ContentProtection
 	// elements; a Representation's are on the Representation.
 	ParsedContentProtections []ParsedContentProtection
@@ -134,6 +153,10 @@ type ParsedRepresentation struct {
 	// ParsedContentProtections are the Representation's own ContentProtection
 	// elements.
 	ParsedContentProtections []ParsedContentProtection
+
+	// ChannelConfigurations are the Representation's own
+	// <AudioChannelConfiguration> elements.
+	ChannelConfigurations []ChannelConfiguration
 }
 
 // ContentProtectionSystem identifies the DRM system signaled by a
@@ -456,10 +479,36 @@ func (s *sliceTokens) Token() (xml.Token, error) {
 }
 
 type extAS struct {
-	Accessibility []extAccessibility `xml:"Accessibility"`
-	SegList       *extSegmentList    `xml:"SegmentList"`
-	SegBase       *extSegmentBase    `xml:"SegmentBase"`
-	Reps          []extRep           `xml:"Representation"`
+	Accessibility  []extAccessibility `xml:"Accessibility"`
+	Labels         []extLabel         `xml:"Label"`
+	ChannelConfigs []extChannelConfig `xml:"AudioChannelConfiguration"`
+	SegList        *extSegmentList    `xml:"SegmentList"`
+	SegBase        *extSegmentBase    `xml:"SegmentBase"`
+	Reps           []extRep           `xml:"Representation"`
+}
+
+type extLabel struct {
+	ID   string `xml:"id,attr"`
+	Lang string `xml:"lang,attr"`
+	Text string `xml:",chardata"`
+}
+
+type extChannelConfig struct {
+	ID          string `xml:"id,attr"`
+	SchemeIDURI string `xml:"schemeIdUri,attr"`
+	Value       string `xml:"value,attr"`
+}
+
+// channelConfigurations converts the elements that name a scheme: without
+// one a configuration says nothing a player can read.
+func channelConfigurations(in []extChannelConfig) []ChannelConfiguration {
+	var out []ChannelConfiguration
+	for _, c := range in {
+		if c.SchemeIDURI != "" {
+			out = append(out, ChannelConfiguration(c))
+		}
+	}
+	return out
 }
 
 type extAccessibility struct {
@@ -471,9 +520,10 @@ type extAccessibility struct {
 type extRep struct {
 	// MimeType is read here because go-mpd's Representation has no field
 	// for it.
-	MimeType string          `xml:"mimeType,attr"`
-	SegList  *extSegmentList `xml:"SegmentList"`
-	SegBase  *extSegmentBase `xml:"SegmentBase"`
+	MimeType       string             `xml:"mimeType,attr"`
+	ChannelConfigs []extChannelConfig `xml:"AudioChannelConfiguration"`
+	SegList        *extSegmentList    `xml:"SegmentList"`
+	SegBase        *extSegmentBase    `xml:"SegmentBase"`
 }
 
 type extSegmentList struct {
@@ -726,6 +776,12 @@ func parseAdaptationSet(as *gompeg.AdaptationSet, idx int, rawCPs rawASCPs, ext 
 		for _, a := range ext.Accessibility {
 			pas.Accessibility = append(pas.Accessibility, Accessibility(a))
 		}
+		for _, l := range ext.Labels {
+			if strings.TrimSpace(l.Text) != "" {
+				pas.Labels = append(pas.Labels, Label(l))
+			}
+		}
+		pas.ChannelConfigurations = channelConfigurations(ext.ChannelConfigs)
 		pas.SegList = convertSegmentList(ext.SegList)
 		pas.SegBase = convertSegmentBase(ext.SegBase)
 	}
@@ -779,6 +835,7 @@ func parseRepresentation(r *gompeg.Representation, parentMime string, ext *extRe
 		if ext.MimeType != "" {
 			pr.MimeType = ext.MimeType
 		}
+		pr.ChannelConfigurations = channelConfigurations(ext.ChannelConfigs)
 		pr.SegList = convertSegmentList(ext.SegList)
 		pr.SegBase = convertSegmentBase(ext.SegBase)
 	}
