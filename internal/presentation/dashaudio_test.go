@@ -77,24 +77,38 @@ func TestAudioChannelCountOrder(t *testing.T) {
 }
 
 func TestQuotable(t *testing.T) {
-	for s, want := range map[string]bool{
-		"English":         true,
-		"English (UK)":    true,
-		"日本語（解説）":         true,
-		" padded ":        true,
-		`say "hi"`:        false,
-		"two\nlines":      false,
-		"two\rlines":      false,
-		"tab\there":       false,
-		"bell\a":          false,
-		"del\x7f":         false,
-		"c1\u0085":        false,
-		`back\slash`:      false,
-		"zero\u200bwidth": false,
-		"bad\xffutf8":     false,
+	for name, tc := range map[string]struct {
+		s    string
+		want bool
+	}{
+		"plain":               {"English", true},
+		"parentheses":         {"English (UK)", true},
+		"full-width brackets": {"日本語（解説）", true},
+		"padded":              {" padded ", true},
+		"backslash":           {`back\slash`, true},
+		"ideographic space":   {"日本語\u3000解説", true},
+		"no-break space":      {"a\u00a0b", true},
+		"zero-width space":    {"zero\u200bwidth", true},
+		"zwj emoji sequence":  {"\U0001F468\u200d\U0001F469\u200d\U0001F467", true},
+		"rtl mark":            {"a\u200fb", true},
+		"ltr mark":            {"a\u200eb", true},
+		"comma and equals":    {"x,CHANNELS=9", true},
+		"8 KB":                {strings.Repeat("x", 8<<10), true},
+		"quote":               {`say "hi"`, false},
+		"LF":                  {"two\nlines", false},
+		"CR":                  {"two\rlines", false},
+		"TAB":                 {"tab\there", false},
+		"BEL":                 {"bell\a", false},
+		"NUL":                 {"nul\x00", false},
+		"DEL":                 {"del\x7f", false},
+		"NEL":                 {"c1\u0085", false},
+		"line separator":      {"a\u2028b", false},
+		"paragraph separator": {"a\u2029b", false},
+		"invalid UTF-8":       {"bad\xffutf8", false},
+		"empty":               {"", false},
 	} {
-		if got := quotable(s); got != want {
-			t.Errorf("quotable(%q) = %v, want %v", s, got, want)
+		if got := quotable(tc.s); got != tc.want {
+			t.Errorf("%s: quotable(%q) = %v, want %v", name, tc.s, got, tc.want)
 		}
 	}
 }
@@ -161,6 +175,9 @@ func TestRenditionNameFromLabel(t *testing.T) {
 		"unusable first only":    {[]string{`bad"`, "Good"}, "en", "en"},
 		"non-ASCII":              {[]string{"日本語（解説）"}, "ja", "日本語（解説）"},
 		"whitespace kept":        {[]string{"  English "}, "en", "  English "},
+		"backslash":              {[]string{`back\slash`}, "en", `back\slash`},
+		"ideographic space":      {[]string{"日本語\u3000解説"}, "ja", "日本語\u3000解説"},
+		"empty falls back":       {[]string{""}, "en", "en"},
 	} {
 		tr := tracksOf(audioSet(tc.lang, "a0", tc.labels, one, nil))
 		if len(tr.Renditions) != 1 || tr.Renditions[0].Name != tc.want {
@@ -260,6 +277,25 @@ func TestMasterWithoutLabelsOrChannelsIsUnchanged(t *testing.T) {
 		"http://gw/v1/channels/ch/media/v0.m3u8\n"
 	if got := master(tr); !bytes.Equal([]byte(got), []byte(want)) {
 		t.Errorf("master =\n%s\nwant\n%s", got, want)
+	}
+}
+
+// A Label is written as the NAME as it is, whatever the playlist writer's %q
+// would have escaped.
+func TestMasterNameWrittenAsItIs(t *testing.T) {
+	tr := tracksOf(
+		audioSet("ja", "a0", []string{"日本語\u3000解説"}, nil, nil),
+		audioSet("en", "a1", []string{`back\slash`}, nil, nil),
+		audioSet("en", "a2", []string{"x,CHANNELS=9\u200b"}, nil, nil))
+	got := master(tr)
+	for _, want := range []string{
+		`#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="日本語` + "\u3000" + `解説",LANGUAGE="ja",DEFAULT=YES,AUTOSELECT=YES,URI="http://gw/v1/channels/ch/media/a0.m3u8"` + "\n",
+		`#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="back\slash",LANGUAGE="en",URI="http://gw/v1/channels/ch/media/a1.m3u8"` + "\n",
+		`#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="x,CHANNELS=9` + "\u200b" + `",LANGUAGE="en",URI="http://gw/v1/channels/ch/media/a2.m3u8"` + "\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("master lacks %q:\n%s", want, got)
+		}
 	}
 }
 

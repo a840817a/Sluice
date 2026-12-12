@@ -2,6 +2,8 @@ package presentation
 
 import (
 	"strconv"
+	"unicode"
+	"unicode/utf8"
 
 	imdp "github.com/a840817a/sluice/internal/mpd"
 )
@@ -73,8 +75,19 @@ func channelCountOf(c imdp.ChannelConfiguration) int {
 	return 0
 }
 
-// quotable reports whether s can be written as an HLS quoted-string, which
-// has no escape: the %q the playlist writer uses must leave it as it is.
+// quotable reports whether s can be the text of an HLS quoted-string, which
+// has no escape: it cannot when it is empty, is not valid UTF-8, or holds a
+// double quote, a control character (C0 with TAB, CR and LF, DEL, C1) or a
+// Unicode line or paragraph separator. Everything else, a backslash and
+// white space and invisible characters included, is written as it is.
 func quotable(s string) bool {
-	return strconv.Quote(s) == `"`+s+`"`
+	if s == "" || !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if r == '"' || unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			return false
+		}
+	}
+	return true
 }

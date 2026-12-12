@@ -192,7 +192,9 @@ func master(variants []hlsdesc.Variant, o MasterOptions, mediaURI func(string) s
 		attrs := []string{
 			"TYPE=AUDIO",
 			fmt.Sprintf("GROUP-ID=%q", r.GroupID),
-			fmt.Sprintf("NAME=%q", r.Name),
+			// NAME is written as it is: a quoted-string has no escape, and %q
+			// would double a backslash and escape what it calls unprintable.
+			`NAME="` + r.Name + `"`,
 		}
 		if r.Language != "" {
 			attrs = append(attrs, fmt.Sprintf("LANGUAGE=%q", r.Language))
