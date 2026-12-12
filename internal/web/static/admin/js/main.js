@@ -202,6 +202,7 @@ function setGateway(ok) {
 const ACTIONS = {
   edit: forms.openEdit,
   restart: forms.restartChannel,
+  stop: forms.stopChannel,
   delete: forms.deleteChannel,
   vod: forms.transitionToVOD,
   'restore-live': forms.restoreToLive,

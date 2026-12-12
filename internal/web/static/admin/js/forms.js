@@ -1,7 +1,7 @@
 // The add form, the edit modal, and the header key/value editor.
 
 import * as api from './api.js';
-import { configFor, fillError, historyFor, modeFor, restartFieldsFor } from './cards.js';
+import { configFor, fillError, historyFor, isStopped, modeFor, restartFieldsFor } from './cards.js';
 import {
   CHECKBOXES, FormSession, HISTORY_FIELDS, channelBody, drmHints, fieldError, fieldLabel, fieldVisibility,
   historyConfirm, keyModeDescription, parseKeyLines, restartFields, shownHistory, sourceURLPlaceholder,
@@ -452,9 +452,10 @@ function initEditModal() {
       // Report what the server actually did: most edits no longer interrupt the
       // channel, and claiming a restart that did not happen is misleading.
       const fields = ((d && d.restart_fields) || []).map(fieldLabel);
+      // A channel the operator stopped stays stopped: the edit is only stored.
       showMsg(d && d.restarted
         ? (fields.length ? `已更新並重啟（${fields.join('、')} 已變更）` : '已更新並重啟')
-        : '已更新（即時套用，未中斷）', 'ok');
+        : isStopped(id) ? '已更新（頻道仍是停止狀態，按「啟動」才會開始執行）' : '已更新（即時套用，未中斷）', 'ok');
       if (r.current) closeEdit();
       onChanged();
     } else if (r.current) {
@@ -564,6 +565,22 @@ export async function restartChannel(id) {
     onChanged();
   } catch (err) {
     toastFailure('重啟失敗', err);
+  }
+}
+
+export async function stopChannel(id) {
+  const ok = await confirmAction({
+    title: `停止「${channelName(id)}」？`,
+    body: ['停止後觀眾無法播放這個頻道。頻道的設定和已錄下的資料都會保留，之後可以按「啟動」重新開始。'],
+    confirmLabel: '停止',
+  });
+  if (!ok) return;
+  try {
+    await api.stopChannel(id);
+    showMsg('已停止', 'ok');
+    onChanged();
+  } catch (err) {
+    toastFailure('停止失敗', err);
   }
 }
 

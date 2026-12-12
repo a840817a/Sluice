@@ -93,6 +93,7 @@ const MODE_LABEL = {
   vod_failed: 'VOD 失敗',
   degraded: '異常',
   stopped: '已停止',
+  not_running: '未執行',
 };
 
 const MODE_CLASS = {
@@ -320,9 +321,9 @@ const ERROR_TEXT = {
   channel_not_found: '找不到這個頻道，可能已經被刪除。',
   channel_exists: '已經有相同 ID 的頻道。',
   channel_not_running: '這個頻道沒有在執行。',
-  wrong_mode: '頻道目前的狀態不能做這個操作，請重新整理後再試。',
+  wrong_mode: '頻道目前的狀態不能做這個操作（例如正在轉成 VOD 時不能停止），請重新整理後再試。',
   purge_incomplete: '頻道已刪除，但部分資料沒能從磁碟移除。',
-  export_active: '這個頻道有匯出正在排隊或進行中；需要重啟的修改要等匯出結束才能儲存。',
+  export_active: '這個頻道有匯出正在排隊或進行中；要等匯出結束，才能停止、重啟，或儲存需要重啟的修改。',
   export_not_found: '找不到這個匯出，可能已經被刪除。',
   export_running: '匯出正在排隊或進行中，請先取消。',
   export_not_active: '這個匯出已經結束，沒有可以取消的工作。',

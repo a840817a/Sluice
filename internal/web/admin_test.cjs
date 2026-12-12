@@ -285,7 +285,7 @@ function overlayPage() {
 // forms.js, initialised, on a fake document that holds just the elements it
 // looks up by id; channel-form.mjs and format.mjs are the real modules.
 function formsDom({ FormData, config = {}, restartFields = [], history = null, page = overlayPage() } = {}) {
-  let historyNow = history, modeNow = '';
+  let historyNow = history, modeNow = '', stoppedNow = false;
   const nodes = new Map(), calls = [], messages = [];
   const add = (id, props = {}) => {
     const el = Object.assign(fakeEl(), { id, querySelector: () => null }, props);
@@ -348,7 +348,7 @@ function formsDom({ FormData, config = {}, restartFields = [], history = null, p
     FormData: FormData || class { entries() { return [['title', 'draft']]; } },
     imports: {
       './api.js': { createChannel: request(CREATE, 0), updateChannel: request(UPDATE, 1), addKeys: request(KEYS) },
-      './cards.js': { configFor: () => named('PublicConfig', config), restartFieldsFor: () => restartFields, historyFor: () => (historyNow && named('HistoryStatus', historyNow)), modeFor: () => modeNow, fillError: cards.fillError },
+      './cards.js': { configFor: () => named('PublicConfig', config), restartFieldsFor: () => restartFields, historyFor: () => (historyNow && named('HistoryStatus', historyNow)), modeFor: () => modeNow, isStopped: () => stoppedNow, fillError: cards.fillError },
       './channel-form.mjs': channelForm,
       './dialog.js': { confirmAction: async () => true },
       './format.mjs': fmt,
@@ -360,7 +360,7 @@ function formsDom({ FormData, config = {}, restartFields = [], history = null, p
   Object.defineProperty(ctx, 'configFor', { get: () => id => named('PublicConfig', configFor(id)), set: fn => { configFor = fn; }, configurable: true });
   ctx.configure({ message: (...args) => messages.push(args), changed() {} });
   ctx.initForms();
-  return { ctx, page, node: id => nodes.get(id), setHistory: v => { historyNow = v; }, setMode: v => { modeNow = v; }, calls, messages, submit: id => nodes.get(id).listeners.submit({ preventDefault() {} }) };
+  return { ctx, page, node: id => nodes.get(id), setHistory: v => { historyNow = v; }, setMode: v => { modeNow = v; }, setStopped: v => { stoppedNow = v; }, calls, messages, submit: id => nodes.get(id).listeners.submit({ preventDefault() {} }) };
 }
 
 test('busy while in flight', async () => {
@@ -1645,7 +1645,10 @@ test("a card's tag names its state in the filter pills' words", () => {
   assert.equal(tag({ running: true, mode: 'static_ingesting' }), pill('ingesting'));
   assert.equal(tag({ running: true, mode: 'vod' }), pill('vod'));
   assert.equal(tag({ running: true, mode: 'live', progress: err }), pill('degraded'));
-  assert.equal(tag({ running: false, mode: 'live' }), pill('stopped'));
+  assert.equal(tag({ running: false, stopped: true }), pill('stopped'));
+  // A channel that is not running and was not stopped failed to start: it
+  // sits under the same pill and says so.
+  assert.equal(tag({ running: false, stopped: false }), '未執行');
   // Two states have no pill of their own.
   assert.equal(tag({ running: true, mode: 'transitioning' }), '轉 VOD 中');
   assert.equal(tag({ running: true, mode: 'vod_failed' }), 'VOD 失敗');
@@ -1711,6 +1714,32 @@ test('each state shows at most one headline action, solid only for a remedy, and
       .filter(([, el]) => !el.hidden).map(([k]) => k);
     assert.deepEqual(shown, menu, name);
     assert.equal(refs.menuSep.hidden, menu.length === 0, `${name}: separator`);
+  }
+});
+
+test('the stop button follows the stop action, and the tag tells an operator stop from a failed start', () => {
+  const progress = { segments_stored: 1 };
+  const shown = status => !view(status).stopBtn.hidden;
+  assert.equal(shown({ running: true, mode: 'live', progress, actions: ['restart', 'stop', 'transition_to_vod'] }), true);
+  assert.equal(shown({ running: true, mode: 'vod', progress, actions: ['restart', 'stop', 'export'] }), true);
+  // Not offered: during a transition, an export, or while not running.
+  assert.equal(shown({ running: true, mode: 'transitioning', progress, actions: ['restart'] }), false);
+  assert.equal(shown({ running: true, mode: 'vod', progress, actions: ['export'] }), false);
+  assert.equal(shown({ running: false, stopped: true, actions: ['restart'] }), false);
+  assert.equal(shown({ running: false, stopped: false, actions: ['restart'] }), false);
+  // The button is the stop action of its card, and not the headline.
+  const refs = view({ running: true, mode: 'live', progress, actions: ['restart', 'stop'] });
+  assert.equal(refs.primaryBtn.hidden, true);
+  const html = fs.readFileSync(`${__dirname}/static/admin/index.html`, 'utf8');
+  assert.match(html, /<button class="btn" data-action="stop" data-f="stopBtn" hidden>停止<\/button>/);
+  // Both kinds of channel that are not running offer 啟動 and sit in the stopped group and pill.
+  for (const stopped of [true, false]) {
+    const st = { running: false, stopped, actions: ['restart'] };
+    const v = view(st);
+    assert.equal(`${v.primaryBtn.attrs['data-action']} ${v.primaryBtn.text}`, 'restart 啟動');
+    assert.equal(v.modeBadge.text, stopped ? '已停止' : '未執行');
+    assert.equal(cardView('c', {}, st).root.group, 'stopped');
+    assert.equal(cardView('c', {}, st).root.mode, 'stopped');
   }
 });
 
@@ -2078,6 +2107,7 @@ test('every action the Go side defines changes the card when it alone is offered
   // with no actions offered is what it must differ from.
   const statusFor = {
     restart: { running: true, mode: 'live' },
+    stop: { running: true, mode: 'live' },
     transition_to_vod: { running: true, mode: 'live' },
     restore_to_live: { running: true, mode: 'vod' },
     export: { running: true, mode: 'vod' },
@@ -2135,6 +2165,56 @@ test('a failed create shows its error under the field it names, and names the fi
   assert.equal(band.textContent, '無法新增頻道。', 'an error about no field goes in the band');
   assert.equal(band.children[0].textContent, '詳細資訊：store error: disk full', 'with the server words on their own line');
   assert.equal(notes.length, 0);
+});
+
+test('stopping asks first, says what stays, and sends the stop only once confirmed', async () => {
+  const h = formsDom();
+  const asked = [], stopped = [];
+  h.ctx.configFor = () => ({ title: '體育台' });
+  h.ctx.api.stopChannel = async id => { stopped.push(id); };
+  h.ctx.confirmAction = async o => { asked.push(o); return false; };
+  await h.ctx.stopChannel('ch1');
+  assert.deepEqual(stopped, [], 'declining sends nothing');
+  assert.equal(asked[0].title, '停止「體育台」？');
+  assert.equal(asked[0].confirmLabel, '停止');
+  assert.match(asked[0].body.join(''), /觀眾無法播放/);
+  assert.match(asked[0].body.join(''), /設定和已錄下的資料都會保留/);
+
+  h.ctx.confirmAction = async () => true;
+  await h.ctx.stopChannel('ch1');
+  assert.deepEqual(stopped, ['ch1']);
+  assert.deepEqual(h.messages.at(-1), ['已停止', 'ok']);
+});
+
+test('a refused stop says why in the words of its error code', async () => {
+  for (const [code, text] of [
+    ['wrong_mode', /不能做這個操作/], ['export_active', /匯出/], ['channel_not_running', /沒有在執行/],
+  ]) {
+    const h = formsDom();
+    h.ctx.configFor = () => ({ title: 'x' });
+    h.ctx.api.stopChannel = async () => { throw Object.assign(new Error('server words'), { code, status: 409 }); };
+    await h.ctx.stopChannel('ch1');
+    const [message, kind] = h.messages.at(-1);
+    assert.equal(kind, 'err');
+    assert.match(message, /^停止失敗：/);
+    assert.match(message, text, code);
+    assert.ok(!message.includes('server words'), `${code} has text of its own`);
+  }
+});
+
+test('saving an edit of a stopped channel does not say it was restarted or applied live', async () => {
+  for (const [stopped, want] of [
+    [true, '已更新（頻道仍是停止狀態，按「啟動」才會開始執行）'],
+    [false, '已更新（即時套用，未中斷）'],
+  ]) {
+    const h = formsDom({ config: { source_type: 'hls', key_mode: 'passthrough', source_url: 'https://origin.example/x.m3u8' } });
+    h.setStopped(stopped);
+    h.ctx.openEdit('a');
+    const saved = h.submit('editForm');
+    h.calls[0].resolve({ id: 'a', restarted: false });
+    await saved;
+    assert.deepEqual(h.messages.at(-1), [want, 'ok']);
+  }
 });
 
 test('confirmations name the channel by title, and a restore says what its resolved history does', async () => {
@@ -3102,6 +3182,7 @@ test('api.js calls only endpoints the Go side serves, sends each its names, and 
   await api.deleteChannel('ch id');
   await api.deleteChannel('ch id', { purge: true });
   await api.restartChannel('ch id');
+  await api.stopChannel('ch id');
   await api.transitionToVOD('ch id');
   await api.restoreToLive('ch id');
   await api.addKeys('ch id', ['kid:key']);

@@ -35,7 +35,8 @@ function canDo(status, action) {
 
 /**
  * Whether a channel is running but unwell: its VOD build failed, or its
- * origin reports a source error. A stopped channel is stopped, not degraded.
+ * origin reports a source error. A channel that is not running is not
+ * degraded.
  */
 export function isDegraded(status) {
   const mode = status.mode || 'live';
@@ -121,12 +122,14 @@ export function cardView(id, cfg, status, exports) {
   const mode = status.mode || 'live';
   const degraded = isDegraded(status);
 
-  // One tag carries the whole state: a stopped channel has no mode worth
-  // showing, and a degraded one is still running, so the warning replaces the
+  // One tag carries the whole state: a channel that is not running has no
+  // mode worth showing, and a degraded one is still running, so the warning replaces the
   // mode rather than sitting beside it.
   let tagClass, tagText;
   if (!status.running) {
-    tagClass = 'stopped'; tagText = fmt.modeLabel('stopped');
+    // The operator's stop and a start that failed look alike on the list, but
+    // only the first is something the operator did.
+    tagClass = 'stopped'; tagText = fmt.modeLabel(status.stopped ? 'stopped' : 'not_running');
   } else if (degraded && mode !== 'vod_failed') {
     tagClass = 'degraded'; tagText = fmt.modeLabel('degraded');
   } else {
@@ -142,6 +145,9 @@ export function cardView(id, cfg, status, exports) {
   // Play and edit are always on the card; the state may add one headline
   // action, and everything else lives in the "more" menu.
   const primary = primaryAction(status, degraded);
+  // Stop is a card button of its own, not the headline: a running channel is
+  // usually fine, and stopping it is an act, not a remedy.
+  set('stopBtn', { hidden: !canDo(status, 'stop') });
   set('primaryBtn', { hidden: !primary, variant: { fixed: 'btn', cls: primary && primary.remedy ? 'btn-main' : '' } });
   if (primary) set('primaryBtn', { attrs: { 'data-action': primary.action }, text: primary.label });
   const inMenu = action => action !== (primary && primary.action);
