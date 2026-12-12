@@ -20,15 +20,17 @@ const slotScheme = "urn:sluice:slot"
 // passthrough carries source elements through go-mpd, which cannot write
 // them: ContentProtection, whose prefixed attributes and children it drops,
 // and Accessibility, Label and AudioChannelConfiguration, which it does not
-// model. The generator puts a
-// placeholder where each element goes, and fill swaps every placeholder for
-// the raw element it stands for.
+// model. The generator puts a placeholder where each element goes, and fill
+// swaps every placeholder for the raw element it stands for.
 //
-// A placeholder is an element go-mpd can write at that position
-// (ContentProtection, or Role for an Accessibility or a Label) whose schemeIdUri names
-// its slot by number, after a nonce drawn per manifest. It is found by
-// identity: never by matching attributes, which two elements may share, and
-// never confused with text the source wrote.
+// A placeholder is an element go-mpd can write at that position whose
+// schemeIdUri names its slot by number, after a nonce drawn per manifest. A
+// ContentProtection's placeholder is a ContentProtection, at either level.
+// The others depend on the level: in an AdaptationSet a Role stands for an
+// AudioChannelConfiguration, a Label or an Accessibility, and in a
+// Representation a ContentProtection stands for an AudioChannelConfiguration.
+// A placeholder is found by identity: never by matching attributes, which two
+// elements may share, and never confused with text the source wrote.
 type passthrough struct {
 	cfg    GeneratorConfig
 	prefix string // every slot's schemeIdUri, up to its number
