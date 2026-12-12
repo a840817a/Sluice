@@ -123,6 +123,29 @@ type repRecord struct {
 	kids map[cenc.KID]int
 	// shared is set while a snapshot may hold segs.
 	shared bool
+	// over is the episode of dropping the oldest entries because the record
+	// is over its safety cap (Registry.bound), which lasts until the record
+	// is under the cap again (endEpisode). It is not written to disk.
+	over capEpisode
+}
+
+// capEpisode is what a record dropped, since it first went over its safety
+// cap, while it stayed there: how many, and the lowest and highest numbers.
+// The zero value is no episode.
+type capEpisode struct {
+	dropped     int
+	first, last uint64
+}
+
+// add counts the segments numbered numbers, which are not empty, as dropped.
+func (e *capEpisode) add(numbers []uint64) {
+	lo, hi := slices.Min(numbers), slices.Max(numbers)
+	if e.dropped == 0 {
+		e.first, e.last = lo, hi
+	} else {
+		e.first, e.last = min(e.first, lo), max(e.last, hi)
+	}
+	e.dropped += len(numbers)
 }
 
 func newRepRecord() *repRecord {
@@ -261,6 +284,22 @@ func (r *Registry) recordOf(as ASKey, id string, make bool) *repRecord {
 	return rec
 }
 
+// endEpisode ends the cap episode of representation id of as, if its record
+// is in one and has fallen under the cap, with one line saying how much it
+// dropped. A record is only discarded empty (forget), after it has ended its
+// episode here, so the only one that never ends is the process's. Call it
+// after entries leave a record and before forget. Caller holds r.mu for
+// writing.
+func (r *Registry) endEpisode(as ASKey, id string, rec *repRecord) {
+	if rec.over.dropped == 0 || rec.live() >= r.bound {
+		return
+	}
+	slog.Info("withheld record back under its safety cap",
+		"channel", r.channelID, "period", as.PeriodID, "as", as.ASID, "rep", id,
+		"dropped", rec.over.dropped, "first", rec.over.first, "last", rec.over.last, "cap", r.bound)
+	rec.over = capEpisode{}
+}
+
 // forget removes the record of representation id of as if it is empty.
 // Caller holds r.mu for writing.
 func (r *Registry) forget(as ASKey, id string) {
@@ -362,9 +401,16 @@ func (r *Registry) withhold(task *queue.SegmentTask, data []byte, kids []cenc.KI
 		numbers := slices.Sorted(maps.Keys(rec.at))
 		over := numbers[:len(numbers)-r.bound]
 		rec.drop(func(w withheldSegment) bool { _, found := slices.BinarySearch(over, w.Number); return found })
-		slog.Warn("withheld record over its safety cap: oldest withheld segments dropped; the VOD will lack them",
-			"channel", r.channelID, "period", as.PeriodID, "as", as.ASID, "rep", task.RepID,
-			"dropped", len(over), "first", over[0], "last", over[len(over)-1], "cap", r.bound)
+		// A stalled live edge drops one segment per segment withheld, for as
+		// long as the key is missing: only the first drop of an episode
+		// warns, and endEpisode reports the rest.
+		first := rec.over.dropped == 0
+		rec.over.add(over)
+		if first {
+			slog.Warn("withheld record over its safety cap: oldest withheld segments dropped, and will be while it stays over; the VOD will lack them",
+				"channel", r.channelID, "period", as.PeriodID, "as", as.ASID, "rep", task.RepID,
+				"dropped", len(over), "first", over[0], "last", over[len(over)-1], "cap", r.bound)
+		}
 	}
 	r.touch(as)
 }
@@ -402,6 +448,7 @@ func (r *Registry) SegmentStored(task *queue.SegmentTask, retainedSince func(per
 		if rec := r.recordOf(as, task.RepID, false); rec != nil &&
 			rec.drop(func(s withheldSegment) bool { return s.Number == task.SegNo }) {
 			r.touch(as)
+			r.endEpisode(as, task.RepID, rec)
 			r.forget(as, task.RepID)
 		}
 	}
@@ -483,6 +530,7 @@ func (r *Registry) trimLocked(p string, cutoff float64) {
 		for id, rec := range reps {
 			if rec.drop(gone) {
 				r.touch(as)
+				r.endEpisode(as, id, rec)
 				r.forget(as, id)
 			}
 		}
@@ -658,6 +706,7 @@ func (r *Registry) dropLocked(done []*queue.SegmentTask) {
 		if rec := r.recordOf(k.as, k.id, false); rec != nil &&
 			rec.drop(func(s withheldSegment) bool { return slices.Contains(numbers, s.Number) }) {
 			r.touch(k.as)
+			r.endEpisode(k.as, k.id, rec)
 			r.forget(k.as, k.id)
 		}
 	}
