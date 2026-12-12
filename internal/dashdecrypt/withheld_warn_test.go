@@ -2,7 +2,6 @@ package dashdecrypt
 
 import (
 	"bytes"
-	"encoding/json"
 	"log/slog"
 	"math"
 	"os"
@@ -161,6 +160,34 @@ func TestWithheldCapEpisodeEnds(t *testing.T) {
 	})
 }
 
+// A record that never dropped anything for its cap has no episode to end:
+// entries that leave it, by a store, a trim or a refetch, log nothing.
+func TestWithheldUnderCapEndsNothing(t *testing.T) {
+	for name, leave := range map[string]func(r *Registry){
+		"stored":  func(r *Registry) { storeSegment(r, "v0", 3) },
+		"trimmed": func(r *Registry) { r.Trimmed(func(string) (float64, bool) { return math.Inf(1), true }) },
+		"refetched": func(r *Registry) {
+			r.mu.Lock()
+			r.dropLocked([]*queue.SegmentTask{segTask(2), segTask(3)})
+			r.mu.Unlock()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lines := logLines(t)
+			r := bounded(decryptedVideo(t, t.TempDir(), videoKey), 5)
+			withholdN(t, r, 1, 3)
+			before := len(recorded(r))
+			leave(r)
+			if len(recorded(r)) >= before {
+				t.Fatalf("recorded %v: nothing left the record", recorded(r))
+			}
+			if got := lines(); len(got) != 0 {
+				t.Errorf("a record that never dropped logged:\n%s", strings.Join(got, "\n"))
+			}
+		})
+	}
+}
+
 // Representations and registries keep their own episodes.
 func TestWithheldCapEpisodesAreNotShared(t *testing.T) {
 	lines := logLines(t)
@@ -200,31 +227,33 @@ func TestWithheldNoCapNoLine(t *testing.T) {
 	}
 }
 
-// The cap episode is not on disk: decrypt.json holds the kept segments,
-// as it did when each drop warned, and a registry loaded from it starts
+// The cap episode is not on disk: decrypt.json after an episode is byte for
+// byte what a registry that never dropped writes for the same entries,
+// whatever the episode kept in memory, and a registry loaded from it starts
 // no episode.
 func TestWithheldCapEpisodeIsNotPersisted(t *testing.T) {
+	stateOf := func(dir string) []byte {
+		raw, err := os.ReadFile(filepath.Join(v0Loc(dir).ASDir(), StateFileName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
 	dir := t.TempDir()
 	r := bounded(storedVideo(t, dir, videoKey), 5)
 	withholdN(t, r, 1, 100)
 	r.Flush()
-	raw, err := os.ReadFile(filepath.Join(v0Loc(dir).ASDir(), StateFileName))
-	if err != nil {
-		t.Fatal(err)
+	if r.records[ASKey{"p0", "0"}]["v0"].over.dropped != 95 {
+		t.Fatal("no episode to persist")
 	}
-	var st struct {
-		Withheld map[string][]struct{ Number uint64 }
+	plainDir := t.TempDir()
+	plain := storedVideo(t, plainDir, videoKey)
+	withholdN(t, plain, 96, 100)
+	plain.Flush()
+	if got, want := stateOf(dir), stateOf(plainDir); !bytes.Equal(got, want) {
+		t.Errorf("decrypt.json after an episode differs from one without:\n%s\n%s", got, want)
 	}
-	if err := json.Unmarshal(raw, &st); err != nil {
-		t.Fatal(err)
-	}
-	var numbers []uint64
-	for _, s := range st.Withheld["v0"] {
-		numbers = append(numbers, s.Number)
-	}
-	if !slices.Equal(numbers, []uint64{96, 97, 98, 99, 100}) || strings.Contains(string(raw), "over") {
-		t.Errorf("decrypt.json: %s", raw)
-	}
+
 	lines := logLines(t)
 	loaded := bounded(loadedRegistry(t, dir, videoKey), 5)
 	withholdN(t, loaded, 101, 104)
