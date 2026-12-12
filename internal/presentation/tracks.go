@@ -1,6 +1,9 @@
 package presentation
 
 import (
+	"strconv"
+	"strings"
+
 	"github.com/a840817a/sluice/internal/hlsdesc"
 	imdp "github.com/a840817a/sluice/internal/mpd"
 )
@@ -74,6 +77,9 @@ func TracksFromMPD(p *imdp.ParsedMPD) Tracks {
 	pr := Tracks{ServesHLS: true, ServesDASH: true, Ready: true}
 	seen := map[string]bool{}
 	hasAudio := false
+	// counts is the channel count of each rendition listed, 0 when none is
+	// stated.
+	var counts []int
 
 	for _, period := range p.Periods {
 		for _, as := range period.AdaptationSets {
@@ -94,6 +100,7 @@ func TracksFromMPD(p *imdp.ParsedMPD) Tracks {
 					})
 				case imdp.MediaAudio:
 					hasAudio = true
+					counts = append(counts, audioChannelCount(rep.ChannelConfigurations, as.ChannelConfigurations))
 					pr.Renditions = append(pr.Renditions, hlsdesc.Rendition{
 						RepID:    rep.ID,
 						GroupID:  dashAudioGroup,
@@ -117,12 +124,36 @@ func TracksFromMPD(p *imdp.ParsedMPD) Tracks {
 			pr.Variants[i].AudioGroup = dashAudioGroup
 		}
 	}
+	// A player may leave the renditions without a channel count out of its
+	// default choice, so none states one unless every rendition the master
+	// lists has a count derived from its configurations.
+	if allCounted(counts) {
+		for i, n := range counts {
+			pr.Renditions[i].Channels = strconv.Itoa(n)
+		}
+	}
 	return pr
 }
 
-// dashRenditionName gives an audio rendition a human name, preferring the
-// AdaptationSet language.
+// allCounted reports whether counts is not empty and holds no 0.
+func allCounted(counts []int) bool {
+	for _, n := range counts {
+		if n == 0 {
+			return false
+		}
+	}
+	return len(counts) > 0
+}
+
+// dashRenditionName gives an audio rendition a human name: the text of the
+// AdaptationSet's first Label, without the white space around it, when an HLS
+// quoted-string can hold it, else its language, else the Representation's id.
 func dashRenditionName(as *imdp.ParsedAdaptationSet, rep *imdp.ParsedRepresentation) string {
+	if len(as.Labels) > 0 {
+		if text := strings.TrimSpace(as.Labels[0].Text); hlsdesc.QuotableName(text) {
+			return text
+		}
+	}
 	if as.Lang != "" {
 		return as.Lang
 	}

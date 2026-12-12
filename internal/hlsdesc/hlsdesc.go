@@ -14,6 +14,11 @@
 // RepID is assigned here rather than while parsing.
 package hlsdesc
 
+import (
+	"unicode"
+	"unicode/utf8"
+)
+
 // Variant is one video rendition offered in the multivariant playlist.
 //
 // The json tags exist for hlsingest's on-disk source state, which embeds this
@@ -54,4 +59,23 @@ type Subtitle struct {
 	Language string
 	Default  bool
 	Forced   bool
+}
+
+// QuotableName reports whether name can be the text of an HLS quoted-string
+// that is written as it is, which has no escape: it cannot when it is empty,
+// is not valid UTF-8, or holds a double quote, a control character (C0 with
+// TAB, CR and LF, DEL, C1) or a Unicode line or paragraph separator.
+// Everything else, a backslash and white space and invisible characters
+// included, can. The playlist writer and whoever picks a NAME share this one
+// rule, so a name that is chosen is a name that is written.
+func QuotableName(name string) bool {
+	if name == "" || !utf8.ValidString(name) {
+		return false
+	}
+	for _, r := range name {
+		if r == '"' || unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			return false
+		}
+	}
+	return true
 }

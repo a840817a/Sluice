@@ -192,7 +192,7 @@ func master(variants []hlsdesc.Variant, o MasterOptions, mediaURI func(string) s
 		attrs := []string{
 			"TYPE=AUDIO",
 			fmt.Sprintf("GROUP-ID=%q", r.GroupID),
-			fmt.Sprintf("NAME=%q", r.Name),
+			audioName(r.Name),
 		}
 		if r.Language != "" {
 			attrs = append(attrs, fmt.Sprintf("LANGUAGE=%q", r.Language))
@@ -515,4 +515,16 @@ func (s *StickyTargetDuration) Forget(prefix string) {
 			delete(s.max, key)
 		}
 	}
+}
+
+// audioName is the NAME attribute of an audio rendition. A name that
+// hlsdesc.QuotableName accepts is written as it is, because a quoted-string has
+// no escape and %q would double a backslash and escape what it calls
+// unprintable. Any other name is written with %q, which keeps it on one line
+// inside its quotes.
+func audioName(name string) string {
+	if hlsdesc.QuotableName(name) {
+		return `NAME="` + name + `"`
+	}
+	return fmt.Sprintf("NAME=%q", name)
 }
