@@ -79,8 +79,14 @@ _Avoid_: Static channel, archive
 Where a channel is in its lifecycle: Live (ingesting a live source), Static ingesting (downloading a bounded source), Transitioning (in the VOD transition), VOD, or VOD failed (ingest has stopped and the VOD transition failed, but can be retried).
 _Avoid_: State, status
 
+A Stopped channel (below) has no mode, since it has no runtime.
+
+**Stopped channel**:
+A channel the operator took offline: it has no runtime, so ingest, retention, refetch and conversion end and every public endpoint answers as for a channel that is not there, while its configuration and files stay and it is still listed. The operator's intent is stored as the channel's `Enabled` setting, so it stays stopped across a gateway restart, and an edit does not start it; the restart action does. A channel that is not running although its `Enabled` is true failed to start, and is not stopped.
+_Avoid_: Paused, disabled, offline (as a noun for the state)
+
 **Ingest hold**:
-A gateway-wide stop to fetching and writing segments while the data directory's filesystem is below the stop threshold, ended when free space is back to twice that threshold. It is not a channel mode: a held channel is still Live or Static ingesting, its stored content plays, and the hold itself deletes nothing. The VOD transition, a decrypt conversion and Export are not held.
+A gateway-wide stop to fetching and writing segments while the data directory's filesystem is below the stop threshold, ended when free space is back to twice that threshold. It is not a channel mode, and a held channel is not a Stopped channel: it is still Live or Static ingesting, its stored content plays, and the hold itself deletes nothing. The VOD transition, a decrypt conversion and Export are not held.
 _Avoid_: Pause (a playback session pauses), stopped channel, low-space mode
 
 **Export**:

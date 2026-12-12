@@ -488,10 +488,11 @@ credentials instead (`curl -u`), as in the examples below.
 | `GET` | `/admin/` | Admin SPA |
 | `GET` | `/admin/api/channels` | List all channels |
 | `POST` | `/admin/api/channels` | Create channel |
-| `PUT` | `/admin/api/channels/{channelID}` | Update channel config |
+| `PUT` | `/admin/api/channels/{channelID}` | Update channel config. A stopped channel stores the new config and stays stopped |
 | `DELETE` | `/admin/api/channels/{channelID}` | Stop and remove channel. Its data stays in `{data_dir}/{channelID}/` (a channel later created with the same explicit `id` resumes from it); `?purge=true` removes that data too, except Exports |
 | `GET` | `/admin/api/channels/{channelID}/status` | Real-time ingest progress, per-track breakdown, representation status and disk use |
-| `POST` | `/admin/api/channels/{channelID}/restart` | Stop and start a channel with its stored config (forces a re-scan and reconnect) |
+| `POST` | `/admin/api/channels/{channelID}/restart` | Stop and start a channel with its stored config (forces a re-scan and reconnect). On a stopped channel it starts it and stores `enabled: true`, so the channel comes back at the next gateway start; if the start fails the channel stays enabled but not running |
+| `POST` | `/admin/api/channels/{channelID}/stop` | Take a running channel offline: ingest, retention and refetch end and every public endpoint answers 404, while its settings and files stay. Stores `enabled: false`, so it stays down across a gateway restart (ADR-0018). 409 `channel_not_running` if it is not running, `wrong_mode` while it is transitioning to VOD, `export_active` while an Export is queued or running |
 | `POST` | `/admin/api/channels/{channelID}/transition-to-vod` | Trigger live→VOD transition |
 | `POST` | `/admin/api/channels/{channelID}/restore-to-live` | Bring a VOD channel back to live ingest |
 | `POST` | `/admin/api/channels/{channelID}/keys` | Add content keys for new KIDs to a DASH decrypt channel |
@@ -503,6 +504,20 @@ credentials instead (`curl -u`), as in the examples below.
 | `POST` | `/admin/api/exports/{exportID}/cancel` | Cancel a queued or running Export |
 | `DELETE` | `/admin/api/exports/{exportID}` | Delete an ended Export and its file (409 while it is active) |
 | `GET` | `/admin/api/exports/{exportID}/file` | Download a completed Export; supports `Range` |
+
+#### Stopped channels
+
+`stop` ends a channel's runtime and keeps everything else: its configuration
+stays in `channels.json` with `enabled: false`, its files stay on disk, it is
+still listed, and its disk use is still reported. Nothing runs for it, so there
+is no cleanup, trim, refetch or conversion, and the public endpoints answer as
+for a channel that does not exist (the player page says the channel was not
+found or has stopped). Its status has `running: false` and `stopped: true`;
+`actions` offers `restart`, which starts it. A channel that is not running but
+has `stopped: false` failed to start, or was never started this run. Editing a
+stopped channel stores the new settings and does not start it. An Export of it
+is refused, content keys are stored without starting it, and `restore-to-live`
+or a restart start it.
 
 #### Ingest Progress
 
