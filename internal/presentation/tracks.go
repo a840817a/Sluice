@@ -124,8 +124,8 @@ func TracksFromMPD(p *imdp.ParsedMPD) Tracks {
 		}
 	}
 	// A player may leave the renditions without a channel count out of its
-	// default choice, so they state one only when every rendition listed
-	// has one (as servesChannelConfigurations does for the DASH manifest).
+	// default choice, so none states one unless every rendition the master
+	// lists has a count derived from its configurations.
 	if allCounted(counts) {
 		for i, n := range counts {
 			pr.Renditions[i].Channels = strconv.Itoa(n)
