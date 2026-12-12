@@ -13,6 +13,7 @@ A stopped channel is offline, not frozen: its public endpoints answer 404 like a
 - Stop is refused for a channel that is not running (`channel_not_running`), in the VOD transition (`wrong_mode`; the claim and the removal of the runtime happen under the manager lock, so a manual transition cannot start in between) and with an Export queued or running (`export_active`, the check restore-to-live makes). The status offers `stop` in no other case.
 - Stop keeps Stop's lock discipline: the manager lock is held for the mode check, the one write of `channels.json` and the removal of the runtime, and released before the wait for the runtime's goroutines.
 - A stopped channel keeps its disk usage reported and its place in the list. Its Exports stay. Adding content keys stores them without starting it, and the next start fetches (ADR-0013).
+- The admin page shows a 停止 button on a card whose status offers `stop`, after a confirmation that says viewers cannot play the channel and that its settings and data are kept. A channel that is not running is tagged 已停止 when `stopped` is true and 未執行 otherwise; both stay in the one stopped group, pill and counter, and both keep 啟動, which is the restart action.
 - `channels.json` is unchanged. A file hand-edited to `enabled: false` is a stopped channel.
 - Metrics are as they were when a runtime ends; there is no per-channel up gauge.
 - Left out: stopping or starting many channels at once, a per-channel up metric, and scheduling a stop or a start. Each can be built on `stop` and `restart` without changing what they do.
