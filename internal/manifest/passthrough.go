@@ -55,11 +55,15 @@ func (p *passthrough) slot(raw string) gompeg.Descriptor {
 }
 
 // sourceDescriptors are the source descriptors of one AdaptationSet or
-// Representation, each as the raw element it is written as.
+// Representation, each as the raw element it is written as. descriptorsOf
+// fills the ContentProtection, Accessibility and Role elements; a writer that
+// states AudioChannelConfiguration and Label elements itself sets them after.
 type sourceDescriptors struct {
-	ContentProtections []string
-	Accessibility      []string
-	Roles              []string
+	ChannelConfigurations []string
+	Labels                []string
+	ContentProtections    []string
+	Accessibility         []string
+	Roles                 []string
 }
 
 // descriptorsOf spells the descriptors of an AdaptationSet (or, with no
@@ -100,9 +104,12 @@ func descriptorsOf(cps []imdp.ParsedContentProtection, accessibility []imdp.Acce
 }
 
 // InSchemaOrder returns the elements in the order the DASH schema puts them:
-// ContentProtection, then Accessibility, then Role.
+// AudioChannelConfiguration, then Label (as the served manifest orders them),
+// then ContentProtection, Accessibility and Role.
 func (d sourceDescriptors) InSchemaOrder() []string {
 	var out []string
+	out = append(out, d.ChannelConfigurations...)
+	out = append(out, d.Labels...)
 	out = append(out, d.ContentProtections...)
 	out = append(out, d.Accessibility...)
 	return append(out, d.Roles...)
@@ -140,9 +147,7 @@ func (p *passthrough) setPreamble(as *imdp.ParsedAdaptationSet, channelConfigura
 	if channelConfigurations {
 		raws = channelConfigurationElements(as.ChannelConfigurations)
 	}
-	for _, l := range as.Labels {
-		raws = append(raws, labelElement(l))
-	}
+	raws = append(raws, labelElements(as.Labels)...)
 	return p.roleSlots(raws)
 }
 
