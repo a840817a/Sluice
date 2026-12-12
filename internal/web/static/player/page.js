@@ -365,6 +365,10 @@ function handleSurfaceClick(e) {
 wrap.addEventListener('click', handleSurfaceClick);
 
 // ── Seek ──────────────────────────────────────────────────────────────────
+// The keyboard's seek steps, in seconds: the arrows, and the arrows with Shift.
+const SEEK_STEP = 10;
+const LONG_SEEK_STEP = 60;
+
 // total is what the toast reports: a run of taps adds its skips up.
 function seek(delta, total = delta) {
   if (!playback) return;
@@ -1031,8 +1035,10 @@ const shortcuts = createShortcuts({ now: () => performance.now() });
 
 const SHORTCUT_ACTIONS = {
   toggle() { togglePlay(); showControls(false); },
-  back() { seek(-10); showControls(false); },
-  forward() { seek(+10); showControls(false); },
+  back() { seek(-SEEK_STEP); showControls(false); },
+  forward() { seek(+SEEK_STEP); showControls(false); },
+  backLong() { seek(-LONG_SEEK_STEP); showControls(false); },
+  forwardLong() { seek(+LONG_SEEK_STEP); showControls(false); },
   louder() { changeVolume(+0.05); showControls(false); },
   quieter() { changeVolume(-0.05); showControls(false); },
   mute() { setMuted(!video.muted); showControls(false); },
