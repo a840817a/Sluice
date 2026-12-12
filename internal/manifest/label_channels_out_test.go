@@ -299,3 +299,43 @@ func TestLabelAttributesAreEscaped(t *testing.T) {
 		t.Errorf("Label after round trip = %+v, want %+v", got, want)
 	}
 }
+
+// The attributes of the descriptors a served set writes itself, an
+// AudioChannelConfiguration at the set and at a Representation, and the
+// Accessibility and Role beside them, are escaped: each reads back as the
+// origin wrote it.
+func TestDescriptorAttributesAreEscaped(t *testing.T) {
+	const (
+		id     = `a&b"c<d`
+		scheme = `urn:x?a=1&b="2"<3`
+		value  = `v&"<`
+	)
+	attrs := `id="a&amp;b&quot;c&lt;d" schemeIdUri="urn:x?a=1&amp;b=&quot;2&quot;&lt;3" value="v&amp;&quot;&lt;"`
+	raw := strings.Replace(labelOrigin, `<AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="6"/>`,
+		`<AudioChannelConfiguration `+attrs+`/>`, 1)
+	raw = strings.Replace(raw, `<AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="2"/>`,
+		`<AudioChannelConfiguration `+attrs+`/>`, 1)
+	raw = strings.Replace(raw, `<Accessibility schemeIdUri="urn:tva:metadata:cs:AudioPurposeCS:2007" value="1"/>`,
+		`<Accessibility `+attrs+`/>`, 1)
+	raw = strings.Replace(raw, `<Role schemeIdUri="urn:mpeg:dash:role:2011" value="commentary"/>`,
+		`<Role schemeIdUri="urn:x?a=1&amp;b=&quot;2&quot;&lt;3" value="v&amp;&quot;&lt;"/>`, 1)
+	xml := serveOrigin(t, raw, "v0", "a0", "a1", "a2", "t0")
+	back, err := imdp.Parse([]byte(xml))
+	if err != nil {
+		t.Fatalf("served MPD does not parse: %v\n%s", err, xml)
+	}
+	want := imdp.ChannelConfiguration{ID: id, SchemeIDURI: scheme, Value: value}
+	sets := back.Periods[0].AdaptationSets
+	if got := sets[1].ChannelConfigurations[0]; got != want {
+		t.Errorf("set configuration after round trip = %+v, want %+v", got, want)
+	}
+	if got := sets[2].Representations[1].ChannelConfigurations[0]; got != want {
+		t.Errorf("Representation configuration after round trip = %+v, want %+v", got, want)
+	}
+	if got := sets[1].Accessibility[0]; got != (imdp.Accessibility{ID: id, SchemeIDURI: scheme, Value: value}) {
+		t.Errorf("Accessibility after round trip = %+v", got)
+	}
+	if r := sets[1].Roles[0]; r.SchemeIDURI == nil || *r.SchemeIDURI != scheme || r.Value == nil || *r.Value != value {
+		t.Errorf("Role after round trip = %+v", r)
+	}
+}
