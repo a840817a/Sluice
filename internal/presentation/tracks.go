@@ -150,7 +150,7 @@ func allCounted(counts []int) bool {
 // quoted-string can hold it, else its language, else the Representation's id.
 func dashRenditionName(as *imdp.ParsedAdaptationSet, rep *imdp.ParsedRepresentation) string {
 	if len(as.Labels) > 0 {
-		if text := strings.TrimSpace(as.Labels[0].Text); quotable(text) {
+		if text := strings.TrimSpace(as.Labels[0].Text); hlsdesc.QuotableName(text) {
 			return text
 		}
 	}

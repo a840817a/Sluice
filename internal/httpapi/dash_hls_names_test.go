@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"strings"
 	"sync/atomic"
@@ -179,5 +180,75 @@ func TestDASHSourceLabelWhiteSpaceIsTrimmedOnlyInTheMaster(t *testing.T) {
 	})
 	if got := f.servedTracks(id)["p0"][1].Labels; len(got) != 1 || got[0] != "|"+raw {
 		t.Errorf("served Labels = %q, want the origin's text %q", got, "|"+raw)
+	}
+}
+
+// outsideQuotes is line with the text of its quoted strings (and the escapes
+// in them) left out, so what is left is the attribute list itself.
+func outsideQuotes(line string) string {
+	var b strings.Builder
+	in := false
+	for i := 0; i < len(line); i++ {
+		switch c := line[i]; {
+		case in && c == '\\':
+			i++
+		case c == '"':
+			in = !in
+			b.WriteByte(c)
+		case !in:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+// A lang the origin writes with a line break or a quote, and no Label, is a
+// NAME that must not break the master: every line stays a tag or a URI.
+func TestDASHSourceHostileLangKeepsTheMasterIntact(t *testing.T) {
+	raw, err := os.ReadFile("../../testdata/tracks/dash/manifest.mpd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, lang := range map[string]string{
+		"line break": `lang="ja&#10;#EXT-X-ENDLIST"`,
+		"quote":      `lang='ja",URI="x'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			mpd := strings.Replace(string(raw), `lang="ja"`, lang, 1)
+			mpd = strings.Replace(mpd, "<Label>Japanese</Label>\n\t\t\t<Representation id=\"3\"", "<Representation id=\"3\"", 1)
+			files := http.FileServer(http.Dir("../../testdata/tracks/dash"))
+			mux := http.NewServeMux()
+			mux.HandleFunc("/manifest.mpd", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, mpd) })
+			mux.Handle("/", files)
+			origin := httptest.NewServer(mux)
+			t.Cleanup(origin.Close)
+
+			f := newFixture(t, withDataDir(t.TempDir()),
+				withConfig(func(c *config.Config) {
+					c.Worker = config.WorkerConfig{FetchWorkers: 2, MaxRetriesStatic: 2}
+				}),
+				withStoredChannel("hostile", ch.Config{SourceURL: origin.URL + "/manifest.mpd", Enabled: true}))
+			f.waitVODReady("hostile")
+			code, body := f.get("/v1/channels/hostile/master.m3u8")
+			if code != http.StatusOK {
+				t.Fatalf("master: %d %s", code, body)
+			}
+			media := 0
+			for _, line := range strings.Split(strings.TrimSuffix(string(body), "\n"), "\n") {
+				switch {
+				case strings.HasPrefix(line, "#EXT-X-MEDIA:"):
+					media++
+					if strings.Count(outsideQuotes(line), ",URI=") != 1 {
+						t.Errorf("the line has more than one URI: %q", line)
+					}
+				case strings.HasPrefix(line, "#EXT"), strings.HasPrefix(line, "http://"):
+				default:
+					t.Errorf("stray line %q in\n%s", line, body)
+				}
+			}
+			if media != 3 {
+				t.Errorf("%d EXT-X-MEDIA lines, want 3:\n%s", media, body)
+			}
+		})
 	}
 }

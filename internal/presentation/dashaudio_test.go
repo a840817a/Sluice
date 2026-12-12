@@ -76,43 +76,6 @@ func TestAudioChannelCountOrder(t *testing.T) {
 	}
 }
 
-func TestQuotable(t *testing.T) {
-	for name, tc := range map[string]struct {
-		s    string
-		want bool
-	}{
-		"plain":               {"English", true},
-		"parentheses":         {"English (UK)", true},
-		"full-width brackets": {"日本語（解説）", true},
-		"padded":              {" padded ", true},
-		"backslash":           {`back\slash`, true},
-		"ideographic space":   {"日本語\u3000解説", true},
-		"no-break space":      {"a\u00a0b", true},
-		"zero-width space":    {"zero\u200bwidth", true},
-		"zwj emoji sequence":  {"\U0001F468\u200d\U0001F469\u200d\U0001F467", true},
-		"rtl mark":            {"a\u200fb", true},
-		"ltr mark":            {"a\u200eb", true},
-		"comma and equals":    {"x,CHANNELS=9", true},
-		"8 KB":                {strings.Repeat("x", 8<<10), true},
-		"quote":               {`say "hi"`, false},
-		"LF":                  {"two\nlines", false},
-		"CR":                  {"two\rlines", false},
-		"TAB":                 {"tab\there", false},
-		"BEL":                 {"bell\a", false},
-		"NUL":                 {"nul\x00", false},
-		"DEL":                 {"del\x7f", false},
-		"NEL":                 {"c1\u0085", false},
-		"line separator":      {"a\u2028b", false},
-		"paragraph separator": {"a\u2029b", false},
-		"invalid UTF-8":       {"bad\xffutf8", false},
-		"empty":               {"", false},
-	} {
-		if got := quotable(tc.s); got != tc.want {
-			t.Errorf("%s: quotable(%q) = %v, want %v", name, tc.s, got, tc.want)
-		}
-	}
-}
-
 const cfg23003 = "urn:mpeg:dash:23003:3:audio_channel_configuration:2011"
 
 // audioSet is an audio AdaptationSet of one Representation.
@@ -348,5 +311,55 @@ func TestHLSMasterPassthroughUnchanged(t *testing.T) {
 	want := `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Eng",LANGUAGE="en",CHANNELS="2",DEFAULT=YES,AUTOSELECT=YES,URI="http://gw/v1/channels/ch/media/a0.m3u8"` + "\n"
 	if !strings.Contains(got, want) {
 		t.Errorf("master = %s", got)
+	}
+}
+
+// outsideQuotes is line with the text of its quoted strings (and the escapes
+// in them) left out, so what is left is the attribute list itself.
+func outsideQuotes(line string) string {
+	var b strings.Builder
+	in := false
+	for i := 0; i < len(line); i++ {
+		switch c := line[i]; {
+		case in && c == '\\':
+			i++
+		case c == '"':
+			in = !in
+			b.WriteByte(c)
+		case !in:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+// An origin's lang or id, used as NAME when there is no Label, cannot break
+// the master: every line is a tag or a URI, and each rendition has one line.
+func TestMasterLinesSurviveHostileFallbackNames(t *testing.T) {
+	for name, set := range map[string]*imdp.ParsedAdaptationSet{
+		"lang with LF":    audioSet("en\n#EXT-X-ENDLIST", "a0", nil, nil, nil),
+		"lang with quote": audioSet(`en",URI="x`, "a0", nil, nil, nil),
+		"id with LF":      audioSet("", "a\n#EXT-X-ENDLIST", nil, nil, nil),
+		"id with quote":   audioSet("", `a",URI="x`, nil, nil, nil),
+		"label with LF":   audioSet("en", "a0", []string{"x\n#EXT-X-ENDLIST"}, nil, nil),
+	} {
+		tr := tracksOf(set)
+		got := master(tr)
+		media := 0
+		for _, line := range strings.Split(strings.TrimSuffix(got, "\n"), "\n") {
+			switch {
+			case strings.HasPrefix(line, "#EXT-X-MEDIA:"):
+				media++
+				if strings.Count(outsideQuotes(line), ",URI=") != 1 {
+					t.Errorf("%s: the line has more than one URI: %q", name, line)
+				}
+			case strings.HasPrefix(line, "#EXTM3U"), strings.HasPrefix(line, "#EXT-X-VERSION"), strings.HasPrefix(line, "#EXT-X-STREAM-INF:"), strings.HasPrefix(line, "http://gw/"):
+			default:
+				t.Errorf("%s: stray line %q in\n%s", name, line, got)
+			}
+		}
+		if media != len(tr.Renditions) {
+			t.Errorf("%s: %d EXT-X-MEDIA lines for %d renditions:\n%s", name, media, len(tr.Renditions), got)
+		}
 	}
 }
