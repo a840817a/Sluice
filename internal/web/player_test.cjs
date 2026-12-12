@@ -506,7 +506,7 @@ function eventTarget() {
 
 async function pageHarness(t, {
   health = { title: 'Channel One', running: true, manifest_url: '/v1/channels/c1/manifest.m3u8', drm: { playready: false, widevine: false } },
-  healthFails = false, supported = true, pip = false, real = false, deferStart = false, refusePlay = false,
+  healthFails = false, supported = true, pip = false, real = false, deferStart = false, refusePlay = false, liveSource = false,
   storage = mapStorage(), textTracks = () => [], audioTracks = () => [],
 } = {}) {
   const { SourceUnavailable } = await playbackModule, timeline = await timelineModule;
@@ -634,7 +634,7 @@ async function pageHarness(t, {
   let laterHealth;
   const answerHealth = h => { laterHealth = h; };
   const shaka = { polyfill: { installAll() {} },
-    Player: class extends Player { static isBrowserSupported() { return supported; } constructor() { super(); players.push(this); this.textTracks = textTracks(); this.audioTracks = audioTracks(); } } };
+    Player: class extends Player { static isBrowserSupported() { return supported; } constructor() { super(); this.live = liveSource; players.push(this); this.textTracks = textTracks(); this.audioTracks = audioTracks(); } } };
   const navigator = { mediaSession: { handlers: {}, setActionHandler(action, fn) { this.handlers[action] = fn; } } };
   const location = { pathname: '/player/c1', reloads: 0, reload() { this.reloads++; } };
   domHarness('player/page.js', {
@@ -1014,8 +1014,10 @@ test('the shortcuts name their action, and leave keys with Ctrl, Meta or Alt to 
     for (const mod of ['ctrlKey', 'metaKey', 'altKey']) {
       assert.equal(shortcuts.read(keydown(key, { [mod]: true }), noFocus), null, `${mod}+${key}`);
     }
-    // Shift only picks the capital letter.
-    assert.equal(shortcuts.read(keydown(key, { shiftKey: true }), noFocus).action, action);
+    // Shift only picks the capital letter, except on the arrows: see the long seeks below.
+    if (!key.startsWith('ArrowL') && !key.startsWith('ArrowR')) {
+      assert.equal(shortcuts.read(keydown(key, { shiftKey: true }), noFocus).action, action);
+    }
   }
   for (let digit = 0; digit <= 9; digit++) {
     assert.deepEqual(shortcuts.read(keydown(String(digit)), noFocus), { action: 'seekTo', value: digit, run: true });
@@ -1024,6 +1026,48 @@ test('the shortcuts name their action, and leave keys with Ctrl, Meta or Alt to 
   for (const key of ['Home', 'End', 'Enter', 'Tab', 'x', 'F5', '10', '/', ':', undefined]) {
     assert.equal(shortcuts.read(keydown(key), noFocus), null, String(key));
   }
+});
+
+test('Shift with a left or right arrow picks the long seek, and only Shift does', async () => {
+  const { createShortcuts } = await keysModule;
+  const shortcuts = createShortcuts({ now: () => 0 });
+  const action = (key, mods) => shortcuts.read(keydown(key, mods), noFocus)?.action ?? null;
+  assert.equal(action('ArrowLeft', { shiftKey: true }), 'backLong');
+  assert.equal(action('ArrowRight', { shiftKey: true }), 'forwardLong');
+  assert.equal(action('ArrowLeft'), 'back');
+  assert.equal(action('ArrowRight'), 'forward');
+  // Up and down keep the volume, and J and L stay the plain seek in either case.
+  assert.equal(action('ArrowUp', { shiftKey: true }), 'louder');
+  assert.equal(action('ArrowDown', { shiftKey: true }), 'quieter');
+  assert.equal(action('J', { shiftKey: true }), 'back');
+  assert.equal(action('L', { shiftKey: true }), 'forward');
+  // Ctrl, Alt and Meta leave the arrows to the browser, with Shift or without.
+  for (const key of ['ArrowLeft', 'ArrowRight']) {
+    for (const mod of ['ctrlKey', 'altKey', 'metaKey']) {
+      assert.equal(action(key, { [mod]: true }), null, `${mod}+${key}`);
+      assert.equal(action(key, { [mod]: true, shiftKey: true }), null, `${mod}+Shift+${key}`);
+    }
+  }
+});
+
+test('a held Shift arrow is paced like the plain one, and the long seek keeps the rules of the focus', async () => {
+  const { createShortcuts, HELD_SEEK_INTERVAL } = await keysModule;
+  let now = 1000;
+  const shortcuts = createShortcuts({ now: () => now });
+  for (const key of ['ArrowRight', 'ArrowLeft']) {
+    const runs = repeat => shortcuts.read(keydown(key, { repeat, shiftKey: true }), noFocus).run;
+    assert.equal(runs(false), true);
+    now += HELD_SEEK_INTERVAL - 1; assert.equal(runs(true), false, key);
+    now += 1; assert.equal(runs(true), true, key);
+    now += HELD_SEEK_INTERVAL;
+  }
+  const taken = (key, focus) => shortcuts.read(keydown(key, { shiftKey: true }), { ...noFocus, ...focus }) !== null;
+  for (const focus of [{ tag: 'TEXTAREA' }, { tag: 'SELECT' }, { tag: 'INPUT', type: 'text' }, { editable: true },
+    { tag: 'INPUT', type: 'range', tabbed: true }]) {
+    assert.equal(taken('ArrowRight', focus), false, JSON.stringify(focus));
+  }
+  assert.equal(taken('ArrowRight', { tag: 'INPUT', type: 'range' }), true);
+  assert.equal(taken('ArrowLeft', { tag: 'BUTTON', tabbed: true }), true);
 });
 
 test('a control keeps its keys only when the viewer walked to it with Tab', async () => {
@@ -1119,6 +1163,62 @@ test('the page runs each shortcut once and keeps the key from the browser', asyn
   live.shakaPlayer.range = { start: 300, end: 420 };
   assert.deepEqual(live.press('5').did, ['seek 310', 'controls shown']);
   assert.deepEqual(live.playback.seeks(), [360]);
+});
+
+test('Shift with the left and right arrows seeks 60 seconds, shows it, and plain arrows keep their 10', async t => {
+  const page = await keyboardPage(t);
+  const toast = () => page.el('seek-toast').textContent;
+  assert.deepEqual(page.press('ArrowRight', { shiftKey: true }), { did: ['seek 60', 'controls shown'], prevented: true });
+  assert.equal(toast(), '快轉 60 秒');
+  assert.deepEqual(page.press('ArrowLeft', { shiftKey: true }), { did: ['seek -60', 'controls shown'], prevented: true });
+  assert.equal(toast(), '倒退 60 秒');
+  assert.deepEqual(page.press('ArrowRight'), { did: ['seek 10', 'controls shown'], prevented: true });
+  assert.equal(toast(), '快轉 10 秒');
+  assert.deepEqual(page.press('ArrowLeft'), { did: ['seek -10', 'controls shown'], prevented: true });
+  assert.equal(toast(), '倒退 10 秒');
+  // Ctrl, Alt and Meta are the browser's whatever Shift does.
+  for (const mod of ['ctrlKey', 'altKey', 'metaKey']) {
+    for (const shiftKey of [false, true]) {
+      for (const key of ['ArrowLeft', 'ArrowRight']) {
+        assert.deepEqual(page.press(key, { [mod]: true, shiftKey }), { did: [], prevented: false }, `${mod} ${shiftKey} ${key}`);
+      }
+    }
+  }
+  // A held key repeats at the plain arrows' pace, and the volume keys ignore Shift.
+  assert.deepEqual(page.press('ArrowRight', { shiftKey: true, repeat: true }), { did: [], prevented: true });
+  page.clock.advance(200);
+  assert.deepEqual(page.press('ArrowRight', { shiftKey: true, repeat: true }), { did: ['seek 60', 'controls shown'], prevented: true });
+  assert.deepEqual(page.press('ArrowUp', { shiftKey: true }).did, ['volume 0.05', 'controls shown']);
+  // A menu that took the key, and text being edited, keep it from the long seek too.
+  assert.deepEqual(page.press('ArrowRight', { shiftKey: true, prevented: true }), { did: [], prevented: false });
+  const field = page.document.createElement('input');
+  field.type = 'text';
+  assert.deepEqual(page.press('ArrowLeft', { shiftKey: true, target: field }), { did: [], prevented: false });
+  const slider = page.document.createElement('input');
+  slider.type = 'range';
+  assert.deepEqual(page.press('ArrowLeft', { shiftKey: true, target: slider }).did, ['seek -60', 'controls shown']);
+});
+
+// The real playback on the fake Shaka: where a seek of the arrows lands.
+async function arrowLanding(t, { live, at, key, shiftKey = false }) {
+  const pg = await pageHarness(t, { real: true, liveSource: live });
+  pg.shakaPlayer.range = { start: 300, end: 400 };
+  pg.video.duration = 200;
+  pg.video.currentTime = at;
+  pg.fire(pg.el('wrap'), 'keydown', { ...keydown(key, { shiftKey }) });
+  return pg.video.currentTime;
+}
+
+test('the long seek stops at the start and the end of what can be played, live and VOD', async t => {
+  assert.equal(await arrowLanding(t, { live: false, at: 50, key: 'ArrowRight', shiftKey: true }), 110);
+  assert.equal(await arrowLanding(t, { live: false, at: 50, key: 'ArrowLeft', shiftKey: true }), 0);
+  assert.equal(await arrowLanding(t, { live: false, at: 170, key: 'ArrowRight', shiftKey: true }), 200);
+  assert.equal(await arrowLanding(t, { live: false, at: 170, key: 'ArrowRight' }), 180);
+  assert.equal(await arrowLanding(t, { live: false, at: 5, key: 'ArrowLeft' }), 0);
+  assert.equal(await arrowLanding(t, { live: true, at: 340, key: 'ArrowLeft', shiftKey: true }), 300);
+  assert.equal(await arrowLanding(t, { live: true, at: 320, key: 'ArrowRight', shiftKey: true }), 380);
+  assert.equal(await arrowLanding(t, { live: true, at: 350, key: 'ArrowRight', shiftKey: true }), 399.5);
+  assert.equal(await arrowLanding(t, { live: true, at: 380, key: 'ArrowRight' }), 390);
 });
 
 test('Space after a mouse click on a control pauses; after Tab it is the control\'s', async t => {
@@ -1238,8 +1338,8 @@ test('the markup names every control before any script runs, and marks what is a
     names[id] = [label[1], title[1]];
   }
   assert.deepEqual(names, {
-    'btn-play': ['播放', '播放 (Space / K)'], 'btn-back': ['倒退 10 秒', '倒退 10 秒 (← / J)'],
-    'btn-fwd': ['快轉 10 秒', '快轉 10 秒 (→ / L)'], 'btn-live': ['直播中', '直播中'],
+    'btn-play': ['播放', '播放 (Space / K)'], 'btn-back': ['倒退 10 秒', '倒退 10 秒 (← / J)，倒退 60 秒 (Shift+←)'],
+    'btn-fwd': ['快轉 10 秒', '快轉 10 秒 (→ / L)，快轉 60 秒 (Shift+→)'], 'btn-live': ['直播中', '直播中'],
     'btn-mute': ['靜音', '靜音 (M)'], 'trk-btn': ['字幕與音軌', '字幕與音軌'], 'qual-btn': ['畫質選單', '畫質'],
     'btn-pip': ['子母畫面', '子母畫面 (I)'], 'btn-fs': ['全螢幕', '全螢幕 (F)'],
   });

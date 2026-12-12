@@ -10,8 +10,10 @@ const ACTIONS = {
   arrowup: 'louder', arrowdown: 'quieter',
   m: 'mute', f: 'fullscreen', i: 'pip', c: 'subtitles', escape: 'closeMenu',
 };
+// Shift turns the left and right arrows into the long seeks.
+const LONG_ACTIONS = { arrowleft: 'backLong', arrowright: 'forwardLong' };
 const ARROWS = new Set(['arrowleft', 'arrowright', 'arrowup', 'arrowdown']);
-const SEEKS = new Set(['back', 'forward']);
+const SEEKS = new Set(['back', 'forward', 'backLong', 'forwardLong']);
 const VOLUME = new Set(['louder', 'quieter']);
 
 // focusKeepsKey reports whether the focused control gets this key instead of
@@ -39,7 +41,7 @@ export function createShortcuts({ now }) {
       if (typeof e.key !== 'string' || e.ctrlKey || e.metaKey || e.altKey) return null;
       const key = e.key.toLowerCase();
       const digit = key.length === 1 && key >= '0' && key <= '9';
-      const action = digit ? 'seekTo' : ACTIONS[key];
+      const action = digit ? 'seekTo' : (e.shiftKey && LONG_ACTIONS[key]) || ACTIONS[key];
       if (!action || focusKeepsKey(focus, key)) return null;
       const hit = { action, value: digit ? Number(key) : null, run: true };
       // Held down, a seek key keeps seeking at a pace the viewer can stop in
