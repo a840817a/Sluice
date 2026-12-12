@@ -516,11 +516,12 @@ func (m *Manager) awaitStaticIngestComplete(rt *channelRuntime) {
 // The runtime is removed from the map first, so nothing new can find it while it
 // is winding down.
 //
-// No production code calls Stop: the gateway stops one channel only to restart
-// or delete it (restartWithConfig, Restart, Delete call stop directly), and all
-// of them at shutdown (StopAll). It is kept on purpose for tests, which stop a
-// single channel and leave its config in place, including those that race a
-// stop against other operations. deadcode lists it; that is expected.
+// Nothing in production calls Stop. The operator's stop is StopChannel, which
+// also stores that the channel is not to run; Stop leaves the stored
+// configuration alone, and tests use it to stop a single channel and leave
+// its config in place, including those that race a stop against other
+// operations. The restarts and Delete call stop directly. deadcode lists
+// Stop; that is expected.
 func (m *Manager) Stop(id string) error {
 	op, err := m.admit(id, opStop)
 	if err != nil {
@@ -528,6 +529,50 @@ func (m *Manager) Stop(id string) error {
 	}
 	defer op.end()
 	return m.stop(id)
+}
+
+// StopChannel is the operator's stop: the channel's runtime ends as Stop ends
+// it, with everything on disk kept, and the store says the channel is not to
+// run (Enabled false), so it stays down across a gateway restart until
+// Restart starts it. Both happen or neither.
+//
+// The refusals are checked, and the new intent written, while the runtime is
+// still registered, under the manager's write lock. A refused or failed stop
+// therefore leaves the channel serving, and nothing can claim a manual VOD
+// transition (TransitionToVOD holds the read lock) between the mode check
+// and the removal. The write is the only I/O under that lock; the wait for
+// the runtime's goroutines, which can be long, is outside it as in Stop.
+// An Export is refused by admission, under the operation lock every Export's
+// start also takes.
+func (m *Manager) StopChannel(id string) error {
+	op, err := m.admit(id, opStopChannel)
+	if err != nil {
+		return err
+	}
+	defer op.end()
+	if _, ok := m.store.Get(id); !ok {
+		return ErrChannelNotFound
+	}
+
+	m.mu.Lock()
+	rt, ok := m.runtimes[id]
+	if !ok {
+		m.mu.Unlock()
+		return ErrChannelNotRunning
+	}
+	if mode := rt.Mode(); mode == ModeTransitioning {
+		m.mu.Unlock()
+		return fmt.Errorf("%w: channel %q is %s", ErrWrongMode, id, mode)
+	}
+	if _, err := m.store.Update(id, func(c *Config) { c.Enabled = false }); err != nil {
+		m.mu.Unlock()
+		return fmt.Errorf("store error: %w", err)
+	}
+	delete(m.runtimes, id)
+	m.mu.Unlock()
+
+	m.wind(id, rt)
+	return nil
 }
 
 // stop is Stop with id's operation lock already held.
@@ -541,11 +586,18 @@ func (m *Manager) stop(id string) error {
 	delete(m.runtimes, id)
 	m.mu.Unlock()
 
+	m.wind(id, rt)
+	return nil
+}
+
+// wind ends a runtime that has left the map: it cancels it, joins every
+// goroutine it counted and closes its stores. Neither the manager lock nor
+// the channel's config lock is held, since the wait can be long.
+func (m *Manager) wind(id string, rt *channelRuntime) {
 	rt.cancel()
 	rt.wg.Wait()
 	rt.closeStores()
 	slog.Info("channel stopped", "id", id)
-	return nil
 }
 
 // closeStores stops the runtime's key cache writing to disk. It runs after

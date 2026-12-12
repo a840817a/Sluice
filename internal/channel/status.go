@@ -21,7 +21,8 @@ type ChannelInfo struct {
 	Status ChannelStatus `json:"status"`
 	// RestartFields lists the fields an edit would restart the channel to
 	// apply, in the mode it is running in. None when it is not running: an
-	// edit then starts it anyway.
+	// edit then starts it anyway, unless the operator stopped it, when an edit
+	// only stores the settings.
 	RestartFields []string `json:"restart_fields,omitempty"`
 }
 
@@ -33,6 +34,7 @@ func (m *Manager) info(id string, cfg Config, rt *channelRuntime) ChannelInfo {
 		st = buildStatus(rt)
 		st.IngestHold = m.ingestHold(rt)
 	}
+	st.Stopped = !cfg.Enabled
 	st.Export = m.latestExport(id)
 	if f, ok := m.usage.Figures(id); ok {
 		st.Disk = &DiskStats{DataBytes: f.Data, ExportBytes: f.Export}
@@ -129,11 +131,15 @@ func (m *Manager) Channel(id string) (ChannelInfo, bool) {
 
 // ChannelStatus is a JSON-serialisable snapshot of a channel.
 type ChannelStatus struct {
-	ID        string        `json:"id"`
-	SourceURL string        `json:"source_url"`
-	Running   bool          `json:"running"`
-	Mode      string        `json:"mode"`
-	Periods   []PeriodStats `json:"periods"`
+	ID        string `json:"id"`
+	SourceURL string `json:"source_url"`
+	Running   bool   `json:"running"`
+	// Stopped is the operator's stop: the channel's stored configuration says
+	// it is not to run. A channel that is neither running nor stopped failed
+	// to start.
+	Stopped bool          `json:"stopped"`
+	Mode    string        `json:"mode"`
+	Periods []PeriodStats `json:"periods"`
 	// Progress is what the channel has ingested since it was last started.
 	// Absent for a channel that is not running.
 	Progress *ProgressStats `json:"progress,omitempty"`

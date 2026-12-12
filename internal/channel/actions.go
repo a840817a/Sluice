@@ -8,6 +8,9 @@ const (
 	// ActionRestart stops and starts the channel; on a stopped channel it
 	// starts it.
 	ActionRestart Action = "restart"
+	// ActionStop takes a running channel offline and keeps its settings and
+	// data; ActionRestart starts it again.
+	ActionStop Action = "stop"
 	// ActionTransitionToVOD starts the VOD transition by hand, or retries a
 	// failed one.
 	ActionTransitionToVOD Action = "transition_to_vod"
@@ -25,11 +28,14 @@ const (
 // the channel is queued or running, which refuses anything that restarts it.
 //
 // Each rule is the check of the operation it names: Restart, TransitionToVOD
-// (modeTransitions), RestoreToLive, Preflight/StartExport, AddContentKeys.
+// (modeTransitions), RestoreToLive, StopChannel, Preflight/StartExport, AddContentKeys.
 func allowedActions(cfg Config, rt *channelRuntime, busy bool) []Action {
 	actions := []Action{}
 	if !busy {
 		actions = append(actions, ActionRestart)
+	}
+	if rt != nil && rt.Mode() != ModeTransitioning && !busy {
+		actions = append(actions, ActionStop)
 	}
 	if rt != nil && allowedFrom(modeTransitions[transitionClaimManual].from, rt.Mode()) {
 		actions = append(actions, ActionTransitionToVOD)

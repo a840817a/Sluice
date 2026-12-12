@@ -14,6 +14,7 @@ import (
 func TestAllowedActions(t *testing.T) {
 	const (
 		restart = ActionRestart
+		stop    = ActionStop
 		toVOD   = ActionTransitionToVOD
 		restore = ActionRestoreToLive
 		export  = ActionExport
@@ -36,16 +37,16 @@ func TestAllowedActions(t *testing.T) {
 		{"stopped VOD channel", vodCfg, true, 0, false, false, []Action{restart, restore}},
 		{"stopped VOD channel, export active", vodCfg, true, 0, false, true, []Action{}},
 		{"stopped DASH decrypt", decrypt, true, 0, false, false, []Action{restart, keys}},
-		{"live", Config{}, false, ModeLive, false, false, []Action{restart, toVOD}},
-		{"live DASH decrypt", decrypt, false, ModeLive, false, false, []Action{restart, toVOD, keys}},
-		{"static_ingesting", Config{}, false, ModeStaticIngesting, false, false, []Action{restart, toVOD}},
+		{"live", Config{}, false, ModeLive, false, false, []Action{restart, stop, toVOD}},
+		{"live DASH decrypt", decrypt, false, ModeLive, false, false, []Action{restart, stop, toVOD, keys}},
+		{"static_ingesting", Config{}, false, ModeStaticIngesting, false, false, []Action{restart, stop, toVOD}},
 		{"transitioning", Config{}, false, ModeTransitioning, false, false, []Action{restart}},
-		{"vod_failed", Config{}, false, ModeVODFailed, false, false, []Action{restart, toVOD}},
-		{"vod", vodCfg, false, ModeVOD, false, false, []Action{restart, restore, export}},
+		{"vod_failed", Config{}, false, ModeVODFailed, false, false, []Action{restart, stop, toVOD}},
+		{"vod", vodCfg, false, ModeVOD, false, false, []Action{restart, stop, restore, export}},
 		{"vod, export active", vodCfg, false, ModeVOD, false, true, []Action{export}},
-		{"vod DASH decrypt", Config{IsVOD: true, KeyMode: KeyModeDecrypt}, false, ModeVOD, false, false, []Action{restart, restore, export, keys}},
-		{"vod without its index", vodCfg, false, ModeVOD, true, false, []Action{restart, restore}},
-		{"HLS decrypt takes no keys", Config{SourceType: SourceHLS, KeyMode: KeyModeDecrypt}, false, ModeLive, false, false, []Action{restart, toVOD}},
+		{"vod DASH decrypt", Config{IsVOD: true, KeyMode: KeyModeDecrypt}, false, ModeVOD, false, false, []Action{restart, stop, restore, export, keys}},
+		{"vod without its index", vodCfg, false, ModeVOD, true, false, []Action{restart, stop, restore}},
+		{"HLS decrypt takes no keys", Config{SourceType: SourceHLS, KeyMode: KeyModeDecrypt}, false, ModeLive, false, false, []Action{restart, stop, toVOD}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var rt *channelRuntime

@@ -4,6 +4,7 @@
     "export",
     "restart",
     "restore_to_live",
+    "stop",
     "transition_to_vod"
   ],
   "endpoints": [
@@ -54,6 +55,11 @@
     {
       "method": "POST",
       "path": "/admin/api/channels/{channelID}/restore-to-live",
+      "response": "modeResponse"
+    },
+    {
+      "method": "POST",
+      "path": "/admin/api/channels/{channelID}/stop",
       "response": "modeResponse"
     },
     {
@@ -384,6 +390,7 @@
       "running": "bool",
       "source_status": "SourceStatus",
       "source_url": "string",
+      "stopped": "bool",
       "tracks": "[]TrackStats",
       "vod_warnings": "[]string"
     },
