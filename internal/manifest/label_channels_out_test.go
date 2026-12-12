@@ -18,8 +18,9 @@ const (
 
 // labelOrigin has a set of every kind: video with no Label, an audio set with
 // three Labels, a Role, an Accessibility and two configurations at the set,
-// an audio set whose second Representation alone states a configuration, and
-// a text set.
+// an audio set whose Representations state a configuration each, and a text
+// set. Every audio Representation has a configuration, which the manifest
+// serves only then (channels_all_test.go).
 const labelOrigin = `<?xml version="1.0" encoding="utf-8"?>
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT6S" minBufferTime="PT2S" profiles="urn:mpeg:dash:profile:isoff-live:2011">
   <Period id="p0">
@@ -42,6 +43,7 @@ const labelOrigin = `<?xml version="1.0" encoding="utf-8"?>
     </AdaptationSet>
     <AdaptationSet mimeType="audio/mp4" contentType="audio" lang="en">
       <Representation id="a1" codecs="mp4a.40.2" bandwidth="64000">
+        <AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="1"/>
         <SegmentTemplate timescale="1000" duration="2000" initialization="b/init.mp4" media="b/$Number$.m4s" startNumber="1"/>
       </Representation>
       <Representation id="a2" codecs="mp4a.40.2" bandwidth="128000">
@@ -159,17 +161,16 @@ func TestLabelsAndChannelConfigurationsAreServed(t *testing.T) {
 	if !reflect.DeepEqual(sets[1].ChannelConfigurations, wantCC) {
 		t.Errorf("audio set configurations after round trip = %+v, want %+v", sets[1].ChannelConfigurations, wantCC)
 	}
-	// The second set's configuration is a Representation's: a2 has it, a1
-	// does not, and the set has none.
+	// The second set's configurations are its Representations': a1 and a2
+	// each state their own, and the set has none.
 	if len(sets[2].ChannelConfigurations) != 0 {
-		t.Errorf("a set gained the configuration of its Representation a2: %+v", sets[2].ChannelConfigurations)
+		t.Errorf("a set gained the configuration of its Representations: %+v", sets[2].ChannelConfigurations)
 	}
-	if got := sets[2].Representations[0].ChannelConfigurations; len(got) != 0 {
-		t.Errorf("a1 gained %+v", got)
-	}
-	want := []imdp.ChannelConfiguration{{SchemeIDURI: "urn:mpeg:dash:23003:3:audio_channel_configuration:2011", Value: "2"}}
-	if got := sets[2].Representations[1].ChannelConfigurations; !reflect.DeepEqual(got, want) {
-		t.Errorf("a2 configurations after round trip = %+v, want %+v", got, want)
+	for i, value := range []string{"1", "2"} {
+		want := []imdp.ChannelConfiguration{{SchemeIDURI: "urn:mpeg:dash:23003:3:audio_channel_configuration:2011", Value: value}}
+		if got := sets[2].Representations[i].ChannelConfigurations; !reflect.DeepEqual(got, want) {
+			t.Errorf("Representation %d configurations after round trip = %+v, want %+v", i, got, want)
+		}
 	}
 }
 
@@ -207,9 +208,10 @@ func TestLabelsAndChannelConfigurationsAreInSchemaOrder(t *testing.T) {
 // Representations say what the origin said about each.
 func TestDroppedRepresentationTakesItsConfigurationWithIt(t *testing.T) {
 	raw := strings.Replace(labelOrigin, `<Representation id="a1" codecs="mp4a.40.2" bandwidth="64000">
+        <AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="1"/>
         <SegmentTemplate timescale="1000" duration="2000" initialization="b/init.mp4" media="b/$Number$.m4s" startNumber="1"/>
       </Representation>`, `<Representation id="a1" codecs="mp4a.40.2" bandwidth="64000">
-        <AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="1"/>
+        <AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="9"/>
         <SegmentBase indexRange="0-1"/>
       </Representation>`, 1)
 	if raw == labelOrigin {
@@ -219,7 +221,7 @@ func TestDroppedRepresentationTakesItsConfigurationWithIt(t *testing.T) {
 	// left out. a2 stays.
 	xml := serveOrigin(t, raw, "v0", "a0", "a2", "t0")
 	set := asBlock(t, xml, "a2")
-	if strings.Contains(set, `id="a1"`) || strings.Contains(set, `value="1"`) {
+	if strings.Contains(set, `id="a1"`) || strings.Contains(set, `value="9"`) {
 		t.Errorf("the dropped Representation's configuration is still served:\n%s", set)
 	}
 	if got := strings.Count(set, "<AudioChannelConfiguration"); got != 1 || !strings.Contains(set, `value="2"`) {
@@ -228,7 +230,8 @@ func TestDroppedRepresentationTakesItsConfigurationWithIt(t *testing.T) {
 }
 
 // A configuration a Representation states is not lifted to its set, where it
-// would speak for the Representations beside it.
+// would speak for the Representations beside it, and a sibling's is not
+// copied to it.
 func TestRepresentationConfigurationIsNotHoistedToItsSet(t *testing.T) {
 	xml := serveOrigin(t, labelOrigin, "v0", "a0", "a1", "a2", "t0")
 	set := asBlock(t, xml, "a1")
@@ -237,8 +240,8 @@ func TestRepresentationConfigurationIsNotHoistedToItsSet(t *testing.T) {
 		t.Errorf("the set carries a configuration only a2 states:\n%s", set)
 	}
 	a1 := set[strings.Index(set, `<Representation id="a1"`):strings.Index(set, `<Representation id="a2"`)]
-	if strings.Contains(a1, "AudioChannelConfiguration") {
-		t.Errorf("a1 gained a configuration:\n%s", a1)
+	if strings.Count(a1, "AudioChannelConfiguration") != 1 || !strings.Contains(a1, `value="1"`) {
+		t.Errorf("a1 does not carry exactly its own configuration:\n%s", a1)
 	}
 }
 
