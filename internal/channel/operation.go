@@ -39,7 +39,12 @@ type opKind int
 
 const (
 	opStart opKind = iota
+	// opStop ends a channel's runtime and leaves its stored settings as
+	// they are: Manager.Stop, which only tests call.
 	opStop
+	// opStopChannel is the operator's stop (Manager.StopChannel): the runtime
+	// ends and the store says the channel is not to run.
+	opStopChannel
 	// opEdit changes the channel's settings or keys. An edit that turns out
 	// to need a restart escalates to opRestart once it knows.
 	opEdit
@@ -50,11 +55,12 @@ const (
 
 // exportConflict is the table of what an Export of the channel means for an
 // operation. busy is whether the channel has a queued or running Export. A
-// restart would swap the media the Export reads, so it is refused; a delete
-// ends the Exports with the channel, so it cancels them.
+// restart would swap the media the Export reads, so it is refused, and so is
+// the operator's stop, which would fail the Export as channel_stopped; a
+// delete ends the Exports with the channel, so it cancels them.
 func exportConflict(kind opKind, busy bool) (cancelExports bool, err error) {
 	switch {
-	case kind == opRestart && busy:
+	case (kind == opRestart || kind == opStopChannel) && busy:
 		return false, ErrExportActive
 	case kind == opDelete:
 		return true, nil

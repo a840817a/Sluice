@@ -74,6 +74,10 @@ export function restartChannel(id) {
   return request(`${BASE}/${encodeURIComponent(id)}/restart`, { method: 'POST' });
 }
 
+export function stopChannel(id) {
+  return request(`${BASE}/${encodeURIComponent(id)}/stop`, { method: 'POST' });
+}
+
 export function transitionToVOD(id) {
   return request(`${BASE}/${encodeURIComponent(id)}/transition-to-vod`, { method: 'POST' });
 }

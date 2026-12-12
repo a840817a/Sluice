@@ -152,6 +152,9 @@ func (m *Manager) UpdateConfig(ctx context.Context, id string, requested Config)
 	rt, ok := m.runtimes[id]
 	m.mu.RUnlock()
 	if !ok {
+		if !stored.Enabled {
+			return UpdateResult{}, m.updateStopped(id, requested)
+		}
 		if err := op.escalate(opRestart); err != nil {
 			return UpdateResult{}, err
 		}
@@ -193,6 +196,20 @@ func (m *Manager) UpdateConfig(ctx context.Context, id string, requested Config)
 	return UpdateResult{}, nil
 }
 
+// updateStopped stores an edit of a channel the operator stopped. It starts
+// nothing and leaves the channel stopped: starting it again is Restart's.
+// id's operation lock must be held.
+func (m *Manager) updateStopped(id string, requested Config) error {
+	if _, err := m.store.Update(id, func(current *Config) {
+		*current = mergedOperatorConfig(requested, *current, false)
+		current.Enabled = false
+	}); err != nil {
+		return fmt.Errorf("store error: %w", err)
+	}
+	slog.Info("stopped channel's config stored", "id", id)
+	return nil
+}
+
 // Create persists and starts a new channel as one lifecycle operation. The
 // ID must satisfy ValidChannelID. req is what the operator sent: intake fills
 // in the defaults and ignores the fields the gateway owns.
@@ -224,6 +241,11 @@ func (m *Manager) Create(ctx context.Context, id string, req Config) error {
 
 // Restart stops and starts a channel from the configuration current at the
 // end of Stop. That read includes any VOD transition Stop had to join.
+//
+// It is also how a stopped channel starts. The operator's intent that the
+// channel run is stored before the start, so a start that fails still leaves
+// a channel enabled but not running, and a start that works survives a
+// gateway restart.
 func (m *Manager) Restart(ctx context.Context, id string) error {
 	op, err := m.admit(id, opRestart)
 	if err != nil {
@@ -237,6 +259,12 @@ func (m *Manager) Restart(ctx context.Context, id string) error {
 	cfg, ok := m.store.Get(id)
 	if !ok {
 		return ErrChannelNotFound
+	}
+	if !cfg.Enabled {
+		var err error
+		if cfg, err = m.store.Update(id, func(c *Config) { c.Enabled = true }); err != nil {
+			return fmt.Errorf("store error: %w", err)
+		}
 	}
 	if _, err := m.start(ctx, id, cfg); err != nil {
 		return fmt.Errorf("start error: %w", err)

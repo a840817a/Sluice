@@ -323,13 +323,13 @@ func TestChannelStatusKeepsItsOriginalKeys(t *testing.T) {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	for _, k := range []string{"id", "source_url", "running", "mode", "periods"} {
+	for _, k := range []string{"id", "source_url", "running", "stopped", "mode", "periods"} {
 		if _, ok := m[k]; !ok {
 			t.Errorf("key %q missing from ChannelStatus JSON", k)
 		}
 	}
-	if len(m) != 5 {
-		t.Errorf("ChannelStatus has %d keys with no progress/tracks set, want 5: %v", len(m), m)
+	if len(m) != 6 {
+		t.Errorf("ChannelStatus has %d keys with no progress/tracks set, want 6: %v", len(m), m)
 	}
 }
 

@@ -75,9 +75,9 @@ type keysAddedResponse struct {
 	AddedKIDs []string `json:"added_kids"`
 }
 
-// modeResponse is the answer to a request that changes a channel's mode: the
-// channel and the mode it is in, or is on its way to, as the status API
-// names it.
+// modeResponse is the answer to a request that changes a channel's mode or
+// takes it offline: the channel and the mode it is in, or is on its way to,
+// as the status API names it, or "stopped" when the operator stopped it.
 type modeResponse struct {
 	ID     string `json:"id"`
 	Status string `json:"status"`
@@ -99,7 +99,8 @@ type updateResponse struct {
 // Most edits are applied to the running channel in place. Only fields that Start
 // freezes into long-lived state (see channel.restartRequired) force a stop and
 // start, because restarting re-scans segments from disk and resets the HLS media
-// sequence.
+// sequence. A channel the operator stopped stays stopped: the edit is stored
+// and nothing starts.
 //
 // PUT /admin/api/channels/{channelID}
 func (a *AdminServer) handleUpdateChannel(w http.ResponseWriter, r *http.Request) {
@@ -149,7 +150,9 @@ func (a *AdminServer) handleAddKeys(w http.ResponseWriter, r *http.Request) {
 
 // handleRestartChannel stops and starts a channel with its stored config,
 // without changing anything. It gives an operator a way to force the re-scan
-// and reconnect that an edit no longer performs on its own.
+// and reconnect that an edit no longer performs on its own. On a stopped
+// channel it is how the channel starts, and it stores that the channel is to
+// run.
 //
 // POST /admin/api/channels/{channelID}/restart
 func (a *AdminServer) handleRestartChannel(w http.ResponseWriter, r *http.Request) {
@@ -160,6 +163,24 @@ func (a *AdminServer) handleRestartChannel(w http.ResponseWriter, r *http.Reques
 	}
 	writeJSON(w, http.StatusOK, updateResponse{ID: id, Restarted: true})
 }
+
+// handleStopChannel takes a running channel offline: its runtime ends, its
+// settings and data stay, and the store says it is not to run, so it stays
+// down across a gateway restart until the restart action starts it.
+//
+// POST /admin/api/channels/{channelID}/stop
+func (a *AdminServer) handleStopChannel(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "channelID")
+	if err := a.manager.StopChannel(id); err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, modeResponse{ID: id, Status: stoppedStatus})
+}
+
+// stoppedStatus is the Status of the answer to a stop. It is not a channel
+// mode: a stopped channel has none.
+const stoppedStatus = "stopped"
 
 // handleDeleteChannel removes a channel. Its data stays on disk unless
 // purge=true asks for it to be removed too; Exports are kept either way.

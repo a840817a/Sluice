@@ -24,8 +24,11 @@ func (c Config) withDefaults() Config {
 }
 
 // intakeCreate turns a create request into the config a new channel is stored
-// with. The gateway owns Enabled and IsVOD: a new channel is enabled and live,
-// whatever the request says.
+// with. The gateway owns IsVOD, and Enabled, which holds the operator's intent
+// that the channel run: a new channel is enabled and live, whatever the
+// request says. Only StopChannel clears Enabled, and an edit of a running
+// channel or Restart sets it; an edit of a stopped channel leaves it alone
+// (updateStopped).
 func intakeCreate(req Config) (Config, error) {
 	cfg := req.withDefaults()
 	cfg.Enabled = true

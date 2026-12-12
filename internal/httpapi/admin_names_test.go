@@ -88,6 +88,7 @@ var adminCalls = []struct {
 	{http.MethodPut, "/admin/api/channels/{channelID}", reflect.TypeOf(ch.Config{}), reflect.TypeOf(updateResponse{})},
 	{http.MethodDelete, "/admin/api/channels/{channelID}", nil, nil},
 	{http.MethodPost, "/admin/api/channels/{channelID}/restart", nil, reflect.TypeOf(updateResponse{})},
+	{http.MethodPost, "/admin/api/channels/{channelID}/stop", nil, reflect.TypeOf(modeResponse{})},
 	{http.MethodPost, "/admin/api/channels/{channelID}/transition-to-vod", nil, reflect.TypeOf(modeResponse{})},
 	{http.MethodPost, "/admin/api/channels/{channelID}/restore-to-live", nil, reflect.TypeOf(modeResponse{})},
 	{http.MethodPost, "/admin/api/channels/{channelID}/keys", reflect.TypeOf(addKeysRequest{}), reflect.TypeOf(keysAddedResponse{})},

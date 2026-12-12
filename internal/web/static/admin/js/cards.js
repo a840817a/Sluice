@@ -53,6 +53,14 @@ export function historyFor(id) {
   return histories.get(id) || null;
 }
 
+/** ids of the channels the operator stopped (status.stopped), as of the last poll. */
+const stoppedIDs = new Set();
+
+/** Whether the operator stopped the channel, as of the last poll. */
+export function isStopped(id) {
+  return stoppedIDs.has(id);
+}
+
 /** Returns the mode a channel is in (live, vod, ...) as of the last poll, or ''. */
 export function modeFor(id) {
   return modes.get(id) || '';
@@ -303,11 +311,13 @@ export function renderCards(container, data, exports) {
   restartFields.clear();
   histories.clear();
   modes.clear();
+  stoppedIDs.clear();
   ids.forEach(id => {
     configs.set(id, data[id].config || {});
     restartFields.set(id, data[id].restart_fields || []);
     histories.set(id, (data[id].status && data[id].status.history) || null);
     modes.set(id, (data[id].status && data[id].status.mode) || '');
+    if (data[id].status && data[id].status.stopped) stoppedIDs.add(id);
   });
 
   if (!ids.length) {

@@ -95,6 +95,9 @@
     <div class="ch-actions">
       <a class="btn btn-play" data-f="playLink" target="_blank" rel="noopener">播放</a>
       <button class="btn" data-action="edit">編輯</button>
+      <!-- Takes a running channel offline; the server offers it only when the
+           channel can be stopped now (status.actions). -->
+      <button class="btn" data-action="stop" data-f="stopBtn" hidden>停止</button>
       <!-- The one action the channel's state calls for, if any: start a stopped
            channel, restart a degraded one, retry a failed VOD, export a VOD.
            cards.js sets its data-action, its text and whether it is solid. -->

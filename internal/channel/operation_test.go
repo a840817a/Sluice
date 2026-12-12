@@ -236,6 +236,8 @@ func TestExportConflictTable(t *testing.T) {
 		{opStart, "start", true, false, nil},
 		{opStop, "stop", false, false, nil},
 		{opStop, "stop", true, false, nil},
+		{opStopChannel, "stop channel", false, false, nil},
+		{opStopChannel, "stop channel", true, false, ErrExportActive},
 		{opEdit, "edit", false, false, nil},
 		{opEdit, "edit", true, false, nil},
 		{opRestart, "restart", false, false, nil},
