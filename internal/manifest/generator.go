@@ -670,6 +670,15 @@ func channelConfigurationElements(ccs []imdp.ChannelConfiguration) []string {
 	return out
 }
 
+// labelElements spells ls as Label elements, in order.
+func labelElements(ls []imdp.Label) []string {
+	var out []string
+	for _, l := range ls {
+		out = append(out, labelElement(l))
+	}
+	return out
+}
+
 // labelElement spells l as a Label element, its text and attributes escaped
 // as encoding/xml escapes them.
 func labelElement(l imdp.Label) string {

@@ -112,9 +112,11 @@ type localSegURL struct {
 // gateway does not have.
 //
 // local.mpd carries the same source descriptors as the served manifest
-// (contentType, Role, Accessibility, ContentProtection) and the same
-// ContentProtection choice, made from drm; the PlayReady LA_URL is left as the
-// origin wrote it.
+// (contentType, Label, Role, Accessibility, AudioChannelConfiguration,
+// ContentProtection), the same ContentProtection choice, made from drm, and
+// the same decision on AudioChannelConfiguration (servesChannelConfigurations),
+// judged over the Representations it lists; the PlayReady LA_URL is left as
+// the origin wrote it.
 func GenerateLocalMPD(orig *imdp.ParsedMPD, snap index.Snapshot, channelDir string, drm LocalDRM) ([]byte, error) {
 	if orig == nil {
 		return nil, fmt.Errorf("local manifest: no parsed MPD")
@@ -159,24 +161,29 @@ func GenerateLocalMPD(orig *imdp.ParsedMPD, snap index.Snapshot, channelDir stri
 		}
 		span := end - begin
 		lp := localPeriod{ID: origPeriod.ID, Start: fmt.Sprintf("PT%.6fS", maxEndSec), Duration: fmt.Sprintf("PT%.6fS", span)}
-		for _, origAS := range origPeriod.AdaptationSets {
+		// The Period's AudioChannelConfiguration elements are judged over the
+		// Representations this manifest lists, which are only those with
+		// segments on disk: the served manifest also announces one that has
+		// none yet.
+		listed := publishedOutline(origPeriod, snap)
+		channelConfigurations := servesChannelConfigurations(listed)
+		for _, set := range listed {
+			origAS := set.as
+			setDescriptors := descriptorsOf(origAS.ParsedContentProtections, origAS.Accessibility, origAS.Roles, drmCfg, false)
+			setDescriptors.Labels = labelElements(origAS.Labels)
+			if channelConfigurations {
+				setDescriptors.ChannelConfigurations = channelConfigurationElements(origAS.ChannelConfigurations)
+			}
 			las := localAS{
 				MimeType:    origAS.MimeType,
 				Lang:        origAS.Lang,
-				Descriptors: joinDescriptors(descriptorsOf(origAS.ParsedContentProtections, origAS.Accessibility, origAS.Roles, drmCfg, false)),
+				Descriptors: joinDescriptors(setDescriptors),
 			}
 			if origAS.MediaType != imdp.MediaUnknown && origAS.MediaType != "" {
 				las.ContentType = string(origAS.MediaType)
 			}
-			for _, origRep := range origAS.Representations {
-				segs := snap.Published(origPeriod.ID, origAS.ID, origRep.ID)
-				if len(segs) == 0 {
-					// A representation with nothing on disk is left out
-					// entirely rather than named with an empty list: a reader
-					// should not be offered a rendition it cannot play.
-					continue
-				}
-				sl, _, err := buildLocalSegmentList(segs, channelDir)
+			for _, origRep := range set.reps {
+				sl, _, err := buildLocalSegmentList(snap.Published(origPeriod.ID, origAS.ID, origRep.ID), channelDir)
 				if err != nil {
 					return nil, err
 				}
@@ -185,6 +192,10 @@ func GenerateLocalMPD(orig *imdp.ParsedMPD, snap index.Snapshot, channelDir stri
 					return nil, fmt.Errorf("local manifest: negative presentation offset for %s", origRep.ID)
 				}
 				sl.PresentationTimeOffset = uint64(math.Max(0, math.Round(offsetTicks)))
+				repDescriptors := descriptorsOf(origRep.ParsedContentProtections, nil, nil, drmCfg, false)
+				if channelConfigurations {
+					repDescriptors.ChannelConfigurations = channelConfigurationElements(origRep.ChannelConfigurations)
+				}
 				las.Reps = append(las.Reps, localRep{
 					ID:          origRep.ID,
 					MimeType:    origRep.MimeType,
@@ -192,13 +203,11 @@ func GenerateLocalMPD(orig *imdp.ParsedMPD, snap index.Snapshot, channelDir stri
 					Height:      origRep.Height,
 					Bandwidth:   origRep.Bandwidth,
 					Codecs:      origRep.Codecs,
-					Descriptors: joinDescriptors(descriptorsOf(origRep.ParsedContentProtections, nil, nil, drmCfg, false)),
+					Descriptors: joinDescriptors(repDescriptors),
 					SegmentList: sl,
 				})
 			}
-			if len(las.Reps) > 0 {
-				lp.AdaptationSets = append(lp.AdaptationSets, las)
-			}
+			lp.AdaptationSets = append(lp.AdaptationSets, las)
 		}
 		if len(lp.AdaptationSets) > 0 {
 			doc.Periods = append(doc.Periods, lp)
@@ -220,6 +229,26 @@ func GenerateLocalMPD(orig *imdp.ParsedMPD, snap index.Snapshot, channelDir stri
 		return nil, fmt.Errorf("local manifest: marshal: %w", err)
 	}
 	return append([]byte(xml.Header), append(out, '\n')...), nil
+}
+
+// publishedOutline is the AdaptationSets of period that this manifest lists,
+// each with its Representations that have segments on disk. A Representation
+// with nothing on disk is left out entirely rather than named with an empty
+// list: a reader should not be offered a rendition it cannot play.
+func publishedOutline(period *imdp.ParsedPeriod, snap index.Snapshot) []outlineSet {
+	var out []outlineSet
+	for _, as := range period.AdaptationSets {
+		set := outlineSet{as: as}
+		for _, rep := range as.Representations {
+			if len(snap.Published(period.ID, as.ID, rep.ID)) > 0 {
+				set.reps = append(set.reps, rep)
+			}
+		}
+		if len(set.reps) > 0 {
+			out = append(out, set)
+		}
+	}
+	return out
 }
 
 // buildLocalSegmentList renders one representation's segments, returning the
