@@ -3,8 +3,12 @@ package dashdecrypt
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/a840817a/sluice/internal/index"
+	"github.com/a840817a/sluice/internal/index/indextest"
+	"github.com/a840817a/sluice/internal/manifest"
 	imdp "github.com/a840817a/sluice/internal/mpd"
 	"github.com/a840817a/sluice/internal/presentation"
 	"github.com/a840817a/sluice/internal/queue"
@@ -226,5 +230,82 @@ func TestServeKeepsLabelsAndChannelConfigurations(t *testing.T) {
 	}
 	if !slices.Equal(got.Representations[0].ChannelConfigurations, video.Representations[0].ChannelConfigurations) {
 		t.Errorf("the clear Representation has %+v", got.Representations[0].ChannelConfigurations)
+	}
+}
+
+// The served manifest of a decrypt channel writes a Period's channel
+// configurations by the same rule as any other: only when every audio
+// Representation it lists has one, whether the AdaptationSets are served as
+// the origin gave them or as the clear copies Serve makes.
+func TestServeFollowsTheChannelConfigurationRule(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		unconfigure string // the audio AdaptationSet left without a configuration, "" for none
+		decrypted   string // the audio AdaptationSet stored clear, "" for none
+		want        int
+	}{
+		{name: "complete, none decrypted", want: 2},
+		{name: "complete, first decrypted", decrypted: "1", want: 2},
+		{name: "complete, second decrypted", decrypted: "2", want: 2},
+		{name: "incomplete, none decrypted", unconfigure: "2"},
+		{name: "incomplete, the configured one decrypted", unconfigure: "2", decrypted: "1"},
+		{name: "incomplete, the unconfigured one decrypted", unconfigure: "2", decrypted: "2"},
+		{name: "incomplete, first unconfigured and decrypted", unconfigure: "1", decrypted: "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRegistry(t.TempDir(), "c", keySet(t, videoKey, audioKey))
+			p := fixtureMPD(t)
+			first := p.Periods[0].AdaptationSets[1]
+			if len(first.Representations[0].ChannelConfigurations) == 0 {
+				t.Fatal("the fixture's audio Representation has no configuration; this test proves nothing")
+			}
+			second := *first
+			second.ID = "2"
+			rep := *first.Representations[0]
+			rep.ID = "a2"
+			second.Representations = []*imdp.ParsedRepresentation{&rep}
+			p.Periods[0].AdaptationSets = append(p.Periods[0].AdaptationSets, &second)
+			if tc.unconfigure == "1" {
+				first.Representations[0].ChannelConfigurations = nil
+			} else if tc.unconfigure == "2" {
+				rep.ChannelConfigurations = nil
+			}
+			if tc.decrypted != "" {
+				as := p.Periods[0].AdaptationSets[1]
+				if tc.decrypted == "2" {
+					as = &second
+				}
+				if err := prepare(r, p, as.ID, as.Representations[0].ID, "audio", audioInit(t)); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			view := r.Serve(p)
+			if (tc.decrypted != "") == (view == p) {
+				t.Fatalf("Serve returned the source MPD: %v, with %q decrypted", view == p, tc.decrypted)
+			}
+			ci := index.NewChannelIndex(index.PublishAVBarrier, index.Retention{})
+			var segs []indextest.Seg
+			for _, as := range view.Periods[0].AdaptationSets {
+				for _, rep := range as.Representations {
+					ref := index.RepRef{PeriodID: view.Periods[0].ID, ASID: as.ID, RepID: rep.ID, MediaType: string(as.MediaType)}
+					for no := uint64(1); no <= 3; no++ {
+						segs = append(segs, indextest.Segs(ref, index.SegmentState{
+							SegNo: no, StartPTS: int64(no-1) * 2000, EndPTS: int64(no) * 2000, Timescale: 1000,
+						})...)
+					}
+				}
+			}
+			indextest.Publish(t, ci, segs...)
+			out, err := manifest.Generate(view, ci.Snapshot(), manifest.GeneratorConfig{
+				Mode: manifest.ModeStatic, GatewayBaseURL: "https://gw.example.com", ChannelID: "c",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Count(string(out), "<AudioChannelConfiguration"); got != tc.want {
+				t.Errorf("served %d AudioChannelConfiguration elements, want %d:\n%s", got, tc.want, out)
+			}
+		})
 	}
 }

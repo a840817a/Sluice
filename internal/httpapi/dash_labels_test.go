@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -78,6 +80,33 @@ func tracksSource(t *testing.T) *httptest.Server {
 
 const monoConfig = "1"
 
+var (
+	timelineEntry  = regexp.MustCompile(`<S [^>]*>`)
+	timelineRepeat = regexp.MustCompile(`\br="(\d+)"`)
+)
+
+// waitSegments waits until the served manifest lists at least want segments
+// of the channel's current period. The origins here are audio only, which
+// serve no HLS media playlist to count them in.
+func (f *fixture) waitSegments(id string, want int) {
+	f.t.Helper()
+	waitFor(f.t, fmt.Sprintf("the manifest of %s to list %d segments", id, want), func() bool {
+		code, body := f.get("/v1/channels/" + id + "/manifest.mpd")
+		if code != http.StatusOK {
+			return false
+		}
+		n := 0
+		for _, s := range timelineEntry.FindAllString(string(body), -1) {
+			n++
+			if m := timelineRepeat.FindStringSubmatch(s); m != nil {
+				r, _ := strconv.Atoi(m[1])
+				n += r
+			}
+		}
+		return n >= want
+	})
+}
+
 // A DASH source's Labels and channel configurations reach the served
 // manifest per AdaptationSet, in the live-to-VOD transition's manifest and in
 // the one a restarted gateway serves from the origin MPD it saved, with the
@@ -142,7 +171,8 @@ func TestStoredChannelWithoutLabelsLoadsAsBefore(t *testing.T) {
 }
 
 // labelStream is a live origin whose period is named by period and whose one
-// video AdaptationSet carries the elements extra returns.
+// audio AdaptationSet carries the elements extra returns. It is audio because
+// a manifest serves a Period's configurations only for audio Representations.
 func labelStream(t *testing.T, period func() string, extra func() string) *httptest.Server {
 	t.Helper()
 	ast := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
@@ -151,12 +181,12 @@ func labelStream(t *testing.T, period func() string, extra func() string) *httpt
 		fmt.Fprintf(w, `<?xml version="1.0"?>
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="%s" minimumUpdatePeriod="PT1S" timeShiftBufferDepth="PT60S" minBufferTime="PT2S">
   <Period id="%s" start="PT0S">
-    <AdaptationSet mimeType="video/mp4">
+    <AdaptationSet mimeType="audio/mp4">
       %s
       <SegmentTemplate timescale="90000" startNumber="1" initialization="init.mp4" media="$Number$.m4s">
         <SegmentTimeline><S t="0" d="180000" r="9"/></SegmentTimeline>
       </SegmentTemplate>
-      <Representation id="v0" bandwidth="1000000" codecs="avc1.4d401f" width="1280" height="720"/>
+      <Representation id="v0" bandwidth="128000" codecs="mp4a.40.2"/>
     </AdaptationSet>
   </Period>
 </MPD>`, ast, period(), extra())
@@ -199,7 +229,7 @@ func TestDASHLabelFollowsTheOriginsNewestMPD(t *testing.T) {
 			c.Worker = config.WorkerConfig{FetchWorkers: 2, MaxRetriesStatic: 2}
 		}),
 		withStoredChannel(id, ch.Config{SourceURL: origin.URL + "/manifest.mpd", Enabled: true}))
-	f.waitPlaylist("/v1/channels/"+id+"/media/v0.m3u8", 3)
+	f.waitSegments(id, 3)
 
 	servedIs := func(want setTracks) func() bool {
 		return func() bool {
@@ -259,12 +289,12 @@ func TestDASHVODKeepsLabelsOfPeriodsTheLastMPDDoesNotList(t *testing.T) {
 				fmt.Fprintf(w, `<?xml version="1.0"?>
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="%s" minimumUpdatePeriod="PT1S" timeShiftBufferDepth="PT60S" minBufferTime="PT2S">
   <Period id="%s" start="%s">
-    <AdaptationSet mimeType="video/mp4">
+    <AdaptationSet mimeType="audio/mp4">
       <Label>%s</Label>
       <SegmentTemplate timescale="90000" startNumber="%d" initialization="init.mp4" media="$Number$.m4s">
         <SegmentTimeline><S t="0" d="180000" r="%d"/></SegmentTimeline>
       </SegmentTemplate>
-      <Representation id="v0" bandwidth="1000000" codecs="avc1.4d401f" width="1280" height="720">
+      <Representation id="v0" bandwidth="128000" codecs="mp4a.40.2">
         <AudioChannelConfiguration schemeIdUri="urn:x" value="%s"/>
       </Representation>
     </AdaptationSet>
@@ -297,10 +327,9 @@ func TestDASHVODKeepsLabelsOfPeriodsTheLastMPDDoesNotList(t *testing.T) {
 					c.Worker = config.WorkerConfig{FetchWorkers: 2, MaxRetriesStatic: 2}
 				}),
 				withStoredChannel(id, ch.Config{SourceURL: origin.URL + "/manifest.mpd", Enabled: true}))
-			const mediaPlaylist = "/v1/channels/" + id + "/media/v0.m3u8"
-			f.waitPlaylist(mediaPlaylist, 5)
+			f.waitSegments(id, 5)
 			switched.Store(true)
-			f.waitPlaylist(mediaPlaylist, 13)
+			f.waitSegments(id, 8)
 			if w := f.admin(http.MethodPost, "/admin/api/channels/"+id+"/transition-to-vod", nil); w.Code != http.StatusAccepted {
 				t.Fatalf("transition: %d %s", w.Code, w.Body.String())
 			}

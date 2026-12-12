@@ -131,11 +131,15 @@ func (p *passthrough) accessibility(as []imdp.Accessibility) []*gompeg.Descripto
 
 // setPreamble returns the slots that stand ahead of an AdaptationSet's
 // Accessibility and Role elements, in the Role list's element type: its
-// AudioChannelConfiguration elements, then its Labels, the order the schema
-// gives RepresentationBase. go-mpd writes the Role list first among a set's
+// AudioChannelConfiguration elements (only when channelConfigurations says the
+// period writes them), then its Labels, the order the schema gives
+// RepresentationBase. go-mpd writes the Role list first among a set's
 // children, so these are the places before the Accessibility slots.
-func (p *passthrough) setPreamble(as *imdp.ParsedAdaptationSet) []*gompeg.Descriptor {
-	raws := channelConfigurationElements(as.ChannelConfigurations)
+func (p *passthrough) setPreamble(as *imdp.ParsedAdaptationSet, channelConfigurations bool) []*gompeg.Descriptor {
+	var raws []string
+	if channelConfigurations {
+		raws = channelConfigurationElements(as.ChannelConfigurations)
+	}
 	for _, l := range as.Labels {
 		raws = append(raws, labelElement(l))
 	}

@@ -215,7 +215,7 @@ func Generate(
 		}
 
 		for _, set := range served.sets {
-			as, err := buildAdaptationSet(orig, set, origPeriod, run, cfg, slots)
+			as, err := buildAdaptationSet(orig, set, origPeriod, served.channelConfigurations, run, cfg, slots)
 			if err != nil {
 				return nil, err
 			}
@@ -272,6 +272,9 @@ func adaptationSetMimeType(as *imdp.ParsedAdaptationSet) string {
 type outlinePeriod struct {
 	period *imdp.ParsedPeriod
 	sets   []outlineSet
+	// channelConfigurations says whether the manifest writes the period's
+	// AudioChannelConfiguration elements: see servesChannelConfigurations.
+	channelConfigurations bool
 }
 
 // outlineSet is an AdaptationSet a manifest lists, with the Representations of
@@ -304,10 +307,36 @@ func servedOutline(orig *imdp.ParsedMPD, run servedRun) []outlinePeriod {
 			}
 		}
 		if len(sp.sets) > 0 {
+			sp.channelConfigurations = servesChannelConfigurations(sp.sets)
 			out = append(out, sp)
 		}
 	}
 	return out
+}
+
+// servesChannelConfigurations decides whether a period's
+// AudioChannelConfiguration elements are written: only when the period lists
+// an audio Representation and every one it lists has a configuration, its own
+// or its AdaptationSet's. A player may leave the tracks without a channel
+// count out of its default choice, so a period where only some state one is
+// written with none. This looks at presence, not at whether a player
+// understands the scheme. An AdaptationSet is audio when the parser
+// classified it so (imdp.MediaAudio), as buildAdaptationSet's contentType
+// does.
+func servesChannelConfigurations(sets []outlineSet) bool {
+	audio := false
+	for _, set := range sets {
+		if set.as.MediaType != imdp.MediaAudio {
+			continue
+		}
+		for _, rep := range set.reps {
+			if len(set.as.ChannelConfigurations) == 0 && len(rep.ChannelConfigurations) == 0 {
+				return false
+			}
+			audio = true
+		}
+	}
+	return audio
 }
 
 // repServed reports whether a manifest over run lists origRep: it does when
@@ -328,6 +357,7 @@ func buildAdaptationSet(
 	orig *imdp.ParsedMPD,
 	set outlineSet,
 	origPeriod *imdp.ParsedPeriod,
+	channelConfigurations bool,
 	run servedRun,
 	cfg GeneratorConfig,
 	slots *passthrough,
@@ -352,7 +382,11 @@ func buildAdaptationSet(
 		}
 		// Attach SegmentTemplate at rep level
 		rep.SegmentTemplate = segTmpl
-		rep.ContentProtections = append(slots.channelConfigurations(origRep.ChannelConfigurations),
+		var repConfigurations []imdp.ChannelConfiguration
+		if channelConfigurations {
+			repConfigurations = origRep.ChannelConfigurations
+		}
+		rep.ContentProtections = append(slots.channelConfigurations(repConfigurations),
 			slots.contentProtections(origRep.ParsedContentProtections)...)
 		as.Representations = append(as.Representations, *rep)
 	}
@@ -362,7 +396,7 @@ func buildAdaptationSet(
 	// element: their slots sit in the Role list, ahead of the source Roles,
 	// the configurations first, then the Labels, then Accessibility, which is
 	// where the schema puts them.
-	as.Role = append(append(slots.setPreamble(origAS), slots.accessibility(origAS.Accessibility)...), as.Role...)
+	as.Role = append(append(slots.setPreamble(origAS, channelConfigurations), slots.accessibility(origAS.Accessibility)...), as.Role...)
 	return as, nil
 }
 
