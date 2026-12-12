@@ -352,14 +352,17 @@ func buildAdaptationSet(
 		}
 		// Attach SegmentTemplate at rep level
 		rep.SegmentTemplate = segTmpl
-		rep.ContentProtections = slots.contentProtections(origRep.ParsedContentProtections)
+		rep.ContentProtections = append(slots.channelConfigurations(origRep.ChannelConfigurations),
+			slots.contentProtections(origRep.ParsedContentProtections)...)
 		as.Representations = append(as.Representations, *rep)
 	}
 
 	as.ContentProtections = slots.contentProtections(origAS.ParsedContentProtections)
-	// go-mpd has no Accessibility element: its slots sit in the Role list,
-	// ahead of the source Roles, where the schema puts Accessibility.
-	as.Role = append(slots.accessibility(origAS.Accessibility), as.Role...)
+	// go-mpd has no Accessibility, Label or AudioChannelConfiguration
+	// element: their slots sit in the Role list, ahead of the source Roles,
+	// the configurations first, then the Labels, then Accessibility, which is
+	// where the schema puts them.
+	as.Role = append(append(slots.setPreamble(origAS), slots.accessibility(origAS.Accessibility)...), as.Role...)
 	return as, nil
 }
 
@@ -621,6 +624,35 @@ func nextTimelinePTS(s *gompeg.SegmentTimelineS) uint64 {
 // escaped as encoding/xml escapes them.
 func accessibilityElement(a imdp.Accessibility) string {
 	return descriptorElement("Accessibility", a.ID, a.SchemeIDURI, a.Value)
+}
+
+// channelConfigurationElements spells ccs as AudioChannelConfiguration
+// elements.
+func channelConfigurationElements(ccs []imdp.ChannelConfiguration) []string {
+	var out []string
+	for _, c := range ccs {
+		out = append(out, descriptorElement("AudioChannelConfiguration", c.ID, c.SchemeIDURI, c.Value))
+	}
+	return out
+}
+
+// labelElement spells l as a Label element, its text and attributes escaped
+// as encoding/xml escapes them.
+func labelElement(l imdp.Label) string {
+	var b strings.Builder
+	b.WriteString(`<Label`)
+	for _, attr := range []struct{ name, val string }{{"id", l.ID}, {"lang", l.Lang}} {
+		if attr.val == "" {
+			continue
+		}
+		b.WriteString(` ` + attr.name + `="`)
+		_ = xml.EscapeText(&b, []byte(attr.val))
+		b.WriteString(`"`)
+	}
+	b.WriteString(`>`)
+	_ = xml.EscapeText(&b, []byte(l.Text))
+	b.WriteString(`</Label>`)
+	return b.String()
 }
 
 // descriptorElement spells a descriptor element named name with the given

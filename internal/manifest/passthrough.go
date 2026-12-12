@@ -19,15 +19,18 @@ const slotScheme = "urn:sluice:slot"
 
 // passthrough carries source elements through go-mpd, which cannot write
 // them: ContentProtection, whose prefixed attributes and children it drops,
-// and Accessibility, which it does not model. The generator puts a
-// placeholder where each element goes, and fill swaps every placeholder for
-// the raw element it stands for.
+// and Accessibility, Label and AudioChannelConfiguration, which it does not
+// model. The generator puts a placeholder where each element goes, and fill
+// swaps every placeholder for the raw element it stands for.
 //
-// A placeholder is an element go-mpd can write at that position
-// (ContentProtection, or Role for an Accessibility) whose schemeIdUri names
-// its slot by number, after a nonce drawn per manifest. It is found by
-// identity: never by matching attributes, which two elements may share, and
-// never confused with text the source wrote.
+// A placeholder is an element go-mpd can write at that position whose
+// schemeIdUri names its slot by number, after a nonce drawn per manifest. A
+// ContentProtection's placeholder is a ContentProtection, at either level.
+// The others depend on the level: in an AdaptationSet a Role stands for an
+// AudioChannelConfiguration, a Label or an Accessibility, and in a
+// Representation a ContentProtection stands for an AudioChannelConfiguration.
+// A placeholder is found by identity: never by matching attributes, which two
+// elements may share, and never confused with text the source wrote.
 type passthrough struct {
 	cfg    GeneratorConfig
 	prefix string // every slot's schemeIdUri, up to its number
@@ -123,8 +126,32 @@ func (p *passthrough) contentProtections(cps []imdp.ParsedContentProtection) []g
 // accessibility returns a slot, in the Role list's element type, for each
 // Accessibility element of as.
 func (p *passthrough) accessibility(as []imdp.Accessibility) []*gompeg.Descriptor {
+	return p.roleSlots(descriptorsOf(nil, as, nil, p.cfg, true).Accessibility)
+}
+
+// setPreamble returns the slots that stand ahead of an AdaptationSet's
+// Accessibility and Role elements, in the Role list's element type: its
+// AudioChannelConfiguration elements, then its Labels, the order the schema
+// gives RepresentationBase. go-mpd writes the Role list first among a set's
+// children, so these are the places before the Accessibility slots.
+func (p *passthrough) setPreamble(as *imdp.ParsedAdaptationSet) []*gompeg.Descriptor {
+	raws := channelConfigurationElements(as.ChannelConfigurations)
+	for _, l := range as.Labels {
+		raws = append(raws, labelElement(l))
+	}
+	return p.roleSlots(raws)
+}
+
+// channelConfigurations returns a slot, in a Representation's
+// ContentProtection list, for each AudioChannelConfiguration of it. They go
+// ahead of the ContentProtection slots, as the schema orders them.
+func (p *passthrough) channelConfigurations(ccs []imdp.ChannelConfiguration) []gompeg.Descriptor {
+	return p.slots(channelConfigurationElements(ccs))
+}
+
+func (p *passthrough) roleSlots(raws []string) []*gompeg.Descriptor {
 	var out []*gompeg.Descriptor
-	for _, d := range p.slots(descriptorsOf(nil, as, nil, p.cfg, true).Accessibility) {
+	for _, d := range p.slots(raws) {
 		d := d
 		out = append(out, &d)
 	}

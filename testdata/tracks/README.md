@@ -24,11 +24,15 @@ A cue never crosses a segment boundary. The 0.2 s between cues is an empty
 | AdaptationSet | Representation | What | `lang`, `Role` | Segments |
 |---|---|---|---|---|
 | 0 video | 0, 1 | H.264 baseline, 160x90 (40 kb/s, `avc1.42d00b`) and 96x54 (20 kb/s, `avc1.42c00a`) | | 5 x 2 s (`seg-0-N.m4s`, `seg-1-N.m4s`) |
-| 1 audio | 2 | AAC silence | `en`, `main`, label "English" | 5 (2.048, 2.048, 1.984, 1.984, 2.048 s) |
-| 2 audio | 3 | AAC silence | `ja`, `alternate`, label "Japanese" | the same |
-| 3 audio | 4 | AAC silence | `en`, `commentary`, label "English commentary" | the same |
+| 1 audio | 2 | AAC silence, mono | `en`, `main`, label "English" | 5 (2.048, 2.048, 1.984, 1.984, 2.048 s) |
+| 2 audio | 3 | AAC silence, mono | `ja`, `alternate`, label "Japanese" | the same |
+| 3 audio | 4 | AAC silence, mono | `en`, `commentary`, label "English commentary" | the same |
 | 4 text | 5 | fMP4 `wvtt` (`codecs="wvtt"`) | `en`, `subtitle`, label "English", cues `EN k` | 5 x 2 s |
 | 5 text | 6 | fMP4 `stpp` (`codecs="stpp.ttml.im1t"`), one TTML document per segment, times on the media timeline | `ja`, `subtitle`, label "Japanese", cues `JA k` | 5 x 2 s |
+
+Each audio Representation carries an `AudioChannelConfiguration` of its own
+(`urn:mpeg:dash:23003:3:audio_channel_configuration:2011`, value `1`: mono, as
+the media is), and each AdaptationSet but the video one a `Label`.
 
 Each Representation has `init-R.m4s` and `seg-R-N.m4s` (N from 1). The text
 init has a `wvtt` (with `vttC`) or `stpp` sample entry on a 1000 Hz timescale; a
@@ -83,8 +87,9 @@ Both are VOD sources, so a channel ingests them and becomes VOD within a few
 seconds. What the gateway serves for them:
 
 - DASH source, `manifest.mpd`: all six AdaptationSets, with `lang`, `Role`,
-  `contentType`, the `wvtt` and `stpp` codecs and the timelines. `Label` is
-  dropped, and so are `AudioChannelConfiguration` and `audioSamplingRate`. Its
+  `Label`, `contentType`, the `wvtt` and `stpp` codecs and the timelines, and
+  each audio Representation's `AudioChannelConfiguration`. `audioSamplingRate`
+  is dropped. Its
   `master.m3u8` lists the three audio tracks (`NAME` is the language, so the
   commentary has the same NAME as the main track) and no subtitles.
 - HLS source, `master.m3u8`: audio and subtitle renditions with `NAME`,
