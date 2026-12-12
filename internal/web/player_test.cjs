@@ -2381,6 +2381,16 @@ test('tracks whose names come out the same are numbered in order, and the others
   assert.deepEqual(await namesOf(), []);
 });
 
+test('a subtitle label that already mentions its role or its forced flag is not followed by the word for it', async () => {
+  assert.equal(await nameOf(textTrack(1, 'en', { label: 'English (forced)', forced: true })), '英文（English (forced)）');
+  assert.equal(await nameOf(textTrack(1, 'en', { label: 'English CC', roles: [], kind: 'caption' })), '英文（English CC）');
+  assert.equal(await nameOf(textTrack(1, 'en', { label: 'English captions', roles: ['captions'] })), '英文（English captions）');
+  assert.equal(await nameOf(textTrack(1, 'en', { label: 'Kids 強制', roles: ['caption'], forced: true })), '英文（Kids 強制、隱藏式字幕）');
+  // A label that says something else is followed by the word, and "access" is no "cc".
+  assert.equal(await nameOf(textTrack(1, 'en', { label: 'Easy access', roles: [], kind: 'caption' })), '英文（Easy access、隱藏式字幕）');
+  assert.equal(await nameOf(textTrack(1, 'en', { label: 'Kids', forced: true })), '英文（Kids、強制）');
+});
+
 test('without Intl.DisplayNames, or when it only hands the code back, the code is shown', async t => {
   const real = Intl.DisplayNames;
   t.after(() => { Intl.DisplayNames = real; });
@@ -2524,6 +2534,39 @@ test('an audio track is named by its language, with what the origin adds in full
   // The channel layout and the codec say nothing while the names differ already.
   assert.deepEqual(await audioNamesOf(audioTrack('en', { channelsCount: 6 }), audioTrack('ja', { channelsCount: 2, codecs: 'ac-3' })), ['英文', '日文']);
   assert.deepEqual(await audioNamesOf(), []);
+});
+
+test('an audio label that already mentions the role is not followed by the word for it', async () => {
+  const name = (label, roles) => audioNameOf(audioTrack('en', { label, roles }));
+  assert.equal(await name('English commentary', ['commentary']), '英文（English commentary）');
+  assert.equal(await name('Stereo', ['commentary']), '英文（Stereo、解說）');
+  assert.equal(await name(null, ['commentary']), '英文（解說）');
+  // A label that only restates the language is dropped, so it mentions nothing.
+  assert.equal(await name('English', ['commentary']), '英文（解說）');
+  assert.equal(await name('Commentary', ['commentary']), '英文（Commentary）');
+  assert.equal(await name('解說', ['commentary']), '英文（解說）');
+  assert.equal(await name('Audio description', ['description', 'commentary']), '英文（Audio description、解說）');
+  assert.equal(await name('Director\'s cut', ['commentary']), '英文（Director\'s cut、解說）');
+  // Case does not matter, and a stem is enough.
+  assert.equal(await name('COMMENTARY by the cast', ['Commentary']), '英文（COMMENTARY by the cast）');
+  assert.equal(await name('Spanish dubbed', ['dub']), '英文（Spanish dubbed）');
+  assert.equal(await name('Descriptive audio', ['description']), '英文（Descriptive audio）');
+  assert.equal(await name('導演評論', ['commentary']), '英文（導演評論）');
+  assert.equal(await name('國語配音', ['dub']), '英文（國語配音）');
+  // A role the table lacks is not repeated by a label that holds it, and not hidden by one that does not.
+  assert.equal(await name('Karaoke mix', ['karaoke']), '英文（Karaoke mix）');
+  assert.equal(await name('Sing along', ['karaoke']), '英文（Sing along、karaoke）');
+  // Only the role it mentions is left out.
+  assert.equal(await name('Commentary', ['commentary', 'dub']), '英文（Commentary、配音）');
+  // A label dropped for restating the language holds no role, even a raw one that spells the same.
+  assert.equal(await name('English', ['english']), '英文（english）');
+});
+
+test('names that collide once the role word is left out are told apart as any tied names are', async () => {
+  const track = more => audioTrack('en', { label: 'Commentary', ...more });
+  assert.deepEqual(await audioNamesOf(track({ roles: ['commentary'], channelsCount: 2 }), track({ channelsCount: 6 })),
+    ['英文（Commentary、立體聲）', '英文（Commentary、5.1 聲道）']);
+  assert.deepEqual(await audioNamesOf(track({ roles: ['commentary'] }), track({})), ['英文（Commentary） 1', '英文（Commentary） 2']);
 });
 
 test('audio tracks with the same name get the channel layout, else the codec family, and are numbered only when nothing tells them apart', async () => {
