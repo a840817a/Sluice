@@ -12,6 +12,15 @@
 const SECTION_TITLES = { text: '字幕', audio: '音軌' };
 const UNKNOWN_LANGUAGE = '未知語言';
 const ROLE_WORDS = { caption: '隱藏式字幕', captions: '隱藏式字幕', commentary: '解說', description: '口述影像', dub: '配音' };
+// What a label says when it already names a role: the English stems and the
+// words of the viewer's language. A role the table lacks is its own term.
+const ROLE_TERMS = {
+  caption: ['caption', '隱藏式字幕'],
+  commentary: ['commentary', '解說', '解说', '評論'],
+  description: ['description', 'descriptive', 'described', '口述影像'],
+  dub: ['dub', '配音'],
+  forced: ['forced', '強制'],
+};
 const FORCED_ROLES = new Set(['forced', 'forced-subtitle', 'forced_subtitle']);
 // Roles that add nothing to a track's name. Forced is said by its own word.
 const TEXT_QUIET_ROLES = new Set(['', 'subtitle', 'subtitles', 'main', ...FORCED_ROLES]);
@@ -72,14 +81,22 @@ function restatements(language) {
   return out;
 }
 
-function wordsOf(track, quiet) {
+// Whether a label already says the role `key`. "cc" counts only as a word.
+function mentions(label, key) {
+  const text = label.toLowerCase();
+  const group = key === 'captions' ? 'caption' : FORCED_ROLES.has(key) ? 'forced' : key;
+  return (ROLE_TERMS[group] || [key]).some(term => text.includes(term)) || group === 'caption' && /\bcc\b/.test(text);
+}
+
+// The words the origin's roles add, but not for a role the label says already.
+function wordsOf(track, quiet, label) {
   const words = [];
   const values = [...(Array.isArray(track.roles) ? track.roles : []), track.kind];
   for (const raw of values) {
     if (typeof raw !== 'string') continue;
     const value = raw.trim();
     const key = value.toLowerCase();
-    if (quiet.has(key)) continue;
+    if (quiet.has(key) || mentions(label, key)) continue;
     const word = ROLE_WORDS[key] || value;
     if (!words.includes(word)) words.push(word);
   }
@@ -94,10 +111,11 @@ function isForced(track) {
 // What a track's name says: its language and what the origin adds to it.
 function describe(track, quiet) {
   const additions = [];
-  const label = typeof track.label === 'string' ? track.label.trim() : '';
-  if (label && !(!unusable(track.language) && restatements(track.language).has(label.toLowerCase()))) additions.push(label);
-  for (const word of wordsOf(track, quiet)) if (!additions.includes(word)) additions.push(word);
-  return { language: languageName(track.language), additions };
+  let label = typeof track.label === 'string' ? track.label.trim() : '';
+  if (label && !unusable(track.language) && restatements(track.language).has(label.toLowerCase())) label = '';
+  if (label) additions.push(label);
+  for (const word of wordsOf(track, quiet, label)) if (!additions.includes(word)) additions.push(word);
+  return { language: languageName(track.language), label, additions };
 }
 const written = ({ language, additions }) => additions.length ? `${language}（${additions.join('、')}）` : language;
 
@@ -117,7 +135,7 @@ function numbered(names) {
 export function trackNames(tracks) {
   return numbered(tracks.map(track => {
     const parts = describe(track, TEXT_QUIET_ROLES);
-    if (isForced(track)) parts.additions.push('強制');
+    if (isForced(track) && !mentions(parts.label, 'forced')) parts.additions.push('強制');
     return written(parts);
   }));
 }
