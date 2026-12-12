@@ -284,3 +284,18 @@ func TestChannelConfigurationStandsAheadOfContentProtection(t *testing.T) {
 		t.Errorf("set a0: the configurations are not ahead of its ContentProtection:\n%s", set)
 	}
 }
+
+// A Label's id and lang are written escaped, so an attribute with a quote, an
+// ampersand or an angle bracket in it reads back as the origin wrote it.
+func TestLabelAttributesAreEscaped(t *testing.T) {
+	raw := strings.Replace(labelOrigin, `<Label id="l1" lang="en">`, `<Label id="a&amp;b&quot;c" lang="x&lt;y">`, 1)
+	xml := serveOrigin(t, raw, "v0", "a0", "a1", "a2", "t0")
+	back, err := imdp.Parse([]byte(xml))
+	if err != nil {
+		t.Fatalf("served MPD does not parse: %v\n%s", err, xml)
+	}
+	want := imdp.Label{ID: `a&b"c`, Lang: "x<y", Text: `Fish & Chips <"live">`}
+	if got := back.Periods[0].AdaptationSets[1].Labels[0]; got != want {
+		t.Errorf("Label after round trip = %+v, want %+v", got, want)
+	}
+}
