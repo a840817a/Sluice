@@ -109,6 +109,12 @@ Quality preference rules are tested through `createQuality` in
 the hand-check stub below must also serve `/player-assets/player/quality.mjs`
 (it is already under the same static directory).
 
+`player_test.cjs` fakes Shaka with `Player`. For audio tests
+`avStream(player)` makes it keep audio tracks and variants as one model, as
+Shaka 5.3.7 does: a load starts on the preferred language and an audio switch
+keeps the playing height. Set `ignoresPreferredAudio` to test the correction
+made after a load, and `audioResetsHeight` for a Shaka that drops the height.
+
 The page script is `static/player/page.js`. Page tests load all of it with
 `pageHarness` in `player_test.cjs`, which builds the fake document from
 `player.html`'s own `<body>` (an id the markup lacks throws), gives the page a
@@ -205,6 +211,21 @@ assertion that cancellation arrives well inside the fetch timeout.
 When changing Stop, enumerate every `go` statement in `internal/channel`:
 each goroutine must be counted in the runtime's WaitGroup, and Stop must
 release the manager lock before waiting, or every HTTP handler stalls.
+
+## Media fixtures
+
+- CENC fixtures in `testdata/cenc` come from Bento4 (its README has the
+  commands). Decrypt tests must compare against the `clear/` variant, because
+  a wrong key decrypts without error.
+- MPEG-TS export fixtures are in `testdata/ts` (commands in its README).
+  Compare an export with `ref.mp4` by access units after dropping
+  parameter-set NALs, or by decoded frames: `framemd5 -c copy` packets differ
+  because ffmpeg keeps SPS/PPS in band. Two-input ffmpeg refs get a one-tick
+  first audio sample; use a muxed ref.
+- Streams with several audio languages and subtitle tracks (DASH with `wvtt`
+  and `stpp`, HLS with WebVTT renditions; silent, cue `EN 3` at 3 s) are in
+  `testdata/tracks` (`generate.sh` and its README). ffmpeg and Bento4 cannot
+  write the text tracks, so `testdata/tracks/gen` does.
 
 ## Fixtures and flakes
 
